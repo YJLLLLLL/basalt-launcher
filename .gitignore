@@ -1,0 +1,18 @@
+# 构建产物
+build/
+dist/
+__pycache__/
+*.pyc
+*.pyo
+
+# 本地配置与诊断输出（含密钥，切勿提交）
+basalt-launcher.json
+config.json
+basalt-diagnostics.txt
+*.tmp
+
+# 编辑器与系统
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db

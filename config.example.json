@@ -1,0 +1,12 @@
+{
+  "//": "复制本文件为 basalt-launcher.json，放在 exe 同目录（或 ~/.basalt-launcher.json）即可生效。",
+  "//upstream": "引擎地址。引擎跑在本机用 127.0.0.1，跑在别的机器填它的 IP:端口。",
+  "//api_key": "引擎开启鉴权时填；留空表示不带 Authorization 头。切勿把真实密钥提交到仓库。",
+  "//slots": "期望的并发槽位数（1-64）。实际槽位数由服务端 --max-running 决定，这里只影响界面展示与占位。",
+  "//models": "引擎 /v1/models 里列不出来的模型，可以在这里手工写 ID，界面上就能直接加载。",
+  "upstream": "http://127.0.0.1:8080",
+  "api_key": "",
+  "lang": "zh",
+  "slots": 3,
+  "models": []
+}
