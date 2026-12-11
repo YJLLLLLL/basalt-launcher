@@ -19,6 +19,7 @@ import json
 import math
 import os
 import queue
+import subprocess
 import sys
 import threading
 import time
@@ -90,12 +91,20 @@ DEFAULTS = {
     "slots": 3,                             # 期望的并发槽位数（引擎 --max-running）
     "models": [],                           # 手工补充的模型 ID（引擎 /v1/models 之外的）
     "bench": None,                          # 上次基准结果
+    # 引擎启停（可选）。只有引擎和启动器跑在同一台机器时才有意义；
+    # 留空则启动器只做客户端，不碰引擎进程。
+    "engine_cmd": "",                       # 启动引擎的命令，例如 bash /opt/basalt/start.sh
+    "engine_cwd": "",                       # 命令的工作目录，留空用当前目录
+    "engine_stop_cmd": "",                  # 停止命令；留空则直接结束启动器拉起的进程
 }
 ENV_KEYS = {
     "upstream": "BASALT_UPSTREAM",
     "api_key": "BASALT_API_KEY",
     "lang": "BASALT_LANG",
     "slots": "BASALT_SLOTS",
+    "engine_cmd": "BASALT_ENGINE_CMD",
+    "engine_cwd": "BASALT_ENGINE_CWD",
+    "engine_stop_cmd": "BASALT_ENGINE_STOP_CMD",
 }
 SLOTS_MIN, SLOTS_MAX = 1, 64                # 引擎 --max-running 的取值范围
 
@@ -193,6 +202,15 @@ STR = {
     "tab.hw": ("硬件", "Hardware"),
     "tab.models": ("模型", "Models"),
     "btn.models": ("模型", "Models"),
+    "btn.engineStart": ("启动引擎", "Start engine"),
+    "btn.engineStop": ("停止引擎", "Stop engine"),
+    "eng.starting": ("启动引擎：{cmd}", "Starting engine: {cmd}"),
+    "eng.startFailed": ("启动引擎失败：{err}", "Failed to start engine: {err}"),
+    "eng.exited": ("引擎进程已退出，退出码 {code}", "Engine process exited with code {code}"),
+    "eng.stopping": ("执行停止命令：{cmd}", "Running stop command: {cmd}"),
+    "eng.stoppingProc": ("正在结束引擎进程…", "Terminating engine process…"),
+    "eng.stopDone": ("停止命令已执行，退出码 {code}", "Stop command finished with code {code}"),
+    "eng.stopFailed": ("停止命令失败：{err}", "Stop command failed: {err}"),
     "models.current": ("当前：{id}", "Current: {id}"),
     "models.none": ("引擎没有返回模型列表", "The engine returned no models"),
     "models.hint": ("同一引擎同时只加载一个模型；切换会结束当前引擎并启动目标模型。",
@@ -366,6 +384,7 @@ STR = {
     "logs.warn": ("警告及以上", "Warnings"),
     "logs.eng": ("引擎", "Engine"),
     "logs.srv": ("服务", "Server"),
+    "logs.proc": ("进程", "Process"),
     "logs.clear": ("清空", "Clear"),
 
     "chat.salty": ("Salty 助手（可读本机状态与文档）", "Salty (reads live state and docs)"),
@@ -514,16 +533,60 @@ class G:
     R_PILL = 999
 
 
-# 字体：Windows 11 的 Segoe UI Variable 对应 SF Pro，Display 用于大字号，Text 用于正文
+# 字体：Windows 11 的 Segoe UI Variable 对应 SF Pro，Display 用于大字号，Text 用于正文。
+# 非 Windows 平台没有这些字体，按平台候选列表挑第一个系统里真实存在的，避免回退成难看的默认字体。
+_FAM = None
+_FAM_CANDIDATES = {
+    "win32": (["Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI"],
+              ["Segoe UI Variable Display", "Segoe UI", "Microsoft YaHei UI"],
+              ["Cascadia Mono", "Consolas", "Courier New"]),
+    "darwin": (["SF Pro Text", "Helvetica Neue", "PingFang SC"],
+               ["SF Pro Display", "Helvetica Neue", "PingFang SC"],
+               ["SF Mono", "Menlo", "Monaco"]),
+    "linux": (["Inter", "Noto Sans CJK SC", "Noto Sans", "DejaVu Sans", "Cantarell"],
+              ["Inter Display", "Inter", "Noto Sans CJK SC", "Noto Sans", "DejaVu Sans"],
+              ["JetBrains Mono", "DejaVu Sans Mono", "Noto Sans Mono", "Monospace"]),
+}
+
+
+def _families():
+    """返回 (正文, 大字, 等宽) 三个字体族名。首次调用时才查系统字体列表。"""
+    global _FAM
+    if _FAM is not None:
+        return _FAM
+    key = sys.platform if sys.platform in _FAM_CANDIDATES else "linux"
+    text, disp, mono = _FAM_CANDIDATES[key]
+    try:
+        have = set(tkfont.families())
+    except Exception:
+        have = set()
+
+    def pick(cands):
+        for c in cands:
+            if c in have:
+                return c
+        return cands[-1]
+
+    _FAM = (pick(text), pick(disp), pick(mono))
+    return _FAM
+
+
 def F(size_px, weight="normal", mono=False):
     pt = max(7, round(size_px / 1.333))
+    bold = weight == "bold"
+    if sys.platform == "win32":
+        # Windows 保持原有的 Semibold 字族，视觉不动
+        if mono:
+            return ("Cascadia Mono", pt, "bold" if bold else "normal")
+        if size_px >= 20:
+            fam = "Segoe UI Variable Display Semibold" if bold else "Segoe UI Variable Display"
+        else:
+            fam = "Segoe UI Variable Text Semibold" if bold else "Segoe UI Variable Text"
+        return (fam, pt, "normal")
+    text, disp, mono_fam = _families()
     if mono:
-        return ("Cascadia Mono", pt, "bold" if weight == "bold" else "normal")
-    if size_px >= 20:
-        fam = "Segoe UI Variable Display Semibold" if weight == "bold" else "Segoe UI Variable Display"
-    else:
-        fam = "Segoe UI Variable Text Semibold" if weight == "bold" else "Segoe UI Variable Text"
-    return (fam, pt, "normal")
+        return (mono_fam, pt, "bold" if bold else "normal")
+    return ((disp if size_px >= 20 else text), pt, "bold" if bold else "normal")
 
 
 def mix(c1, c2, f):
@@ -1516,6 +1579,14 @@ class App:
         self.switching = None          # 正在切换的模型 ID
         self.bench_last = _CFG.get("bench") or settings.get("bench")
 
+        # 引擎进程（可选）：配置了 engine_cmd 才会出现启停按钮
+        self.engine_cmd = str(settings.get("engine_cmd") or "").strip()
+        self.engine_cwd = str(settings.get("engine_cwd") or "").strip()
+        self.engine_stop_cmd = str(settings.get("engine_stop_cmd") or "").strip()
+        self.engine_proc = None
+        self.engine_tree = False     # Windows 下经 shell 启动（.bat/.cmd）时为 True
+        self.engine_state = "idle"     # idle / starting / running / stopping / failed
+
         # 文档
         self.docs_results = []
         self.docs_text = ""
@@ -1654,6 +1725,12 @@ class App:
         self.b_unload.pack(side="right", padx=(0, P(G.S2)))
         self.b_load = Btn(bar, tr("btn.models"), lambda: self.show("models"), kind="primary")
         self.b_load.pack(side="right", padx=(0, P(G.S2)))
+        # 只有配置了 engine_cmd（引擎与启动器同机）才提供启停按钮
+        if self.engine_cmd:
+            self.b_eng_stop = Btn(bar, tr("btn.engineStop"), self.engine_stop, kind="danger")
+            self.b_eng_stop.pack(side="right", padx=(0, P(G.S2)))
+            self.b_eng_start = Btn(bar, tr("btn.engineStart"), self.engine_start, kind="secondary")
+            self.b_eng_start.pack(side="right", padx=(0, P(G.S2)))
 
     def _dot(self, col):
         m = {"gray": C.GRAY, "on": C.GREEN, "warn": C.ORANGE, "err": C.RED}[col]
@@ -2360,7 +2437,8 @@ class App:
         self.logstat = tk.Label(top, text=tr("logs.connecting"), bg=C.BG, fg=C.TEXT2, font=F(13))
         self.logstat.pack(side="left")
         self.log_seg = Seg(top, [("all", tr("logs.all")), ("warn", tr("logs.warn")),
-                                 ("eng", tr("logs.eng")), ("srv", tr("logs.srv"))],
+                                 ("eng", tr("logs.eng")), ("srv", tr("logs.srv")),
+                                 ("proc", tr("logs.proc"))],
                            value=self.log_filter, cmd=self.set_log_filter, h=30)
         self.log_seg.pack(side="left", padx=(P(G.S3), 0))
         self.btn(top, tr("logs.clear"), lambda: (self.logs.clear(), self.draw_logs())).pack(side="right")
@@ -3040,6 +3118,13 @@ class App:
             f"models={models}",
             f"state_keys={','.join(sorted(M.keys()))}",
             f"connected={self.connected}",
+            f"engine_cmd={self.engine_cmd or '(not configured)'} "
+            f"(source={self.sources.get('engine_cmd')})",
+            f"engine_cwd={self.engine_cwd or '(default)'}",
+            f"engine_stop_cmd={self.engine_stop_cmd or '(terminate)'}",
+            f"engine_proc={'alive pid=%s' % self.engine_proc.pid if self.engine_alive() else 'not running'} "
+            f"state={self.engine_state}",
+            f"fonts={_families()}",
             "",
             "## 最近日志",
         ]
@@ -3237,6 +3322,7 @@ class App:
         if not self.connected and self.M is None:
             self.stline.configure(text=tr("top.unreachable", url=self.up.base))
             self._dot("err")
+        self._sync_engine_btns()
         self.root.after(1500, self._watchdog)
 
     def _pump(self):
@@ -3332,6 +3418,129 @@ class App:
 
     def _post_model(self, path, mid):
         threading.Thread(target=self._safe_post, args=(path, {"model": mid}), daemon=True).start()
+
+    # ---------- 引擎进程（可选，仅当配置了 engine_cmd） ----------
+    def _eng_log(self, msg, lvl="info"):
+        self.lq.put(("lines", [{"t": time.time(), "src": "proc", "lvl": lvl, "msg": msg}]))
+
+    def engine_alive(self):
+        p = self.engine_proc
+        return bool(p and p.poll() is None)
+
+    def engine_start(self):
+        if not self.engine_cmd or self.engine_alive():
+            return
+        self.engine_state = "starting"
+        self._eng_log(tr("eng.starting", cmd=self.engine_cmd))
+        try:
+            popen_kw = dict(cwd=self.engine_cwd or None,
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                            stdin=subprocess.DEVNULL, text=True,
+                            errors="replace", bufsize=1)
+            cmd = self.engine_cmd
+            if sys.platform == "win32":
+                # .bat/.cmd 必须过 shell；其余情况拆成参数列表直接起进程，
+                # 否则 terminate() 只会杀掉 cmd.exe，真正的引擎会变成孤儿进程。
+                low = cmd.strip().lower()
+                if low.endswith(".bat") or low.endswith(".cmd"):
+                    self.engine_proc = subprocess.Popen(cmd, shell=True, **popen_kw)
+                    self.engine_tree = True
+                else:
+                    self.engine_proc = subprocess.Popen(self._split_win(cmd), **popen_kw)
+                    self.engine_tree = False
+            else:
+                import shlex
+                self.engine_proc = subprocess.Popen(shlex.split(cmd), **popen_kw)
+                self.engine_tree = False
+        except Exception as e:
+            self.engine_state = "failed"
+            self._eng_log(tr("eng.startFailed", err=str(e)), "error")
+            return
+        self.engine_state = "running"
+        threading.Thread(target=self._engine_reader, daemon=True).start()
+
+    @staticmethod
+    def _split_win(cmd):
+        """Windows 下把命令行拆成参数列表（保留引号内的空格）。"""
+        import shlex
+        return [a.strip('"') for a in shlex.split(cmd, posix=False)]
+
+    def _engine_reader(self):
+        p = self.engine_proc
+        try:
+            for line in (p.stdout or []):
+                if self.stop.is_set():
+                    break
+                line = line.rstrip("\n")
+                if line:
+                    self._eng_log(line)
+        except Exception:
+            pass
+        code = p.wait()
+        stopped = self.engine_state == "stopping"
+        self.engine_state = "idle" if (code == 0 or stopped) else "failed"
+        self._eng_log(tr("eng.exited", code=code),
+                      "info" if (code == 0 or stopped) else "warn")
+
+    def engine_stop(self):
+        if self.engine_stop_cmd:
+            self._eng_log(tr("eng.stopping", cmd=self.engine_stop_cmd))
+            threading.Thread(target=self._run_stop_cmd, daemon=True).start()
+            return
+        p = self.engine_proc
+        if not p or p.poll() is not None:
+            return
+        self.engine_state = "stopping"
+        self._eng_log(tr("eng.stoppingProc"))
+        try:
+            if sys.platform == "win32":
+                # 连同子进程一起结束，避免引擎变成孤儿。
+                # taskkill 输出是 OEM 代码页（中文系统是 GBK），不要解码，直接丢弃。
+                subprocess.run(["taskkill", "/PID", str(p.pid), "/T", "/F"],
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            else:
+                p.terminate()
+        except Exception:
+            pass
+
+        def reap():
+            try:
+                p.wait(timeout=15)
+            except Exception:
+                try:
+                    p.kill()
+                except Exception:
+                    pass
+            self.engine_state = "idle"
+        threading.Thread(target=reap, daemon=True).start()
+
+    def _run_stop_cmd(self):
+        try:
+            if sys.platform == "win32":
+                r = subprocess.run(self.engine_stop_cmd, shell=True, capture_output=True,
+                                   text=True, errors="replace")
+            else:
+                import shlex
+                r = subprocess.run(shlex.split(self.engine_stop_cmd), capture_output=True,
+                                   text=True, errors="replace")
+            out = (r.stdout or "").strip()
+            if out:
+                self._eng_log(out)
+            self._eng_log(tr("eng.stopDone", code=r.returncode),
+                          "info" if r.returncode == 0 else "warn")
+        except Exception as e:
+            self._eng_log(tr("eng.stopFailed", err=str(e)), "error")
+        self.engine_state = "idle"
+
+    def _sync_engine_btns(self):
+        if not self.engine_cmd:
+            return
+        alive = self.engine_alive()
+        try:
+            self.b_eng_start.set_enabled(not alive)
+            self.b_eng_stop.set_enabled(alive or bool(self.engine_stop_cmd))
+        except Exception:
+            pass
 
     def _safe_post(self, path, body=None):
         try:
@@ -3783,7 +3992,18 @@ def main():
     LANG = settings["lang"]
 
     up = Upstream(settings["upstream"], settings["api_key"])
-    root = tk.Tk()
+    try:
+        root = tk.Tk()
+    except tk.TclError as e:
+        # 最常见于无图形界面的服务器：没有 DISPLAY / 没有装 tkinter
+        msg = (f"无法创建图形窗口：{e}\n\n"
+               "这个启动器是桌面窗口程序，需要图形环境。\n"
+               "· Windows / macOS：直接运行即可\n"
+               "· Linux 桌面：确认已安装 tkinter（Debian/Ubuntu: sudo apt install python3-tk）\n"
+               "· 无显示器的服务器：用 ssh -X 转发，或 Xvfb + VNC；\n"
+               "  也可以把启动器装在自己的电脑上，用 --upstream 指向服务器上的引擎。\n")
+        sys.stderr.write(msg)
+        raise SystemExit(1)
     try:
         dpi = float(root.winfo_fpixels("1i"))
         S = max(1.0, dpi / 96.0)

@@ -1,15 +1,27 @@
 # Basalt 启动器
 
-原生 Windows 桌面窗口，图形化展示并操作远程 Basalt 推理引擎。不启动 HTTP 服务，不跳浏览器。
+原生桌面窗口，图形化展示并操作 Basalt 推理引擎。不启动 HTTP 服务，不跳浏览器。
 
 引擎可以跑在别的机器上：启动器只通过 HTTP / SSE 访问它，本机不需要装引擎、不需要显卡。
 
+> **它是客户端，不是引擎。** 启动器自己不加载模型、不提供推理服务，必须有一个已经在跑的引擎
+> （`basalt serve`）供它连接。想让启动器顺手把引擎拉起来，见下文「引擎启停（可选）」。
+
+## 拿到可执行文件
+
+| 平台 | 怎么跑 |
+|---|---|
+| Windows x64 | 到 [Releases](../../releases) 下载 `basalt-launcher.exe`，单文件免安装，双击即可 |
+| Linux / macOS | 仓库里只有源码，用 `python3 gui.py` 运行（见「在 Linux / macOS 上运行」） |
+
+仓库本身不含 exe（构建产物不进版本库），exe 挂在 Release 里；推 tag 时 GitHub Actions 会自动重新打包。
+
 ## 快速开始
 
-1. 复制 `config.example.json` 为 `basalt-launcher.json`，放在 `basalt-launcher.exe` 同目录。
+1. 复制 `config.example.json` 为 `basalt-launcher.json`，放在 `basalt-launcher.exe`（或 `gui.py`）同目录。
 2. 把 `upstream` 改成你的引擎地址（引擎在本机就填 `http://127.0.0.1:8080`）。
 3. 引擎开了鉴权才需要填 `api_key`，否则留空。
-4. 双击 `basalt-launcher.exe`。
+4. 双击 `basalt-launcher.exe`（或 `python3 gui.py`）。
 
 不想写配置文件也行，直接命令行或环境变量：
 
@@ -25,6 +37,40 @@
 
 `--tab` 可取：`ov` `slots` `hw` `models` `req` `logs` `chat` `bench` `docs` `tools`。
 
+## 在 Linux / macOS 上运行
+
+```bash
+# Debian / Ubuntu 先装 tkinter（其他发行版包名类似：python3-tkinter）
+sudo apt install python3-tk
+pip install pillow        # 可选，装了才有抗锯齿
+python3 gui.py --upstream http://127.0.0.1:8080
+```
+
+要点：
+
+- 界面字体按平台自动挑（Windows 用 Segoe UI Variable，macOS 用 SF Pro，Linux 在 Inter / Noto Sans / DejaVu Sans 里挑系统里存在的），等宽同理；没有图形环境时启动会给出明确提示而不是一堆 Tcl 报错。
+- **无显示器的服务器**跑不了窗口程序。三个选择：`ssh -X` 转发；`Xvfb` + VNC；或者——更推荐——把启动器装在你自己的 Windows / macOS 电脑上，用 `--upstream http://<服务器IP>:8080` 连过去，这本来就是它的设计用法。
+- 引擎如果就在这台机器上，配上 `engine_cmd` 就能在界面里直接启停引擎（见下节）。
+
+## 引擎启停（可选）
+
+默认情况下启动器只当客户端。配置了 `engine_cmd` 之后，顶栏会多出「启动引擎 / 停止引擎」两个按钮，
+引擎进程的输出会进日志页（来源筛选里选「进程」）。
+
+```json
+{
+  "upstream": "http://127.0.0.1:8080",
+  "engine_cmd": "bash /opt/basalt/start-basalt.sh",
+  "engine_cwd": "/opt/basalt",
+  "engine_stop_cmd": ""
+}
+```
+
+- 只在**引擎和启动器跑在同一台机器**时有意义；引擎在远程服务器上时，启停得在服务器上做（用 `scripts/` 里的脚本或 systemd）。
+- `engine_stop_cmd` 留空时，启动器直接结束自己拉起的进程：Windows 用 `taskkill /T /F` 连同子进程一起清掉（否则只杀 shell，引擎会变孤儿），POSIX 发 `SIGTERM`。
+- 关闭启动器窗口**不会**杀掉它拉起的引擎——引擎是独立进程，界面关掉后它继续跑。
+- `scripts/start-basalt.sh`（Linux/macOS）和 `scripts/start-basalt.bat`（Windows）是可直接改的启动脚本模板，路径、端口、槽位数、密钥都用环境变量传，密钥不要写进脚本再提交。
+
 ## 配置项
 
 | 键 | 类型 | 默认 | 环境变量 | 命令行 | 说明 |
@@ -34,6 +80,9 @@
 | `lang` | `zh` / `en` | `zh` | `BASALT_LANG` | `--lang` | 界面语言 |
 | `slots` | 整数 1–64 | `3` | `BASALT_SLOTS` | `--slots` | 期望的并发槽位数，见下文「槽位数」 |
 | `models` | 字符串数组 | `[]` | — | — | 引擎 `/v1/models` 列不出来的模型 ID，界面上可直接加载 |
+| `engine_cmd` | 字符串 | 空 | `BASALT_ENGINE_CMD` | — | 启动引擎的命令；填了才出现启停按钮 |
+| `engine_cwd` | 字符串 | 空 | `BASALT_ENGINE_CWD` | — | `engine_cmd` 的工作目录 |
+| `engine_stop_cmd` | 字符串 | 空 | `BASALT_ENGINE_STOP_CMD` | — | 停止引擎的命令；留空则结束启动器拉起的进程 |
 | `bench` | 对象 | `null` | — | — | 上次基准结果，由程序自动写入，不用手改 |
 
 ### 优先级
@@ -136,7 +185,7 @@ basalt-server --max-running 6 ...
 | 文字 | 四级：`#1C1C1E` / `#6E6E73` / `#8E8E93`（仅占位与装饰）/ 分隔线 `#E5E5EA` |
 | 系统色 | 蓝 `#007AFF`、绿 `#34C759`、橙 `#FF9500`、红 `#FF3B30`、紫 `#AF52DE`、青 `#30B0C7`、靛 `#5856D6` |
 | 字号 | 34（大数字）/ 22（页标题）/ 17（卡片标题）/ 15（正文）/ 13（次要）/ 12（脚注） |
-| 字体 | `Segoe UI Variable Display`（≥20px）与 `Segoe UI Variable Text`（<20px），等宽 `Cascadia Mono` |
+| 字体 | Windows：`Segoe UI Variable Display`（≥20px）+ `Segoe UI Variable Text`，等宽 `Cascadia Mono`；macOS / Linux 按系统里实际存在的字体自动挑（SF Pro / Inter / Noto Sans / DejaVu Sans，等宽 SF Mono / JetBrains Mono / DejaVu Sans Mono） |
 | 栅格 | 页面边距 20、卡片间距 16、卡片内边距 16、圆角 14（卡片）/ 8（控件） |
 
 自绘控件：
@@ -174,7 +223,8 @@ API key 由程序注入请求头，界面不显示也不外传。
 
 ```bash
 pip install pillow      # 可选，装了才有抗锯齿
-python gui.py
+python gui.py           # Windows / macOS
+python3 gui.py          # Linux（需要 tkinter，Debian/Ubuntu: sudo apt install python3-tk）
 ```
 
 Python ≥ 3.9，除 Pillow 外只用标准库。
@@ -183,6 +233,15 @@ Python ≥ 3.9，除 Pillow 外只用标准库。
 
 **顶栏一直显示「无法连接」。**
 先确认引擎在跑：`curl http://<引擎地址>/health`。然后检查 `upstream` 是不是写成了 `https`（引擎默认是 http）、端口对不对、防火墙放没放。导出一份诊断贴出来更快。
+
+**仓库里为什么没有 exe？**
+exe 是构建产物，挂在 [Releases](../../releases) 里；`dist/` 被 `.gitignore` 忽略。推 tag 时 GitHub Actions 会自动在 Windows 上打包并挂到 Release。
+
+**能直接在 Linux 服务器上跑吗？**
+`basalt-launcher.exe` 是 Windows 专用，Linux 上跑不了。Linux 用 `python3 gui.py`（需要 tkinter 和图形环境）。**无显示器的服务器上开不了窗口**——用 `ssh -X`、Xvfb + VNC，或者干脆把启动器装在自己电脑上，用 `--upstream http://<服务器IP>:8080` 连过去。
+
+**它能不能自己把引擎跑起来？**
+默认不能，它只是客户端。配置 `engine_cmd` 之后顶栏会多出「启动引擎 / 停止引擎」，见「引擎启停（可选）」。引擎在远程服务器上时，启停要在服务器那边做。
 
 **配置了 6 个槽位，界面还是 3 个。**
 槽位数只能由引擎的 `--max-running` 决定，启动器改不了。界面会明确提示不一致，去服务端改参数后重启引擎。配置值只影响展示和占位卡片。
@@ -196,6 +255,9 @@ Python ≥ 3.9，除 Pillow 外只用标准库。
 **列表是空的 / 数据不刷新。**
 确认服务没关；模型页会显示上次刷新时间，点「刷新」重取。
 
+**引擎输出在界面里看不到。**
+只有配置了 `engine_cmd` 并由启动器拉起的引擎，输出才会进日志页（来源筛选选「进程」）。外部启动的引擎日志走引擎自己的 SSE，日志页筛选「引擎」即可。
+
 ## 实现约束
 
 改 `gui.py` 时容易踩的几点：
@@ -207,6 +269,8 @@ Python ≥ 3.9，除 Pillow 外只用标准库。
 - `aa_*` 系列函数内部已经乘过缩放系数，传给 `SC.create_image` 的必须是逻辑坐标，不能再乘一次，否则贴图会跑到角落；
 - PIL 的 `ImageDraw.arc` 永远从 `start` 顺时针画到 `end`，要画逆时针弧必须传 `start=-90-360*p, end=-90`，不能靠交换起止角度；
 - 同名实例属性会跨页互相覆盖（模型页的容器曾被工具页同名属性盖掉，模型行被建到不可见的页里）。新增页面时给容器起带页面前缀的名字。
+- Windows 下起子进程别无脑 `shell=True`：`terminate()` 只杀得掉 `cmd.exe`，真正的引擎会变成孤儿进程。只有 `.bat` / `.cmd` 才过 shell，其余拆成参数列表；结束时要 `taskkill /T /F` 连同子进程一起清掉。
+- `subprocess` 用 `text=True` 时默认按 UTF-8 解码，`taskkill` 在中文系统上输出是 GBK，会抛 `UnicodeDecodeError`。不需要它的输出就直接丢到 `DEVNULL`。
 
 ## 重新打包
 
@@ -229,3 +293,16 @@ Anaconda 环境下的坑，spec 里都已显式处理：
 set BASALT_CONDA=D:\Program Files\Anaconda\envs\tcnatt
 python -m PyInstaller basalt-gui.spec --noconfirm --clean
 ```
+
+### 自动打包（GitHub Actions）
+
+`.github/workflows/build.yml` 会在 Windows runner 上装 Pillow + PyInstaller 并打包：
+
+- 推到 `main`：产出 artifact，确认能打包成功；
+- 推 `v*` tag：自动把 `basalt-launcher.exe` 挂到对应 Release。
+
+```bash
+git tag v1.1.0 && git push origin v1.1.0
+```
+
+不需要本地装 PyInstaller 就能拿到 exe。
