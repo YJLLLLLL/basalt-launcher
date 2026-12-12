@@ -147,7 +147,7 @@ basalt-server --max-running 6 ...
 { "models": ["qwen3-30b-a3b", "my-finetune-v2"] }
 ```
 
-## 十个标签页
+## 十一个标签页
 
 | 页 | 内容 |
 |---|---|
