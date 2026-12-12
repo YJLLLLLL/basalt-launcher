@@ -580,6 +580,10 @@ STR = {
     "ov.preNoFresh": ("{n} tok，首字 {t} s", "{n} tok, first {t} s"),
     "ov.win60": ("近 60 秒采样", "last 60 s"),
     # 趋势面板的空态：面板只有 62px 高，一行说明就够了，不要再叠基线。
+    # "近 60 秒无采样"这一种不能写成"没有生成" —— 右上角可能正挂着 70.6，
+    # 句子一旦否认生成，与那个数就直接对撞。
+    "ov.trendIdleNoHist": ("近 60 秒无采样 · 当前值见右上",
+                           "no samples in the last 60 s · see the value above"),
     "ov.trendIdle": ("尚无请求 · 发送后显示 60 秒速度曲线",
                      "No requests yet · the 60 s curve appears after one"),
     "ov.trendNeedLoad": ("加载模型后开始记录速度",
@@ -615,6 +619,13 @@ STR = {
                    "About {per} experts per cell · colour = the layer holding them"),
     "ov.tierZero": ("0 个", "0"),
     "ov.mapTop": ("{tier}占比最高，约 {p}%", "Most stay in {tier}, about {p}%"),
+    # 专家卡空态：不画空轨道、不列四个「–」，只用一句话说清为什么空。
+    # 只有一句：分开写"加载后…" + "请求后…"两句会读成复读，
+    # 而这两件事其实是同一条时间的先后（先加载、再发请求）。
+    "ov.mapWaitLoad": ("加载模型并发送一次请求后，这里显示各存储层的权重分布",
+                       "Once a model is loaded and one request is sent, the tier distribution appears"),
+    "ov.mapWaitReq": ("已加载，等待首个请求。发送后这里显示各存储层的权重分布",
+                      "Loaded, waiting for the first request. Send one to see the tier distribution"),
     "ov.splitHint": ("发送一次请求后显示分流构成", "Send one request to see the split"),
     "ov.k.model": ("模型", "Model"),
     "ov.k.version": ("版本", "Version"),
@@ -685,6 +696,8 @@ STR = {
     "slots.absentHint": ("引擎当前没有这个槽位；槽位数由服务端 --max-running 决定。",
                          "The engine has no such slot; the count comes from the server's --max-running."),
     "ov.v.slotsCfg": ("配置 {m}", "configured {m}"),
+    # 引擎未上报槽位总数时的写法：只报活跃数，不印 "?"（那是实现细节）。
+    "ov.v.slotsActiveOnly": ("活跃 {a}", "{a} busy"),
     # 加载阶段实际槽位数会小于配置值（引擎先建 1 个，之后按需扩）。
     # 只说"配置 3"会和主值 0/1 打架，所以单独给一句把两个数都摆出来。
     "ov.v.slotsNow": ("现有 {n} · 配置 {m}", "{n} now · {m} configured"),
@@ -1902,19 +1915,46 @@ def _bulk_sub(n, ms):
     return tr("ov.bulk", n=n, s=num(ms / 1000, 1))
 
 
-def group_head(cv, x, y, label):
-    """卡片内分组小标题：细色条 + 弱化小字。返回下一行 y。"""
-    round_rect(cv, x, y + 3, x + 3, y + 15, 1.5, C.BLUE)
+def group_head(cv, x, y, label, gap=38):
+    """卡片内分组小标题：细色条 + 弱化小字。返回下一行 y。
+
+    间距必须按**文字实际占位**算，不能按经验值给 26：
+    标题是 12pt 粗体、居中画在 y+9 上，文字下缘到 y+19；
+    下面 kv() 的 13pt 文字以基线居中，上探约 9px。
+    返回 y+26 时，下一行文字视觉顶落在 y+17 —— **压进标题 2px**，
+    实测 bbox 下缘 773 对上缘 769，卡上看着就是"标题贴着第一行"。
+
+    现在默认 38：标题下缘 y+19、下一行文字顶 y+29，净距 10px，
+    分组标题与内容之间有了明确的分隔感（HIG：分组标题必须与成组内容
+    拉开，否则会被读成表格的第一行而不是标题）。
+    """
+    # 装饰条用中间灰而不是系统蓝：蓝在苹果 HIG 里是"可点"的语义，
+    # 这里只是静态分组标签，蓝色会让用户以为它能点。
+    round_rect(cv, x, y + 3, x + 3, y + 15, 1.5, C.SEP2)
     cv.create_text(x + 11, y + 9, text=label, anchor="w", font=F(12, "bold"), fill=C.TEXT2)
-    return y + 26
+    return y + gap
 
 
 def metric_cell(cv, x, y, label, val, unit=None, sub=None, color=C.TEXT, size=28, maxw=None):
-    """概览一级指标：小标签 / 大数值 / 弱化副行。"""
+    """概览一级指标：小标签 / 大数值 / 弱化副行。
+
+    sub 也必须过宽度约束：五格均分时每格只有 187px，而
+    「未加载 · 无实测数据」实测 133px、从格内 x=241 起画到 374，
+    直接压进下一格（第 2 格越界 22px，与第 3 格的同句文字叠成一团）。
+    maxw 传进来就一并约束副行；超长时先降字号到 11，仍超再截断，
+    不换行 —— 副行换行会把 26px 的行距撑破，压到上一行的大数值。
+    """
     cv.create_text(x, y, text=label, anchor="w", font=F(12), fill=C.TEXT2)
     big(cv, x, y + 26, str(val), unit, color=color, size=size, maxw=maxw)
     if sub:
-        cv.create_text(x, y + 56, text=sub, anchor="w", font=F(12), fill=C.TEXT3)
+        s, sz = sub, 12
+        if maxw:
+            room = maxw - 4
+            if tw(s, 12) > room and tw(s, 11) <= room:
+                sz = 11
+            if tw(s, sz) > room:
+                s = fit_text(s, room, sz)
+        cv.create_text(x, y + 56, text=s, anchor="w", font=F(sz), fill=C.TEXT3)
 
 
 def chip(cv, x, y, text, color, size=12, padx=9, h=20, anchor="w"):
@@ -9406,11 +9446,13 @@ class App:
         cw = avail / len(metrics)
         for i, (lbl, val, unit, sub, col, sz) in enumerate(metrics):
             cx = P_ + i * cw
-            # 数值+单位也要过一遍宽度约束，否则长上下文（如 262144 tok）
-            # 会和下一格的分隔线叠在一起
-            metric_cell(cv, cx, 68, lbl, val, unit,
-                        fit_text(sub, cw - 14, 11) if sub else "", col, sz,
-                        maxw=cw - 18)
+            # 数值+单位与副行都要过宽度约束，否则长上下文（如 262144 tok）
+            # 或"未加载 · 无实测数据"会和下一格的分隔线叠在一起。
+            # 注意：副行的截断必须与**实际绘制字号**一致 —— 之前调用处按 11pt
+            # 截断、metric_cell 内部却用 12pt 画，11pt 算出的"安全长度"在 12pt
+            # 下仍然越界 22px。现在统一交给 metric_cell 用同一个 maxw 处理。
+            metric_cell(cv, cx, 68, lbl, val, unit, sub, col, sz,
+                        maxw=cw - 20)
             # 分隔线放在每格左缘（第 0 格除外），不放在右缘：
             # 放右缘时第 4 格的线会正好压在卡片内边距上，而且"共 4 格就画 3 条线"
             # 需要额外判断 —— 用左缘就自然成立。
@@ -9454,11 +9496,19 @@ class App:
             # 会漏判；而 keep_zero=True 会在未加载的空图上写"这段时间没有生成"，
             # 与顶栏「未加载」和右上角「—」三处互相打架。
             has_now = bool(serving and now and now.strip() not in ("", "—"))
-            # 没有实测历史时**不画迷你图**。面板只有 62px 高，
-            # 里面已经有"解码 / 70.6"这一行了；再塞一条基线 + 一句居中的
-            # "这段时间没有生成"，三行小字挤在 62px 里，读起来像排版事故。
-            # 直接把空态合并成一行说明，紧贴在标签下方，宁可留白。
-            if has_now:
+            # 历史里有非零点才画曲线。
+            #
+            # 不能只看 has_now：主值 70.6 与历史全 0 会同时成立（刚启动、
+            # 或最近 60 秒确实没生成但上一轮留下了主值）。这时进 keep_zero
+            # 分支，sparkline 会在图里写「这段时间没有生成」——
+            # 与同一格右上角的 70.6 直接对撞，是全页最刺眼的一处矛盾。
+            #
+            # 现在把两种情况分开：
+            #   有非零历史 → 画曲线（哪怕末端是 0，曲线本身就是真相）
+            #   无历史     → 只写一行说明，且文案不否认右上角那个数
+            hs = [v for v in (dat or []) if isinstance(v, (int, float)) and v > 0]
+            has_hist = bool(serving and len(dat or []) >= 2 and hs)
+            if has_hist:
                 sparkline(cv, px + 12, y0 + 24, pw - 24, 30, dat, col,
                           keep_zero=True)
                 # 横轴：60 个采样点，每秒一个。不标时间的话，"峰值在中间偏左"
@@ -9468,8 +9518,9 @@ class App:
             else:
                 cv.create_text(px + 12, y0 + 40, anchor="w", font=F(12),
                                fill=C.TEXT3,
-                               text=(tr("ov.trendIdle") if serving
-                                     else tr("ov.trendNeedLoad")))
+                               text=(tr("ov.trendIdleNoHist") if has_now
+                                     else (tr("ov.trendIdle") if serving
+                                           else tr("ov.trendNeedLoad"))))
 
         # ---------------- 二级：专家去向 ----------------
         y += trend_h + G.GAP
@@ -9509,7 +9560,8 @@ class App:
         if has_map:
             expert_h = head + _y_foot + 4
         else:
-            expert_h = head + 46
+            # 空态只有一行说明（y0+24），24px 内容 + 24px 底边
+            expert_h = head + 48
         expert_h += G.S2      # 与下一张卡的间距（卡片自身不含间距）
 
         # 这里的每一项都描述"权重此刻在哪里"，所以必须先满足 serving（权重在显存）。
@@ -9684,17 +9736,19 @@ class App:
                     for name, val, col in ((tr("ov.tier.vram"), v, C.GREEN), (tr("ov.tier.peer"), peer, C.BLUE),
                                            (tr("ov.tier.ram"), cpu, C.ORANGE), (tr("ov.tier.ssd"), ssd, C.RED))])
         else:
-            # 没有数据就画空槽 + 灰色「–」，绝不编造 76% / 24%：
-            # 那组数字会和同一张卡右侧的"暂无请求"直接对撞。
-            seg_bar(cv, P_, y0, W - 2 * P_, 10, [])
-            legend(cv, P_, y0 + 32,
-                   [(f"{name} –", C.SEP)
-                    for name in (tr("ov.tier.vram"), tr("ov.tier.peer"),
-                                 tr("ov.tier.ram"), tr("ov.tier.ssd"))])
-            # 空格子配 "–" 会被读成"坏了"。分流构成只有收到一次请求才统计得出来，
-            # 右侧已有的"暂无请求"说的是同一件事，这里补一句说清"去哪儿能看到"。
-            cv.create_text(W - P_, y0 + 32, anchor="e", font=F(12), fill=C.TEXT3,
-                           text=tr("ov.splitHint"))
+            # 没有数据时**不画空轨道、不列四个「–」**。
+            #
+            # 之前的写法是 seg_bar(空) 出一条 10px 粗灰杠，下面接
+            # 「显存 – / 对卡 – / 内存 – / 固态盘 –」。那条灰杠在卡里长得
+            # 像一根断掉的空心进度条，四个破折号排成一行更像表坏了 ——
+            # 实测截图里这一块是全页最像"出故障"的地方。
+            #
+            # 这张卡在未加载时的正确表达是：**还没有可看的分布**，并说清
+            # 什么时候会有。一句话 + 不给图形，比画四个占位符干净。
+            _hint = (tr("ov.mapWaitLoad") if not serving
+                     else tr("ov.mapWaitReq"))
+            cv.create_text(P_, y0 + 24, anchor="w", font=F(13), fill=C.TEXT3,
+                           text=_hint)
 
         # ---------------- 三级：引擎详情（参数 + 累计合并，弱化呈现） ----------------
         y += expert_h + G.GAP
@@ -9704,9 +9758,14 @@ class App:
              (f" · {eng['commit']}" if eng.get("commit") else "")),
             (tr("ov.k.quant"), eng.get("quant") or "–"),
             (tr("ov.k.context"), f"{kt(eng.get('context'))} / {kt(eng.get('max_context'))} tok"),
-            (tr("ov.k.slots"), tr("ov.v.slots",
-                                  n=sl.get("total") or eng.get("batch_slots") or "?",
-                                  a=sl.get("active", eng.get("running", 0)))
+            # 槽位总数取不到时不能印 "?"：那是把"引擎这个版本没报这个字段"
+            # 的实现细节直接摊给用户看。改为只说配置值，并标明"活跃 0"。
+            (tr("ov.k.slots"),
+             (tr("ov.v.slots",
+                 n=sl.get("total") or eng.get("batch_slots"),
+                 a=sl.get("active", eng.get("running", 0)))
+              if (sl.get("total") or eng.get("batch_slots"))
+              else tr("ov.v.slotsActiveOnly", a=sl.get("active", eng.get("running", 0))))
              + f" · {tr('ov.v.slotsCfg', m=self.slots)}"),
             (tr("ov.k.spec"), tr("ov.v.spec", n=eng.get("spec"), m=eng.get("mtp_max", 0))
              if eng.get("spec") else tr("ov.v.off")),
@@ -9733,13 +9792,14 @@ class App:
         ]
         cols = 3 if W > 820 else (2 if W > 600 else 1)
         rh = 26
+        gh = 38          # group_head 的返回增量，与 det_h 必须同一来源
         en = (len(rows) + cols - 1) // cols
         tn = (len(trows) + cols - 1) // cols
-        det_h = 58 + 26 + en * rh + 24 + 26 + tn * rh + 16
+        det_h = 58 + gh + en * rh + 24 + gh + tn * rh + 16
         y0 = card(cv, 0, y, W, det_h, tr("ov.detail"))
         gw = (W - 2 * P_) / cols
         kwid = min(104, gw * 0.36)
-        ry = group_head(cv, P_, y0, tr("ov.sec.runtime"))
+        ry = group_head(cv, P_, y0, tr("ov.sec.runtime"), gap=gh)
         for i, (k, val_) in enumerate(rows):
             cx = P_ + (i % cols) * gw
             cy = ry + (i // cols) * rh
@@ -9748,7 +9808,7 @@ class App:
                 cv.create_line(cx, cy + rh / 2, cx + gw - P_, cy + rh / 2, fill=C.SEP)
         sep_y = ry + en * rh + 4
         cv.create_line(P_, sep_y, W - P_, sep_y, fill=C.SEP)
-        ry = group_head(cv, P_, sep_y + 8, tr("ov.sec.totals"))
+        ry = group_head(cv, P_, sep_y + 8, tr("ov.sec.totals"), gap=gh)
         for i, (k, val_) in enumerate(trows):
             cx = P_ + (i % cols) * gw
             cy = ry + (i // cols) * rh
