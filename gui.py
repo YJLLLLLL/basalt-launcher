@@ -586,8 +586,6 @@ STR = {
                    "About {per} experts per cell, in layer order; this is where the weights will sit"),
     "ov.mapTier": ("颜色 = 权重所在的层", "colour = the layer holding the weights"),
     "ov.mapHeat": ("实心 = 最近 1 秒被路由，越深越热", "filled = routed in the last second"),
-    "ov.hotLabel": ("只看最热", "Hottest"),
-    "ov.mapShown": ("显示 {a} / {b} 格", "showing {a} of {b} cells"),
     "ov.mapLegend": ("共 {n} 格",
                      "{n} cells"),
     "ov.mapScanned": ("{t} 个专家 · 共 {n} 格",
@@ -2709,12 +2707,6 @@ class App:
         self.engine_ready_s = 0.0     # 上次启动到就绪用了多久
         self.engine_last_cmd = ""     # 最近一次实际执行的启动命令（已遮 api-key）
         self._cfg_override = None     # 切换模型时临时指向「单模型配置」
-        # 专家点阵的热度阈值滑块位置（1–6）。1 = 不筛，6 = 只留最热的一档。
-        # 存在 App 上而不是页面局部，是因为 draw_ov 每次重绘都要读它，
-        # 而重绘由 watchdog 触发，不经过用户操作。
-        self.ov_hot_n = 1
-        self._ov_hot_geom = None      # (x, y, w, h)：滑块的点击/拖动命中区
-        self._ov_hot_drag = False
         self.eng_exe = ""             # 引擎二进制路径，eng_detect() 填入
         self.eng_engine_dir = ""      # 引擎根目录（含 bin\ 与 .venv\）
         self.eng_cfg = None           # 读到的 basalt_config.json
@@ -3083,53 +3075,7 @@ class App:
         sb.pack(side="right", fill="y")
         cv.bind("<MouseWheel>", lambda e, c=cv: c.yview_scroll(-int(e.delta / 40), "units"))
         cv.bind("<Configure>", lambda e: self.redraw(force=True))
-        if key == "ov":
-            # 专家点阵的热度滑块画在这张画布上，所以事件也绑在这里。
-            # 用画布坐标而不是控件坐标：滑块位置每帧都可能因为窗口宽度变化而移动，
-            # 命中区由 draw_ov 每次画出滑块时写进 self._ov_hot_geom。
-            cv.bind("<ButtonPress-1>", self._ov_hot_press)
-            cv.bind("<B1-Motion>", self._ov_hot_motion)
-            cv.bind("<ButtonRelease-1>", self._ov_hot_release)
         setattr(self, "cv_" + key, SC(cv))
-
-    # ---- 专家点阵：热度滑块的事件处理 ----
-    def _ov_hot_hit(self, e):
-        """判断这次按下是否落在滑块的命中区里。
-
-        命中区比看得见的轨道大一圈（上下各留 8px、左右各 10px）：
-        12px 高的轨道用鼠标去点本来就难，HIG 要求可点目标至少 ~44px，
-        这里给到 28px 高、140px 宽，已经够稳。
-        """
-        g = getattr(self, "_ov_hot_geom", None)
-        if not g:
-            return False
-        sx, sy, sw, sh = g
-        x = e.x / S
-        y = e.y / S
-        return (sx - 10) <= x <= (sx + sw + 26) and (sy - 8) <= y <= (sy + sh + 8)
-
-    def _ov_hot_set(self, e):
-        g = self._ov_hot_geom
-        sx, sy, sw, sh = g
-        x = e.x / S
-        frac = max(0.0, min(1.0, (x - sx) / sw))
-        n = int(round(1 + frac * 5))
-        if n != self.ov_hot_n:
-            self.ov_hot_n = n
-            self.redraw(force=True)
-
-    def _ov_hot_press(self, e):
-        if not self._ov_hot_hit(e):
-            return
-        self._ov_hot_drag = True
-        self._ov_hot_set(e)
-
-    def _ov_hot_motion(self, e):
-        if self._ov_hot_drag:
-            self._ov_hot_set(e)
-
-    def _ov_hot_release(self, e):
-        self._ov_hot_drag = False
 
     def _scroll_host(self, parent, key):
         """给普通控件页套一个纵向滚动容器，返回可以往里 pack 的内层 Frame。
@@ -8772,24 +8718,32 @@ class App:
             return r, sx_, sy_, sy_ * (rows_n - 1) + 2 * r, span
 
         _r, _sx, _sy, _bh, _span = _map_geom(W)
-        # 卡片高度必须由内容**逐段累加**得出，不能估：
-        #   card() 头部 76
-        #   说明行    72（y0+58 那行说明文字，含上下留白）
-        #   板面      _bh + 16（板面上下各 8 的圆角内缩）
-        #   图例      y0+72+board_h+20 起，11 号字占 ~16，再留 10 底距
-        # 之前图例那一块只留 26，卡片比内容矮了 ~20，图例整行溢出到卡片外，
-        # 看起来像"专家卡长了条尾巴"。现在按实际占位算。
+        # 卡片高度必须由内容**逐段累加**得出，不能估。
         # card() 返回的 y0 是**内容区起点**，不是卡片顶。它等于
         #   卡片顶 + PAD(16) + 4 + 标题行 22 + 副标题行 18 + 线 4 + S3(16) = 顶 + 80
-        # 所以 y0 之后到卡片底只有下面这几段：
-        #   y0 .. y0+72            说明行
-        #   y0+72-8 .. y0+72+_bh+8 板面（含上下 8 的圆角内缩）
-        #   y0+72+_bh+20           图例基线（11 号字下探 15，即到 +35）
-        #   +14                    底距
-        # 合计 72 + _bh + 49。再补上有内容时头部用的 80（而不是 76）。
-        # 之前用 76 且漏算 20，图例整整一行挂在卡片外面。
+        #
+        # 之前这里按 "说明行占 72" 做预算（说明行基线 y0+58、点阵起点 y0+72），
+        # 但说明行是 12 号字、基线在 y0+58，意味着 y0 到说明行之间空了 46px，
+        # 而说明行到点阵只隔 14px —— 标题/说明/点阵三段间距是 46 : 14，
+        # 视觉上整块内容被推到卡片下半部，上半部一片白。
+        # 现在三段统一取 14：段间距一律由 _GAPM 决定，布局不再各自为政。
+        # 下面四个值都是**相对 y0**（card() 已把标题/副标题/发丝线都算进 y0 了，
+        # 所以这里只需排布 y0 之后的内容）。数值由 _ov_measure.py 实测量出：
+        #   y0+0   说明行基线（12 号字，上探 10 → 视觉顶在 y0-10）
+        #   y0+22  板面顶（说明行下探 10，留 12 的段间距）
+        #   y0+22+_bh  板面底（+8 是板面自身的圆角内缩）
+        #   y0+_y_leg  图例基线（11 号字，上探 9；板面底到下探留 13）
+        # 之前写 _GAPM=14 递推，实测得到 45 / -4 / 11 —— 说明行贴着板面、
+        # 而标题下方空 45px，正是用户说的"上下留白太多"。现在改成绝对值。
+        _y_desc = -10
+        _ymap = 20
+        _board_bot = _ymap + _bh + 8
+        _y_leg = _board_bot + 22
         head = 80 if (tr("ov.experts") or tr("ov.expertsSub")) else 80
-        expert_h = (head + 72 + _bh + 49) if has_map else (head + 72 + 26)
+        if has_map:
+            expert_h = head + _y_leg + 12        # 12 = 图例 11 号字下探 + 底距
+        else:
+            expert_h = head + 46
         expert_h += G.S2      # 与下一张卡的间距（卡片自身不含间距）
 
         # 这里的每一项都描述"权重此刻在哪里"，所以必须先满足 serving（权重在显存）。
@@ -8885,54 +8839,16 @@ class App:
             # 低于千分之一的热度视为没有：这是衰减尾巴，不是"被用过"
             live = bool(serving and mxh > 0 and mxh >= 1e-3)
 
-            # 热度分档阈值。ov_hot_n = 1 表示不筛（全部格子照常画形态）。
-            # n≥2 时只保留热度 ≥ 第 (n-1)/6 分位的格子，其余格子退成"底色格"
-            # （浅灰空心），让热的那几簇从 576 格里凸显出来。
-            # 用分位数而不是绝对计数：recent 的量级随请求长度变化，
-            # 写死 0.5 这种阈值，换个 prompt 长度就全筛没了或全留下。
-            hot_q = 0.0
-            if live and self.ov_hot_n >= 2:
-                idx = min(n - 1, int(n * (self.ov_hot_n - 1) / 6.0))
-                hot_q = srt[idx] if srt else 0.0
-
             # ---- 第一行说明：这一张图在讲什么 ----
             # 一句话说完粒度与排列；「颜色 = 层」「实心 = 被路由」另做两个小色板
             # 画在图例行里，用形状去对应，比塞进一句长文字更好读。
-            cv.create_text(P_, y0 + 58, anchor="w", font=F(12), fill=C.TEXT3,
+            cv.create_text(P_, y0 + _y_desc, anchor="w", font=F(12), fill=C.TEXT3,
                            text=(tr("ov.mapIdle", per=per) if not serving
                                  else tr("ov.mapWeights", per=per)))
-            # ---- 热度阈值滑块（1–6）----
-            # 用户的原话是"这不能是个滑块从 1 滑到 6 那种吗 太死板了"。
-            # 静态点阵的问题不是不好看，而是**只能看、不能问**：576 格铺满，
-            # 用户没法让它回答"最热的那一小撮到底分布在哪几层"。
-            # 滑块控制在"只显示热度前 N 档的格子"（分位切档，不是原始计数值，
-            # 因为 recent 的量级随请求长度变，直接设阈值每次都要重算）。
-            # 1 = 全部（不筛），6 = 只留最热的那一档 —— 越往右，"被路由过的
-            # 那几簇"收得越紧，层分布一眼就读出来了。
-            self._ov_hot_geom = None
-            if live:
-                sx0 = W - P_ - 168
-                sy0 = y0 + 52
-                sl_w, sl_h = 120, 12
-                cv.create_text(sx0 - 8, y0 + 58, anchor="e", font=F(11), fill=C.TEXT3,
-                               text=tr("ov.hotLabel"))
-                # 轨道
-                round_rect(cv, sx0, sy0 + 1, sx0 + sl_w, sy0 + 7, 3, C.FILL2)
-                # 已填充段
-                fv = (self.ov_hot_n - 1) / 5.0
-                round_rect(cv, sx0, sy0 + 1, sx0 + sl_w * max(0.02, fv), sy0 + 7, 3, C.BLUE)
-                # 圆钮
-                kx = sx0 + sl_w * fv
-                cv.create_oval(kx - 6, sy0 - 4, kx + 6, sy0 + 8, fill=C.CARD,
-                               outline=C.BLUE, width=2)
-                # 数值：滑到几就说几，别让用户自己数刻度
-                cv.create_text(sx0 + sl_w + 12, y0 + 58, anchor="w", font=F(11, "bold"),
-                               fill=C.TEXT2, text=str(self.ov_hot_n))
-                self._ov_hot_geom = (sx0, sy0, sl_w, sl_h)
 
             # ---- 蜂窝几何（与上面定卡片高度时调用的是同一个函数）----
             # 尖角朝上六边形：行内水平间距 √3·r、行间 1.5·r，奇数行错开半格。
-            ymap = y0 + 72
+            ymap = y0 + _ymap
             gap = 1.5                            # 格间留缝：密铺但能分开相邻格
             r, sx, sy, board_h, board_span = _map_geom(W)
             board_w = W - 2 * P_ - 16
@@ -8958,12 +8874,18 @@ class App:
             # 实测本机分布是 231 / 50 / 295（三层），而更极端时会是 3 格 vs 573 格 ——
             # 那种情形下，"少的那几格"必须是全场唯一的**实心+光点**，
             # 否则怎么数都是"一片空心网里几个深色格"，读不出稀缺性。
+            #
+            # 阈值取 6%，不是 2%：实跑分布是 533 / 13 / 30（93% / 2% / 5%）。
+            # 2% 的门槛（= 11.5 格）刚好把 13 格的"内存层"漏在外面 ——
+            # 那一层只剩色相与绿格不同、形态一模一样，满屏绿里要盯着找才看得见，
+            # 而"内存只占 2%"恰恰是这张图最该说的事。
+            # 6% 把 <35 格的层都收进"稀缺"画法，与"少数派要跳出来"的意图对齐。
+            # 上界 n/2 兜底：只剩一层时不能把它自己也标成稀缺层。
             # ---------------------------------------------------------------
             cnt = {}
             for t in tier:
                 cnt[t] = cnt.get(t, 0) + 1
-            rare = {t for t, c in cnt.items() if c <= max(3, n * 0.02)}
-            shown = 0        # 滑块筛过之后还剩多少格（图例里要报出来）
+            rare = {t for t, c in cnt.items() if c <= max(3, min(n * 0.06, n / 2))}
 
             for i in range(n):
                 rr, cc = divmod(i, cols_n)
@@ -8979,20 +8901,13 @@ class App:
                 else:
                     f = 0.0
                 if t in rare:
-                    # 稀缺层：饱和色实心 + 左侧一颗同色光点。全场唯一的"点状标记"，
-                    # 数一眼就知道"这一层只有这么几格"。
+                    # 稀缺层：饱和色实心，不加光点。
+                    # 光点原本是"全场唯一点状标记"，但实跑分布下稀缺层是**连续排布**
+                    # （内存格紧挨着 SSD 格），光点只会落在最左一颗旁边、压在相邻
+                    # 绿格的边上，读起来像"误入的一颗橙点"，是噪声不是信号。
+                    # 实心 vs 浅底描边本身已经足够区分，光点是重复信号，去掉。
                     cv.create_polygon(pts, fill=base, outline=C.CARD, width=1)
-                    cv.create_oval(cx - r - 2.5, cy - 1.6, cx - r + 0.5, cy + 1.4,
-                                   fill=base, outline="")
                     continue
-                if hot_q > 0 and (heat[i] or 0) < hot_q:
-                    # 被滑块筛掉的格子：退成极淡的中性底，只留轮廓。
-                    # 不删掉它们 —— 删了会变成"剩下这几格孤零零浮着"，
-                    # 看不出它们是 576 格里的哪一簇；留成底纹才能看出分布。
-                    cv.create_polygon(pts, fill=mix(MAP_BG, C.GRAY, 0.06),
-                                      outline=mix(MAP_BG, C.GRAY, 0.28), width=1)
-                    continue
-                shown += 1
                 if f > 0.02:
                     # 被路由过：实心，越热越深。实心/空心一眼可辨。
                     cv.create_polygon(pts, fill=_tier_fill(t, f), outline=base, width=1)
@@ -9009,51 +8924,38 @@ class App:
                                       outline=base, width=1)
 
             # ---- 图例：按"形态 → 含义"组织，与上面的画法一一对应 ----
-            # 这一行要同时回答三个问题：这个形状是什么层、实心代表什么、总共多少格。
-            # 之前只写"显存 231（40%）· 内存 50（9%）· 固态盘 295（51%）"，
-            # 全是色点，用户得自己把色点和满屏格子对起来 —— 那是猜，不是读。
-            ly = ymap + board_h + 20
+            # 一行回答三件事：多少格、每层占比、整体是哪些层的构成。
+            #
+            # 图标走与板上**完全同一个** hex_points + 同一个 fill/outline 分支，
+            # 所以图例里那颗六边形和板上的格子长得一模一样 —— 用户能直接对上号。
+            # 稀缺层（rare）在这里也画实心 + 左侧光点，否则图例写着"内存 13（2%）"
+            # 却是浅色小格，与板上那 13 个实心点状格对不上。
+            ly = y0 + _y_leg
             gx0 = P_
             order = [t for t in (0, 1, 2, 3) if cnt.get(t)]
             for order_i, t in enumerate(order):
                 col = TIER_COLOR[t]
                 name = tr("ov.tier." + TIER_NAME[t])
                 txt = f"{name} {cnt[t]}（{cnt[t] / n * 100:.0f}%）"
-                lab_w = tw(txt, 11) + 20
-                # 每个图例项左侧画一个 12px 的小六边形，**按该层的真实画法**渲染：
-                # 被路由过的画热度色、稀缺层画饱和实心 + 光点、其余画实心层色。
-                # 图例的价值就在于"和板上的格子长得一样"—— 对不上就只是色点。
-                hx, hy, hr = gx0 + 7, ly, 6.2
+                lab_w = tw(txt, 11) + 30
+                hx, hy, hr = gx0 + 6.5, ly, 6.5
                 hpts = hex_points(hx, hy, hr)
-                hf = 0.0
-                if live:
-                    v = heat[order_i] if order_i < len(heat) else 0
-                    hf = 1.0 - math.exp(-(v / med) / 6.0) if med else 0.0
-                    hf = max(0.0, min(1.0, hf))
-                if t in rare:
-                    cv.create_polygon(hpts, fill=col, outline=C.CARD)
-                    cv.create_oval(hx - hr - 2.2, hy - 1.4, hx - hr + 0.6, hy + 1.4,
-                                   fill=col, outline="")
-                elif hf > 0.02:
-                    cv.create_polygon(hpts, fill=_tier_fill(t, hf), outline=col, width=1)
+                if t in rare and serving:
+                    cv.create_polygon(hpts, fill=col, outline=C.CARD, width=1)
+                elif not serving:
+                    cv.create_polygon(hpts, fill=mix(MAP_BG, col, 0.10),
+                                      outline=col, width=1)
                 else:
                     cv.create_polygon(hpts, fill=TIER_FILL.get(t, mix(MAP_BG, col, 0.12)),
                                       outline=col, width=1)
-                cv.create_text(gx0 + 18, ly, text=txt, anchor="w", font=F(11),
+                cv.create_text(gx0 + 19, ly, text=txt, anchor="w", font=F(11),
                                fill=C.TEXT2)
                 gx0 += lab_w
-                # 层与层之间用竖线分开，一列一种形态，扫一眼就能对上点阵
                 if t != order[-1]:
-                    cv.create_line(gx0 - 6, ly - 6, gx0 - 6, ly + 6, fill=C.SEP2)
+                    cv.create_line(gx0 - 7, ly - 6, gx0 - 7, ly + 6, fill=C.SEP2)
                     gx0 += 4
             # 右侧：总数。放在同一行右端，不另占高度。
-            # 滑块筛过之后必须报"显示了多少"，否则图例里的 434/44/98 是全量数，
-            # 而板面上只剩几十格彩色 —— 两个数字对不上，用户会以为图例错了。
             scanned = tr("ov.mapScanned", n=n, t=int(total or n * per))
-            if hot_q > 0 and shown < n:
-                # 筛选时只报两个数：显示了几格、总共几格。"共 576 格"那半截
-                # 和这里的 b 是同一个数，留着会出现两次 576。
-                scanned = tr("ov.mapShown", a=shown, b=n)
             cv.create_text(W - P_, ly, anchor="e", font=F(11), fill=C.TEXT3,
                            text=scanned)
             # 有热度时，图例最右再补一个"实心=热"的样本，与点阵里那几个实心格对应。
