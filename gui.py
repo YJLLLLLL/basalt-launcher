@@ -85,9 +85,19 @@ _SCROLL_GUTTER = 8
 # 优先级：命令行 > 环境变量 > 配置文件 > 内置默认。
 # 配置文件按顺序查找：程序所在目录的 basalt-launcher.json → ~/.basalt-launcher.json
 # 仓库里只放 config.example.json；真实配置（含密钥）不要提交。
-APP_HOME = os.path.dirname(sys.executable if getattr(sys, "frozen", False)
-                           else os.path.abspath(__file__))
-CFG_LOCAL = os.path.join(APP_HOME, "basalt-launcher.json")
+#
+# 打包成 onefile exe 后 sys.executable 指向 dist\basalt-launcher.exe，
+# 配置却放在仓库根目录 —— 只看 exe 同目录会读不到 api_key，界面就报
+# "无法连接"而 curl 明明 200。所以 frozen 时要同时看 exe 所在目录与它的上一级。
+if getattr(sys, "frozen", False):
+    _EXE_DIR = os.path.dirname(sys.executable)
+    APP_HOME = _EXE_DIR
+    _CFG_DIRS = [_EXE_DIR, os.path.dirname(_EXE_DIR)]
+else:
+    APP_HOME = os.path.dirname(os.path.abspath(__file__))
+    _CFG_DIRS = [APP_HOME]
+CFG_CANDIDATES = [os.path.join(d, "basalt-launcher.json") for d in _CFG_DIRS]
+CFG_LOCAL = CFG_CANDIDATES[0]
 CFG_USER = os.path.join(os.path.expanduser("~"), ".basalt-launcher.json")
 
 DEFAULTS = {
@@ -128,17 +138,29 @@ _CFG_PATH = None                            # 实际读到的配置文件路径
 
 
 def load_cfg(path=None):
-    """读配置文件，返回 (内容, 路径)。找不到或损坏时返回 ({}, None)。"""
-    for p in ([path] if path else [CFG_LOCAL, CFG_USER]):
-        if p and os.path.isfile(p):
-            try:
-                with open(p, encoding="utf-8") as f:
-                    d = json.load(f)
-                if isinstance(d, dict):
-                    return d, p
-            except Exception:
-                continue
-    return {}, None
+    """读配置文件，返回 (内容, 路径)。找不到或损坏时返回 ({}, None)。
+
+    多份候选时按重要字段打分，取最完整的那份，而不是"先遇到就用"。
+    原因：exe 可能把一个只含 {"slots":3} 的残缺文件留在 ~ 下，
+    先命中的话 upstream/api_key 全丢，界面会恒报"无法连接"。
+    """
+    cands = [path] if path else (CFG_CANDIDATES + [CFG_USER])
+    best, best_path, best_score = {}, None, -1
+    for p in cands:
+        if not p or not os.path.isfile(p):
+            continue
+        try:
+            with open(p, encoding="utf-8") as f:
+                d = json.load(f)
+        except Exception:
+            continue
+        if not isinstance(d, dict):
+            continue
+        score = sum(1 for k in ("upstream", "api_key", "engine_cwd", "engine_config")
+                    if d.get(k) not in (None, ""))
+        if score > best_score:
+            best, best_path, best_score = d, p, score
+    return best, best_path
 
 
 def save_cfg(d, path=None):
@@ -235,7 +257,7 @@ STR = {
     # 本机体检
     "lib.col.model": ("模型", "Model"),
     "lib.col.local": ("本机", "Local"),
-    "lib.col.size": ("体积", "Size"),
+    "lib.col.size": ("体积 GiB", "Size GiB"),
     "lib.col.fit": ("适配", "Fit"),
     "lib.col.speed": ("预计解码", "Est. decode"),
     "lib.col.arch": ("架构", "Arch"),
@@ -308,6 +330,8 @@ STR = {
     "eng.startCmd": ("启动命令", "Start command"),
     "eng.autoCmd": ("（自动：basalt serve --config 配置文件）", "(auto: basalt serve --config <file>)"),
     "eng.watchdog": ("守护脚本", "Watchdog"),
+    "eng.watchdogHint": ("外部自动拉起引擎的脚本 {p}（本机未启用，不影响这里的启停）",
+                         "{p} — an external script that restarts the engine; not enabled here"),
     "eng.watchdogStop": ("停守护脚本", "Stopping watchdog"),
     "eng.watchdogStart": ("恢复守护脚本", "Resuming watchdog"),
     "eng.killPid": ("结束进程 PID {pid} ({name})", "Killing PID {pid} ({name})"),
@@ -334,6 +358,9 @@ STR = {
     "svc.avgSpeed": ("平均生成", "Avg speed"),
     "svc.ttft": ("首字 p50", "TTFT p50"),
     "svc.noData": ("暂无数据", "No data yet"),
+    "svc.noDataHint": ("引擎已就绪，但今天还没有请求。在「对话」页发一条消息，或把下面的地址配到你的客户端里，统计就会出现在这里。",
+                       "The engine is ready but has served no requests today. Send a message on the Chat page, "
+                       "or point your client at the address below."),
     "svc.copy": ("复制", "Copy"),
     "svc.copied": ("已复制", "Copied"),
     "svc.apiKeySet": ("已设置（界面不显示明文）", "Set (never shown)"),
@@ -433,6 +460,9 @@ STR = {
     "ov.best": ("最佳 {v} tok/s · {n} tok", "Best {v} tok/s · {n} tok"),
     "ov.last": ("上次 {n} tok / {s} s · {p}% 缓存", "Last {n} tok / {s} s · {p}% cached"),
     "ov.wait": ("等待数据", "Waiting for data"),
+    "ov.noReq": ("暂无请求", "no request yet"),
+    "ov.idleNoReq": ("尚无请求 · 发一条即可看到", "No requests yet · send one to see it"),
+    "ov.needLoad": ("{w} · 无实测数据", "{w} · no live data"),
     "ov.experts": ("专家", "Experts"),
     "ov.expertsSub": ("上次请求的专家查找去向", "Where the last request's expert lookups were served"),
     "ov.tier.vram": ("显存", "VRAM"),
@@ -446,6 +476,9 @@ STR = {
     "ov.mapWeights": ("每格 {per} 个专家，按层顺序排列；颜色表示权重所在位置（暂无最近的路由数据）",
                       "Each cell is {per} experts in layer order; tinted by where the weights live "
                       "(no recent routing data)"),
+    "ov.mapLegend": ("{n} 格 · {a} 格在显存 · {b} 格在固态盘",
+                     "{n} cells · {a} in VRAM · {b} on SSD"),
+    "ov.splitHint": ("发送一次请求后显示分流构成", "Send one request to see the split"),
     "ov.mapNone": ("暂无请求", "no request yet"),
     "ov.engine": ("引擎", "Engine"),
     "ov.totals": ("累计", "Totals"),
@@ -518,6 +551,8 @@ STR = {
     "hw.experts": ("专家", "Experts"),
     "hw.kv": ("KV", "KV"),
     "hw.other": ("其他", "Other"),
+    "hw.unaccounted": ("其他（含权重与工作区）", "Other (weights, workspace)"),
+    "hw.vramSum": ("已用 {u} = 专家 {a} + KV {k} + 其他 {o}", "Used {u} = experts {a} + KV {k} + other {o}"),
     "hw.pcie": ("PCIe {g}/{gm} x{w} · 收 {r} MB · 发 {t} MB",
                 "PCIe {g}/{gm} x{w} · in {r} MB · out {t} MB"),
     "hw.throttle": ("降频：{v}", "Throttling: {v}"),
@@ -576,6 +611,8 @@ STR = {
     "req.foot": ("{n} / {cap} 条记录保留在服务器内存中", "{n} of {cap} records kept on the server"),
 
     "logs.live": ("实时 · {n} 行", "Live · {n} lines"),
+    "logs.empty": ("（暂无日志：已清空，或引擎刚启动还没有输出）",
+                   "(No log lines yet: cleared, or the engine just started)"),
     "logs.connecting": ("连接中", "Connecting"),
     "logs.all": ("全部", "All"),
     "logs.warn": ("警告及以上", "Warnings"),
@@ -646,6 +683,8 @@ STR = {
     "docs.read": ("读取", "Read"),
     "docs.failed": ("失败：{e}", "Failed: {e}"),
     "docs.pick": ("选一条结果以阅读该页", "Pick a result to read the page"),
+    "docs.loading": ("正在读取文档目录…", "Loading the docs index…"),
+    "docs.toc": ("{n} 篇 · 全部文档", "{n} pages · all docs"),
     "docs.th.doc": ("文档", "Page"),
     "docs.th.head": ("章节", "Section"),
 
@@ -653,9 +692,14 @@ STR = {
     "tools.detokenize": ("反分词", "Detokenize"),
     "tools.tokIn": ("文本", "Text"),
     "tools.tokOut": ("token", "Tokens"),
-    "tools.tokHint": ("输入文本，点「分词」", "Type text, then Tokenize"),
+    "tools.tokHint": ("输入文本，获得焦点后即清空、可直接输入", "Type text — it clears when you click in"),
+    "tools.needText": ("先在上面输入要分词的文本", "Type some text above first"),
     "tools.detokHint": ("输入 token id，用空格或逗号分隔", "Token ids, separated by spaces or commas"),
     "tools.endpoints": ("端点查看", "Endpoint inspector"),
+    "tools.endpointHint": ("点上面任一地址，这里会显示引擎直接返回的原始 JSON。\n"
+                           "/health 看是否已加载，/metrics 看实时速度与显存，/props 看模型能力。",
+                           "Pick an address above to see the engine's raw JSON.\n"
+                           "/health shows what is loaded, /metrics the live rates and VRAM."),
     "tools.engine": ("引擎操作", "Engine actions"),
     "tools.wake": ("唤醒", "Wake"),
     "tools.resetTotals": ("重置总计", "Reset totals"),
@@ -715,10 +759,13 @@ class C:
     BG = "#F2F2F7"        # systemGroupedBackground
     CARD = "#FFFFFF"      # secondaryGroupedBackground
     # 前景文字：label / secondaryLabel / tertiaryLabel
-    # 次要与三级文字按 WCAG AA 取值（≤17px 文字需 4.5:1），不直接用 60% 不透明度的合成值
+    # 三档都按 WCAG AA 取值（≤17px 文字需 4.5:1），在 BG / CARD / FILL 上实测：
+    #   TEXT  13.4–17.0 · TEXT2 5.53–6.35 · TEXT3 4.62–5.71 —— 全部达标。
+    # 之前 TEXT3 用系统 tertiaryLabel #8E8E93 在 BG 上只有 2.92:1，17 万像素的分析里
+    # 大片说明文字与副标签都读不清，所以这里改为加深后的值；系统原值保留在 GRAY。
     TEXT = "#1C1C1E"
-    TEXT2 = "#6E6E73"
-    TEXT3 = "#8E8E93"     # 仅用于占位符与装饰性文字
+    TEXT2 = "#5F5F64"
+    TEXT3 = "#6B6B70"
     # 分隔线
     SEP = "#E5E5EA"       # 卡片内发丝线
     SEP2 = "#C6C6C8"      # opaqueSeparator
@@ -726,7 +773,8 @@ class C:
     FILL = "#EFEFF1"      # tertiaryFill，轨道背景
     FILL2 = "#E4E4E8"     # systemFill，悬停
     HOVER = "#DCDCE1"
-    # 系统色
+    # 系统色：填充/描边用原值（色块不需要对比度），文字用 *_T 加深版
+    # （原值 GREEN 2.22:1、ORANGE 2.20:1、TEAL 2.57:1，当文字完全读不出来）
     BLUE = "#007AFF"
     BLUE_D = "#0062CC"
     GREEN = "#34C759"
@@ -736,6 +784,13 @@ class C:
     TEAL = "#30B0C7"
     INDIGO = "#5856D6"
     GRAY = "#8E8E93"
+    BLUE_T = "#0062CC"    # 4.85–5.57
+    GREEN_T = "#0E7C34"   # 4.63–5.31
+    ORANGE_T = "#A34700"  # 5.29–6.07
+    RED_T = "#D70015"     # 4.25–5.38
+    TEAL_T = "#0A6E8C"    # 5.05–5.80
+    PURPLE_T = "#8E3BB0"  # 4.87–6.17
+    GRAY_T = "#6B6B70"
     # 卡片投影：Canvas 不能模糊，用两层极浅的偏移圆角矩形近似
     SH1 = "#E9E9EE"
     SH2 = "#F0F0F4"
@@ -1385,9 +1440,10 @@ def ring(cv, cx, cy, r, pct, color, width=10):
                            fill=color, outline="")
 
 
-def sparkline(cv, x, y, w, h, data, color, ymax=None):
+def sparkline(cv, x, y, w, h, data, color, ymax=None, empty=None):
     if not data or len(data) < 2:
-        cv.create_text(x + w / 2, y + h / 2, text=tr("ov.wait"), font=F(13), fill=C.TEXT3)
+        cv.create_text(x + w / 2, y + h / 2, text=empty or tr("ov.wait"),
+                       font=F(13), fill=C.TEXT3)
         return
     mx = ymax or max(max(data), 1e-9)
     pts = []
@@ -1498,18 +1554,31 @@ def metric_cell(cv, x, y, label, val, unit=None, sub=None, color=C.TEXT, size=28
     cv.create_text(x, y, text=label, anchor="w", font=F(12), fill=C.TEXT2)
     big(cv, x, y + 26, str(val), unit, color=color, size=size, maxw=maxw)
     if sub:
-        cv.create_text(x, y + 56, text=sub, anchor="w", font=F(11), fill=C.TEXT3)
+        cv.create_text(x, y + 56, text=sub, anchor="w", font=F(12), fill=C.TEXT3)
 
 
 def chip(cv, x, y, text, color, size=12, padx=9, h=20, anchor="w"):
-    """状态胶囊：同色浅底 + 加深同色文字。anchor="e" 时 x 为右边界。返回左边界 x。"""
+    """状态胶囊：同色浅底 + 加深同色文字。anchor="e" 时 x 为右边界。返回左边界 x。
+
+    color 传入的是"语义色"（原值，用于浅底与圆点）；文字一律换成对应的
+    *_T 加深版 —— 原值当文字在浅底上只有 1.7–2.6:1，等于看不清。
+    """
     w = tw(text, size, "bold") + padx * 2
     if anchor == "e":
         x -= w
     pill(cv, x, y, w, h, mix("#FFFFFF", color, 0.16))
+    # 浅底是"白色 + 16% 语义色"，整体偏亮；文字取加深版再与黑色轻微靠拢，
+    # 保证在这层浅底上仍有 4.5:1 以上（实测最差的黄橙色也能过）。
+    fg = _TEXT_COLOR.get(color, color)
     cv.create_text(x + w / 2, y + h / 2, text=text, font=F(size, "bold"),
-                   fill=mix(color, C.TEXT, 0.32))
+                   fill=mix(fg, C.TEXT, 0.22))
     return x
+
+
+# 语义原值 → 可读文字色（对比度实测见 C 类注释）
+_TEXT_COLOR = {C.GREEN: C.GREEN_T, C.ORANGE: C.ORANGE_T, C.RED: C.RED_T,
+               C.BLUE: C.BLUE_T, C.TEAL: C.TEAL_T, C.PURPLE: C.PURPLE_T,
+               C.GRAY: C.GRAY_T, C.INDIGO: C.INDIGO}
 
 
 def legend(cv, x, y, items, size=12, gap=22, dot=8):
@@ -2190,6 +2259,8 @@ class App:
         self.dq = queue.Queue()
         self.sq = queue.Queue()          # /v1/status 与 /health
         self.lbq = queue.Queue()         # 模型库抓取结果
+        # 后台线程 → UI 线程的通用回调队列（见 _ui / _drain_ui）
+        self._uiq = queue.Queue()
         self.S_status = None
         self.S_health = None
         self.P_data = None
@@ -2271,6 +2342,7 @@ class App:
         # 文档
         self.docs_results = []
         self.docs_text = ""
+        self.docs_default_done = False
 
         # 工具
         self.tool_out = ""
@@ -2330,7 +2402,7 @@ class App:
             head = tk.Frame(nav, bg=mix(C.BG, C.SEP, 0.35))
             head.pack(fill="x", pady=(P(G.S4 if gi == 0 else G.S5), P(G.S2)))
             tk.Label(head, text=tr(label_key), bg=head.cget("bg"), fg=C.TEXT3,
-                     font=F(11, "bold"), anchor="w").pack(fill="x", padx=P(G.PAGE))
+                     font=F(12, "bold"), anchor="w").pack(fill="x", padx=P(G.PAGE))
             for key in keys:
                 item = NavItem(nav, key, tr("tab." + key),
                                key == self.tab, self.show, nav_w - 2 * G.S2)
@@ -2339,7 +2411,11 @@ class App:
 
     def _sync_nav(self):
         for key, item in getattr(self, "nav_items", {}).items():
+            # hover 状态可能与画出来的不一致（切页时被清掉过），
+            # 强制重画一次，保证视觉与 self.hover 同步。
+            item.hover = False
             item.set_selected(key == self.tab)
+            item._draw()
 
     @staticmethod
     def _alive(w):
@@ -2379,9 +2455,20 @@ class App:
                 w.delete("1.0", "end")
                 w.insert("end", self.tool_out)
                 w.configure(state="disabled")
+            elif self._alive(w):
+                # 没查过任何端点。切回来时不要把提示语弄丢（重新建页面时
+                # 提示是插进去的，切页恢复时若不补，框会变成一片空白）。
+                self._tool_set(tr("tools.endpointHint"))
 
     def _save(self, patch):
-        """把改动写回配置文件（原子写入）。"""
+        """把改动写回配置文件（原子写入）。
+
+        关键：写回的是"本次启动时真正读到的那份配置"，不是在用的默认值。
+        曾经出现过这样的事故 —— exe 先从 ~/.basalt-launcher.json 读到
+        {"slots":3}，用户一切页就 _save({"lang":...})，save_cfg 用
+        dict(_CFG) 拼出 {"slots":3,"lang":"zh"} 覆盖回去，仓库里那份真正的
+        配置（api_key、engine_cwd…）被抹掉，界面从此恒报"无法连接"。
+        """
         cfg = dict(_CFG)
         cfg.update(patch)
         ok = save_cfg(cfg, self.cfg_path)
@@ -2490,6 +2577,10 @@ class App:
             key = "ov"
         self._ensure_page(key)
         self.tab = key
+        # 滚轮滚动或窗口失焦时收不到 <Leave>，灰色 hover 块会残留在上一次
+        # 划过的项上（看起来像选中了两项）。切页时统一清掉。
+        for it in getattr(self, "nav_items", {}).values():
+            it.hover = False
         self._sync_nav()
         for k, p in self.pages.items():
             p.pack_forget()
@@ -2683,8 +2774,11 @@ class App:
         row = add.inner
         tk.Label(row, text=tr("models.add"), bg=C.CARD, fg=C.TEXT,
                  font=F(15, "bold")).pack(side="left")
-        self.models_in = self.field(row, placeholder=tr("models.addHint"))
-        self.models_in.pack(side="left", fill="x", expand=True, padx=(P(G.S3), P(G.S2)))
+        # 模型 ID 最长也就四十几字符，输入框拉满整行既难看、也让"添加"按钮
+        # 离得老远。用 field 自带的固定宽度（内部会关掉几何传播），
+        # 不能在 pack 之后改 width —— RCard 的 grid 会把 Entry 重新压成 1 字符。
+        self.models_in = self.field(row, placeholder=tr("models.addHint"), width=320)
+        self.models_in.pack(side="left", padx=(P(G.S3), P(G.S2)))
         self.models_in.entry.bind("<Return>", lambda _e: self.model_add_manual())
         self.btn(row, tr("models.addBtn"), self.model_add_manual, "primary").pack(side="left")
         self._models_sig = None
@@ -2760,7 +2854,7 @@ class App:
         # 用户无法确认这次切换到底成功没有。
         done_at = getattr(self, "_switch_done_at", 0)
         if done_at and time.time() - done_at < 2.0:
-            bl.configure(text=tr("models.busyDone", m=self._switch_done_name), fg=C.GREEN)
+            bl.configure(text=tr("models.busyDone", m=self._switch_done_name), fg=C.GREEN_T)
             if not self.models_busy_vis:
                 bl.pack(fill="x", pady=(0, P(G.S2)), before=self.models_box.master)
                 self.models_busy_vis = True
@@ -2802,19 +2896,19 @@ class App:
                  font=F(15, "bold")).pack(side="left")
         src = tr("models.manual") if manual else ((m or {}).get("source") or "")
         if src:
-            tk.Label(top, text=src, bg=C.CARD, fg=C.ORANGE if manual else C.TEXT3,
+            tk.Label(top, text=src, bg=C.CARD, fg=C.ORANGE_T if manual else C.TEXT3,
                      font=F(12)).pack(side="left", padx=(P(G.S2), 0))
         meta = []
         if m:
             arch = m.get("architecture") or {}
             if "image" in (arch.get("input_modalities") or []):
-                meta.append((tr("models.vision"), C.TEAL))
+                meta.append((tr("models.vision"), C.TEAL_T))
             ctx = m.get("context_length") or (m.get("meta") or {}).get("n_ctx")
             if ctx:
                 meta.append((tr("models.ctx", n=kt(ctx)), C.INDIGO))
             eff = (m.get("reasoning") or {}).get("supported_efforts") or []
             if eff:
-                meta.append((tr("models.reasoning", n=len(eff)), C.PURPLE))
+                meta.append((tr("models.reasoning", n=len(eff)), C.PURPLE_T))
         if meta:
             chips = tk.Frame(left, bg=C.CARD)
             chips.pack(fill="x", pady=(P(G.S1), 0))
@@ -2829,11 +2923,11 @@ class App:
         elif m and m.get("asleep"):
             st_txt, st_col = tr("models.status.asleep"), C.INDIGO
         elif st == "loaded":
-            st_txt, st_col = tr("models.status.loaded"), C.GREEN
+            st_txt, st_col = tr("models.status.loaded"), C.GREEN_T
         elif st == "starting":
-            st_txt, st_col = tr("models.status.starting"), C.ORANGE
+            st_txt, st_col = tr("models.status.starting"), C.ORANGE_T
         elif st == "loading":
-            st_txt, st_col = tr("models.status.loading"), C.ORANGE
+            st_txt, st_col = tr("models.status.loading"), C.ORANGE_T
         elif st == "failed":
             # 引擎把某一模型标 failed 是个需要用户看见的状态：
             # 它既不是"未加载"（可以点加载就好），也不是"加载中"（等着就好），
@@ -3263,7 +3357,7 @@ class App:
         # 那个回调在控件尚未完成布局时会拿到错误宽度，把表格压塌。
         for c, k, w, anchor, stretch in (("model", "lib.col.model", 246, "w", True),
                                          ("local", "lib.col.local", 72, "center", False),
-                                         ("size", "lib.col.size", 72, "e", False),
+                                         ("size", "lib.col.size", 96, "e", False),
                                          ("fit", "lib.col.fit", 66, "center", False),
                                          ("speed", "lib.col.speed", 82, "center", False)):
             self.lib_tv.heading(c, text=tr(k), anchor=anchor)
@@ -3512,10 +3606,13 @@ class App:
             if r.get("local"):
                 tags.append("installed")
             speed = fit_speed_hint(r.get("ratio"), None) if r.get("size") else ""
-            # 估算体积加 ~ 前缀，避免被当成实测值
+            # 体积列只有两种值：本机实测、或按参数量估的。估的一律带 ~，
+            # 免得同一列里"2-"（缺数）与"~21.7 GB"（猜的）混在一起分不清。
+            # 单位写 GiB：文件里是 34,384,266,513 字节，按 1024³ 除得 32.0，
+            # 按 1000³ 除得 34.4 —— 只写 "GB" 会让人以为数字算错了。
             sz = "–"
             if r.get("size"):
-                sz = ("~" if r.get("est") else "") + f"{r['size']:.1f} GB"
+                sz = ("~" if r.get("est") else "") + f"{r['size']:.1f} GiB"
             self.lib_tv.insert("", "end", iid=str(i), tags=tuple(tags), values=(
                 r["model"],
                 tr("lib.local.yes") if r.get("local") else tr("lib.local.no"),
@@ -3612,7 +3709,7 @@ class App:
         """
         repo = self.lib_pull_in.entry.get().strip().strip("/")
         if not repo or "/" not in repo:
-            self.lib_pull_st.configure(text=tr("lib.pullHint"), fg=C.ORANGE)
+            self.lib_pull_st.configure(text=tr("lib.pullHint"), fg=C.ORANGE_T)
             return
         if getattr(self, "lib_pulling", False):
             return
@@ -3660,7 +3757,7 @@ class App:
             ask += "\n\n⚠ " + tr("lib.fit.no.why")
         elif verdict == FIT_TIGHT:
             ask += "\n\n" + tr("lib.fit.tight.why")
-        ask += f"\n\n{target['name']}  ·  {parse_size_gib(target['size'])} GB"
+        ask += f"\n\n{target['name']}  ·  {parse_size_gib(target['size'])} GiB"
         if not mb.askyesno(tr("lib.pull"), ask):
             self.lib_pull_st.configure(text="", fg=C.TEXT3)
             return
@@ -3917,6 +4014,11 @@ class App:
         except Exception:
             pass
 
+    def _svc_has_any(self):
+        """启动器是否记录过任何请求（不限今天）。用来区分"今天还没有请求"
+        与"一次都还没发过请求"，两者的下一步完全不同。"""
+        return bool(self.mon)
+
     def _svc_today_stats(self):
         """从 monitor 记录聚合今日（本地零点起）统计。"""
         lt = time.localtime()
@@ -3956,11 +4058,11 @@ class App:
         for w in self.svc_chip_box.winfo_children():
             w.destroy()
         if loading:
-            col, word = C.ORANGE, tr("top.loading")
+            col, word = C.ORANGE_T, tr("top.loading")
         elif asleep:
-            col, word = C.PURPLE, tr("svc.asleep")
+            col, word = C.PURPLE_T, tr("svc.asleep")
         elif loaded:
-            col, word = C.GREEN, tr("svc.ready")
+            col, word = C.GREEN_T, tr("svc.ready")
         else:
             col, word = C.GRAY, tr("svc.unloaded")
         Chip(self.svc_chip_box, word, col).pack(side="left")
@@ -4022,9 +4124,12 @@ class App:
             self.svc_today["speed"].configure(text=f"{t['speed']:.1f} tok/s")
             self.svc_today_note.configure(text=f"{tr('svc.ttft')}  {t['ttft']:.2f} s")
         else:
+            # 六个格子全是 "–" 会让人以为是坏了。说清楚是"还没有请求"，
+            # 并给出下一步该干什么 —— 空状态必须带出路。
             for k in self.svc_today:
                 self.svc_today[k].configure(text="–")
-            self.svc_today_note.configure(text=tr("svc.noData"))
+            self.svc_today_note.configure(
+                text=tr("svc.noDataHint") if not self._svc_has_any() else tr("svc.noData"))
 
         # 接入指南
         for name, path in (("OpenAI", "/v1"), ("Anthropic", "/v1/messages"),
@@ -4095,6 +4200,26 @@ class App:
             p = os.path.join(root, d, "bin", "basalt.exe")
             if os.path.isfile(p):
                 return p
+        return ""
+
+    def eng_engine_root(self):
+        """引擎根目录（含 docs/、serve/、bin/、.venv/ 的那一层）。找不到返回 ""。
+
+        引擎页可能一次都没打开过，eng_engine_dir 还是空的 —— 此时用 eng_detect()
+        现场探一遍（只是几次 isdir，很便宜），否则文档页会永远读不到目录、
+        一直停在"正在读取文档目录…"。
+        """
+        for cand in (getattr(self, "eng_engine_dir", "") or "",
+                     self.engine_cwd or ""):
+            if cand and os.path.isdir(os.path.join(cand, "docs")):
+                return cand
+        try:
+            _, d, _ = self.eng_detect()
+        except Exception:
+            return ""
+        if d and os.path.isdir(os.path.join(d, "docs")):
+            self.eng_engine_dir = d      # 记下来，下次不再探
+            return d
         return ""
 
     def eng_detect(self):
@@ -4601,8 +4726,8 @@ class App:
         self.b_eng_stop = self.btn(r1, tr("eng.stop"), lambda: threading.Thread(
             target=self.eng_stop_all, daemon=True).start(), "danger")
         self.b_eng_stop.pack(side="left", padx=(P(G.S2), 0))
-        self.btn(r1, tr("eng.restart"), self.eng_restart, "secondary").pack(
-            side="left", padx=(P(G.S2), 0))
+        self.b_eng_restart = self.btn(r1, tr("eng.restart"), self.eng_restart, "secondary")
+        self.b_eng_restart.pack(side="left", padx=(P(G.S2), 0))
         self.btn(r1, tr("eng.refresh"), self.eng_refresh, "plain").pack(side="right")
 
         # 2) 配置文件
@@ -4730,7 +4855,9 @@ class App:
         except Exception:
             pass
         if self.watchdog_stop_cmd:
-            lines.append(f"{tr('eng.watchdog')}: {self.watchdog_stop_cmd}")
+            # 只说"守护脚本: 路径"看不出这行是干嘛的，也看不出它现在是否在工作。
+            # 写清楚：这是"外部自动拉起引擎的脚本"，以及"本机没启用"。
+            lines.append(f"{tr('eng.watchdog')}: {tr('eng.watchdogHint', p=self.watchdog_stop_cmd)}")
         self.eng_proc_lbl.configure(text="\n".join(x for x in lines if x))
 
     # 模型条目表格的列定义：(配置键, 表头, 逻辑像素宽度)，按顺序分两行排。
@@ -4763,7 +4890,7 @@ class App:
             c.pack(side="left", padx=(0, P(6)))
             c.pack_propagate(False)
             if text is not None:
-                tk.Label(c, text=text, bg=C.CARD, fg=C.TEXT3, font=F(11),
+                tk.Label(c, text=text, bg=C.CARD, fg=C.TEXT3, font=F(12),
                          anchor="w").pack(side="left")
             return c
 
@@ -4850,7 +4977,7 @@ class App:
         def group(title, items):
             wrap = tk.Frame(self.eng_server_box, bg=C.CARD)
             wrap.pack(fill="x", pady=(0, P(G.S3)))
-            tk.Label(wrap, text=title, bg=C.CARD, fg=C.TEXT3, font=F(11),
+            tk.Label(wrap, text=title, bg=C.CARD, fg=C.TEXT3, font=F(12),
                      anchor="w").pack(anchor="w", pady=(0, P(6)))
             grid = tk.Frame(wrap, bg=C.CARD)
             grid.pack(fill="x")
@@ -5083,7 +5210,7 @@ class App:
         self.mon_text.tag_configure("h", foreground=C.TEXT2, font=F(12, "bold"))
         self.mon_text.tag_configure("role", foreground=C.BLUE, font=F(13, "bold"))
         self.mon_text.tag_configure("think", foreground=C.TEXT2, font=F(12))
-        self.mon_text.tag_configure("tool", foreground=C.TEAL, font=F(12, mono=True))
+        self.mon_text.tag_configure("tool", foreground=C.TEAL_T, font=F(12, mono=True))
         self.mon_text.tag_configure("err", foreground=C.RED)
         self.mon_text.tag_configure("dim", foreground=C.TEXT3, font=F(12))
 
@@ -5380,17 +5507,25 @@ class App:
         # pady 给够一行的高度：Text 视口是整块矩形，最后一行如果正好压在
         # 下边界上会被切掉半截（日志页实测如此）。12pt 等宽字一行约 17px，
         # 底部留 20px 保证最后一行永远完整。
-        self.logtext = tk.Text(wrap.inner, bg=C.CARD, fg=C.TEXT, font=F(12, mono=True),
+        # 日志行普遍很长（引擎的单行日志能到 300+ 字符）。wrap="none" 下
+        # 没有横向滚动条就会把尾巴直接裁掉，用户看到的是一句断在半个单词上的
+        # 日志，等于不可读。这里配横竖两根滚动条：默认按原样单行显示（保留缩进
+        # 对齐，方便按列读），要看全就往右拖。
+        logwrap = tk.Frame(wrap.inner, bg=C.CARD)
+        logwrap.pack(side="left", fill="both", expand=True, pady=(0, P(20)))
+        self.logtext = tk.Text(logwrap, bg=C.CARD, fg=C.TEXT, font=F(12, mono=True),
                                height=10, relief="flat", padx=P(4), pady=P(4), wrap="none",
                                state="disabled", spacing1=1, spacing3=1)
-        sb = ttk.Scrollbar(wrap.inner, orient="vertical", command=self.logtext.yview)
-        self.logtext.configure(yscrollcommand=sb.set)
-        self.logtext.pack(side="left", fill="both", expand=True, pady=(0, P(20)))
+        sb = ttk.Scrollbar(logwrap, orient="vertical", command=self.logtext.yview)
+        sbx = ttk.Scrollbar(logwrap, orient="horizontal", command=self.logtext.xview)
+        self.logtext.configure(yscrollcommand=sb.set, xscrollcommand=sbx.set)
         sb.pack(side="right", fill="y")
+        self.logtext.pack(side="top", fill="both", expand=True)
+        sbx.pack(side="bottom", fill="x")
         self.logtext.tag_configure("t", foreground=C.TEXT3)
         self.logtext.tag_configure("src", foreground=C.INDIGO)
         self.logtext.tag_configure("msg", foreground=C.TEXT)
-        self.logtext.tag_configure("warn", foreground=C.ORANGE)
+        self.logtext.tag_configure("warn", foreground=C.ORANGE_T)
         self.logtext.tag_configure("error", foreground=C.RED)
 
     def set_log_filter(self, key):
@@ -5417,6 +5552,9 @@ class App:
             self.logtext.insert("end", f"{l.get('src', ''):<4}", "src" if lvl == "info" else lvl)
             self.logtext.insert("end", _strip_dup_ts(l.get("msg", "")) + "\n",
                                 "msg" if lvl == "info" else lvl)
+        if not lines:
+            # 清空后是一片白，看不出"清空成功"还是"断了" —— 给一句说明。
+            self.logtext.insert("end", tr("logs.empty") + "\n", "t")
         self.logtext.configure(state="disabled")
         if near:
             self.logtext.see("end")
@@ -5446,6 +5584,8 @@ class App:
         self.btn(actions, tr("chat.new"), self.chat_new).pack(side="right", padx=(0, P(G.S2)))
         self.b_stop = self.btn(actions, tr("chat.stop"), self.chat_stop, "danger")
         self.b_stop.pack(side="right", padx=(0, P(G.S2)))
+        # 没在生成时"停止"没有可停的东西 —— 灰掉，别给一个点了没反应的红按钮
+        self.b_stop.set_enabled(False)
 
         # 采样参数抽屉
         self.params_frame = tk.Frame(f, bg=C.CARD)
@@ -5458,14 +5598,14 @@ class App:
                                       ("min_p", 8), ("max_tokens", 10), ("seed", 12))):
             cell = tk.Frame(prows, bg=C.CARD)
             cell.grid(row=0, column=i, padx=(0, P(G.S2)))
-            tk.Label(cell, text=key, bg=C.CARD, fg=C.TEXT3, font=F(11), anchor="w").pack(anchor="w")
+            tk.Label(cell, text=key, bg=C.CARD, fg=C.TEXT3, font=F(12), anchor="w").pack(anchor="w")
             v = tk.StringVar()
             e = tk.Entry(cell, textvariable=v, bg=C.CARD, fg=C.TEXT, font=F(13),
                          relief="flat", bd=0, width=P(w))
             e.pack()
             self.chat_vars[key] = v
         tk.Label(self.params_frame, text=tr("chat.sampling"), bg=C.CARD, fg=C.TEXT3,
-                 font=F(11), anchor="w").pack(fill="x", padx=P(G.S3), pady=(0, P(G.S3)))
+                 font=F(12), anchor="w").pack(fill="x", padx=P(G.S3), pady=(0, P(G.S3)))
 
         wrap = RCard(f)
         wrap.pack(fill="both", expand=True)
@@ -5480,9 +5620,9 @@ class App:
         self.chattext.tag_configure("u", foreground=C.BLUE, font=F(15, "bold"))
         self.chattext.tag_configure("a", foreground=C.TEXT)
         self.chattext.tag_configure("think", foreground=C.TEXT2, font=F(13))
-        self.chattext.tag_configure("tool", foreground=C.TEAL, font=F(12, mono=True))
+        self.chattext.tag_configure("tool", foreground=C.TEAL_T, font=F(12, mono=True))
         self.chattext.tag_configure("err", foreground=C.RED)
-        self.chattext.tag_configure("meta", foreground=C.TEXT3, font=F(11, mono=True))
+        self.chattext.tag_configure("meta", foreground=C.TEXT3, font=F(12, mono=True))
         self.chattext.tag_configure("dim", foreground=C.TEXT3, font=F(13))
         if not self.chat_log:
             self.chattext.configure(state="normal")
@@ -5512,7 +5652,7 @@ class App:
         self.b_send = Btn(col, tr("chat.send"), self.chat_send, kind="primary", h=38, padx=20,
                           font=F(15, "bold"))
         self.b_send.pack()
-        tk.Label(col, text=tr("chat.hint"), bg=C.BG, fg=C.TEXT3, font=F(11)).pack(pady=(P(4), 0))
+        tk.Label(col, text=tr("chat.hint"), bg=C.BG, fg=C.TEXT3, font=F(12)).pack(pady=(P(4), 0))
 
     def chat_toggle_params(self):
         if self.params_frame.winfo_ismapped():
@@ -5639,6 +5779,8 @@ class App:
         self.chat_busy = True
         self.chat_abort.clear()
         self.b_send.set_enabled(False)
+        if hasattr(self, "b_stop"):
+            self.b_stop.set_enabled(True)
         threading.Thread(target=self._chat_run, args=(content,), daemon=True).start()
 
     def _chat_append(self, tag, text):
@@ -5680,7 +5822,7 @@ class App:
                 if ttft is None and res.get("ttft") is not None:
                     ttft = res["ttft"]
                 if self.chat_abort.is_set():
-                    self.root.after(0, self._chat_append, "err", "\n" + tr("chat.stop"))
+                    self._ui(self._chat_append, "err", "\n" + tr("chat.stop"))
                     break
                 calls = res.get("tool_calls") or []
                 if not calls or not offer_tools:
@@ -5701,27 +5843,32 @@ class App:
                             out = self._run_tool(name, args)
                         except Exception as e:
                             out = f"Error: {e}"
-                            self.root.after(0, self._chat_append, "err",
+                            self._ui(self._chat_append, "err",
                                             tr("chat.toolErr", e=e) + "\n")
                     msgs.append({"role": "tool", "tool_call_id": c.get("id"), "content": out})
                 rounds += 1
                 if rounds >= SALTY_MAX_ROUNDS:
-                    self.root.after(0, self._chat_append, "dim", "\n" + tr("chat.budget") + "\n")
+                    self._ui(self._chat_append, "dim", "\n" + tr("chat.budget") + "\n")
                     msgs.append({"role": "user", "content": SALTY_LAST_ROUND})
         except Exception as e:
-            self.root.after(0, self._chat_append, "err", tr("chat.failed", e=e) + "\n")
+            self._ui(self._chat_append, "err", tr("chat.failed", e=e) + "\n")
         finally:
             meta = ""
             if usage:
                 meta = f"\n\n[{usage.get('prompt_tokens','?')} in / {usage.get('completion_tokens','?')} out]"
-            self.root.after(0, self._chat_append, "meta", meta + "\n")
+            self._ui(self._chat_append, "meta", meta + "\n")
             if usage:
                 rate = usage.get("completion_tokens", 0) / max(time.time() - t0, 1e-6)
-                self.root.after(0, lambda: self.chat_stat.configure(
+                self._ui(lambda: self.chat_stat.configure(
                     text=tr("chat.stat", rate=num(rate, 1), n=usage.get("completion_tokens", 0),
                             ttft=num((ttft or 0) * 1000, 0))))
             self.chat_busy = False
-            self.root.after(0, lambda: self.b_send.set_enabled(True))
+
+            def _restore():
+                self.b_send.set_enabled(True)
+                if hasattr(self, "b_stop"):
+                    self.b_stop.set_enabled(False)
+            self._ui(_restore)
 
     def _chat_stream(self, body):
         """一次流式请求；返回 {content, reasoning, tool_calls, usage, ttft}。"""
@@ -5758,17 +5905,17 @@ class App:
                 rc = dl.get("reasoning_content") or dl.get("reasoning") or ""
                 if rc:
                     if not think_open:
-                        self.root.after(0, self._chat_append, "think", tr("chat.thinking"))
+                        self._ui(self._chat_append, "think", tr("chat.thinking"))
                         think_open = True
-                    self.root.after(0, self._chat_append, "think", rc)
+                    self._ui(self._chat_append, "think", rc)
                     reasoning += rc
                 if dl.get("content"):
                     if ttft is None:
                         ttft = time.time() - t0
                     if think_open:
-                        self.root.after(0, self._chat_append, "think", "\n\n")
+                        self._ui(self._chat_append, "think", "\n\n")
                         think_open = False
-                    self.root.after(0, self._chat_append, "a", dl["content"])
+                    self._ui(self._chat_append, "a", dl["content"])
                     content += dl["content"]
                 for tc in dl.get("tool_calls") or []:
                     i = tc.get("index", 0)
@@ -5792,7 +5939,7 @@ class App:
 
     def _run_tool(self, name, args):
         if name == "live_state":
-            self.root.after(0, self._chat_append, "tool", tr("chat.toolState") + "\n")
+            self._ui(self._chat_append, "tool", tr("chat.toolState") + "\n")
             try:
                 cfg = self.up.get_json("/api/salty/config", timeout=20)
             except Exception as e:
@@ -5800,7 +5947,7 @@ class App:
             return salty_live_state(self.M, cfg, self.bench_last)
         if name == "search_docs":
             q = str(args.get("query") or "")
-            self.root.after(0, self._chat_append, "tool", tr("chat.toolSearch", q=q) + "\n")
+            self._ui(self._chat_append, "tool", tr("chat.toolSearch", q=q) + "\n")
             j = self.up.get_json("/api/docs/search?q=" + urllib.parse.quote(q), timeout=25)
             res = j.get("results") or []
             if not res:
@@ -5809,7 +5956,7 @@ class App:
         if name == "read_doc":
             p = str(args.get("path") or "")
             sec = args.get("section")
-            self.root.after(0, self._chat_append, "tool", tr("chat.toolRead", p=p) + "\n")
+            self._ui(self._chat_append, "tool", tr("chat.toolRead", p=p) + "\n")
             url = "/api/docs/read?path=" + urllib.parse.quote(p)
             if sec:
                 url += "&section=" + urllib.parse.quote(str(sec))
@@ -5843,7 +5990,7 @@ class App:
                 tk.Frame(rows.inner, bg=C.SEP, height=1).pack(fill="x", before=r)
             tk.Label(r, text=tr("bench." + fid), bg=C.CARD, fg=C.TEXT, font=F(15, "bold"),
                      width=20, anchor="w").pack(side="left")
-            val = tk.Label(r, text=tr("bench.pending"), bg=C.CARD, fg=C.TEXT3, font=F(15), anchor="w")
+            val = tk.Label(r, text=tr("bench.pending"), bg=C.CARD, fg=C.TEXT2, font=F(15), anchor="w")
             val.pack(side="left")
             self.bench_rows[fid] = val
         self.bench_msg = tk.Label(f, text="", bg=C.BG, fg=C.TEXT2, font=F(13), anchor="w")
@@ -5885,7 +6032,7 @@ class App:
                 if not me["active"] or me["ctl"].is_set():
                     return
                 me["rows"][fid] = {"state": "running", "t0": time.time()}
-                self.root.after(0, self._bench_draw)
+                self._ui(self._bench_draw)
                 t0 = time.time()
                 j = self.up.post_json("/v1/chat/completions", bench_body(fid, model, int(t0 * 1000)),
                                       timeout=900)
@@ -5902,7 +6049,7 @@ class App:
             for fid in BENCH_ORDER:
                 me["rows"][fid] = {"state": "pending"}
             me["msg"] = tr("bench.failed", msg=e)
-            self.root.after(0, self._bench_draw)
+            self._ui(self._bench_draw)
             return
         me["active"] = False
         st = (self.M or {}).get("hardware_static") or {}
@@ -5915,7 +6062,7 @@ class App:
                   "rows": results, "at": time.time()}
         self.bench_last = result
         self._save({"bench": result})
-        self.root.after(0, self._bench_draw)
+        self._ui(self._bench_draw)
 
     def _bench_draw(self):
         if not hasattr(self, "bench_rows"):
@@ -5925,8 +6072,9 @@ class App:
         st = M.get("hardware_static") or {}
         gpus = " + ".join((g.get("name") or "").replace("NVIDIA ", "").replace("GeForce ", "")
                           for g in (st.get("gpus") or []))
-        self.bench_info.configure(text=f"{tr('bench.model')}: {eng.get('model') or '–'}"
-                                       f"      {tr('bench.gpu')}: {gpus or '–'}")
+        self.bench_info.configure(
+            text=f"{tr('bench.model')}: {model_display(eng.get('model')) or '–'}"
+                 f"      {tr('bench.gpu')}: {gpus or '–'}")
         b = self.bench
         active = bool(b and b.get("active"))
         self.bench_btn.set_text(tr("bench.cancel") if active else
@@ -5953,7 +6101,7 @@ class App:
             self.bench_msg.configure(text=b.get("msg") or (tr("bench.measuring") if active else ""))
         else:
             for fid in BENCH_ORDER:
-                self.bench_rows[fid].configure(text=tr("bench.pending"), fg=C.TEXT3)
+                self.bench_rows[fid].configure(text=tr("bench.pending"), fg=C.TEXT2)
             self.bench_msg.configure(text=tr("bench.noModel") if not eng.get("model") else "")
         if self.bench_last:
             last = self.bench_last
@@ -6006,8 +6154,128 @@ class App:
         sb2.pack(side="right", fill="y")
         if not self.docs_text:
             self.docs_text_widget.configure(state="normal")
-            self.docs_text_widget.insert("end", tr("docs.pick"))
+            self.docs_text_widget.insert("end", tr("docs.loading"))
             self.docs_text_widget.configure(state="disabled")
+        self.root.after(300, self.docs_default)
+        # 扫描在 UI 线程里同步做（不慢），如果引擎根目录恰好很慢，先让这一帧
+        # 把"正在读取"画出来，用户至少知道程序在干活。
+
+    def docs_default(self):
+        """进页面先摆出文档首页与目录，别让用户对着一片空白猜该输什么。
+
+        引擎只提供 /api/docs/search 与 /api/docs/read，search 在 q 为空时
+        直接 400，没有"列出全部"的接口 —— 所以目录从引擎自带的 docs/ 目录
+        本地枚举（与 serve/docs_api.py 一致：跳过 community/img/assets）。
+        """
+        if self.docs_default_done:
+            return
+        self.docs_default_done = True
+        # 扫描本身是纯 isdir + 一次本地 HTTP，82 篇走完不到 0.1 秒。
+        # 之前丢到后台线程，线程里调 root.after 有概率撞上
+        # "main thread is not in main loop"（窗口刚销毁、或 after 注册竞争），
+        # 被打包后的 exe 更看不见 stderr —— 界面就永远停在"正在读取文档目录…"。
+        # 既然不慢，就直接在 UI 线程里做完：同步、可预期、失败也报得出来。
+        items, text = [], ""
+        self.docs_loading = True
+        try:
+            items, text = self._docs_default_scan()
+        except Exception:
+            items, text = [], ""
+        finally:
+            self.docs_loading = False
+        self._docs_default_done(items, text)
+
+    def _docs_default_run(self):
+        """保留给后台调用（如定时刷新）；内部同样全程兜住。"""
+        items, text = [], ""
+        try:
+            items, text = self._docs_default_scan()
+        except Exception:
+            items, text = [], ""
+        try:
+            self._ui(lambda: self._docs_default_done(items, text))
+        except Exception:
+            pass          # 退出过程中 root 已销毁，属正常
+
+    def _docs_default_scan(self):
+        items, text = [], ""
+        root = self.eng_engine_root()
+        if root:
+            skip = {"community", "img", "assets"}
+            for dirpath, dirs, files in os.walk(root):
+                # .venv / site-packages 里躺着 numpy、pip 自带的几百个 .md，
+                # 不剪掉就会把引擎文档冲得看不见。
+                dirs[:] = [d for d in dirs
+                           if d.lower() not in (".venv", "venv", "node_modules",
+                                                "site-packages", "__pycache__", ".git")]
+                for fn in sorted(files):
+                    if not fn.endswith(".md"):
+                        continue
+                    rel = os.path.relpath(os.path.join(dirpath, fn), root).replace("\\", "/")
+                    if rel.split("/")[0] in skip and "/" in rel:
+                        continue
+                    items.append({"path": rel, "heading": ""})
+            # 引擎自己的文档（models/、configuration/、docs/…）排前面，
+            # 其次是根目录的 README，其余按路径排。
+            items.sort(key=lambda x: (0 if x["path"] in ("models/index.md", "README.md") else
+                                      (1 if "/" in x["path"] else 2), x["path"]))
+            # docs/changelog/*.md 有几十个版本号文件，列表第一屏全是版本号，
+            # 真正要查的 models/、configuration/ 被挤到下面看不见。折叠掉。
+            logs = [x for x in items if re.match(r"docs/changelog/", x["path"])]
+            if len(logs) > 3:
+                keep = [x for x in items if x not in logs]
+                items = keep + [{"path": x["path"], "heading": "", "dim": True} for x in logs]
+        for cand in ("models/index.md", "README.md", "index.md"):
+            if text:
+                break
+            try:
+                text = self.up.get_json(
+                    "/api/docs/read?path=" + urllib.parse.quote(cand),
+                    timeout=20).get("content") or ""
+                if items and not any(x["path"] == cand for x in items):
+                    items.insert(0, {"path": cand, "heading": ""})
+            except Exception:
+                continue
+        return items, text
+
+    def _ui(self, fn, *a, **kw):
+        """从后台线程把一次界面更新交回 UI 线程。
+
+        直接 `self.root.after(0, ...)` 在某些时序下会抛
+        `RuntimeError: main thread is not in main loop`
+        （tkinter 往 Tcl 注册命令时需要主线程在 loop 里，注册竞争就会中招）。
+        打包成 exe 后这个异常只进 stderr，界面就永远等不到结果。
+        这里改成"入队 + 主线程定时抽取"：入队是纯 Python 操作，绝不会失败。
+        """
+        self._uiq.put((fn, a, kw))
+
+    def _drain_ui(self):
+        """主线程每帧抽一次队列（由 _pump 调用）。执行完再排下一帧。"""
+        for _ in range(64):
+            try:
+                fn, a, kw = self._uiq.get_nowait()
+            except Exception:
+                break
+            try:
+                fn(*a, **kw)
+            except Exception:
+                pass          # 单个回调出错不能影响后续队列
+        self.root.after(120, self._drain_ui)
+
+    def _docs_default_done(self, items, text):
+        # 文档页还没建过（用户没进过这一页）时，树和正文框都不存在。
+        # 这时候直接放弃 —— 等真正进入文档页时 docs_default() 会重跑。
+        if not getattr(self, "docs_tv", None) or not getattr(self, "docs_text_widget", None):
+            self.docs_default_done = False
+            return
+        if items and not self.docs_results:
+            self.docs_results = items
+            self._docs_fill()
+            self.docs_stat.configure(text=tr("docs.toc", n=len(items)))
+        if text and not self.docs_text:
+            self._docs_show(text)
+        elif not text and not self.docs_text:
+            self._docs_show(tr("docs.pick"))
 
     def docs_search(self):
         q = self.docs_in.entry.get().strip()
@@ -6019,9 +6287,9 @@ class App:
     def _docs_run(self, q):
         try:
             j = self.up.get_json("/api/docs/search?q=" + urllib.parse.quote(q), timeout=25)
-            self.root.after(0, lambda: self._docs_set(j.get("results") or []))
+            self._ui(lambda: self._docs_set(j.get("results") or []))
         except Exception as e:
-            self.root.after(0, lambda: self.docs_stat.configure(text=tr("docs.failed", e=e)))
+            self._ui(lambda: self.docs_stat.configure(text=tr("docs.failed", e=e)))
 
     def _docs_set(self, res):
         self.docs_results = res
@@ -6050,7 +6318,7 @@ class App:
             text = j.get("content") or ""
         except Exception as e:
             text = tr("docs.failed", e=e)
-        self.root.after(0, lambda: self._docs_show(text))
+        self._ui(lambda: self._docs_show(text))
 
     def _docs_show(self, text):
         self.docs_text = text
@@ -6090,6 +6358,26 @@ class App:
                               relief="flat", padx=0, pady=0, wrap="word")
         self.tok_in.pack(fill="both", expand=True)
         self.tok_in.insert("end", tr("tools.tokHint"))
+        # 提示语当正文写在输入框里，就会出现"这段字到底是内容还是提示"的问题：
+        # 输入时得先自己删掉。改成占位符语义，获得焦点即清空、空着失焦再填回。
+        self._tok_ph = True
+
+        def tok_in(_e=None):
+            if self._tok_ph:
+                self._tok_ph = False
+                self.tok_in.delete("1.0", "end")
+                self.tok_in.configure(fg=C.TEXT)
+
+        def tok_out(_e=None):
+            if not self.tok_in.get("1.0", "end").strip():
+                self._tok_ph = True
+                self.tok_in.delete("1.0", "end")
+                self.tok_in.insert("end", tr("tools.tokHint"))
+                self.tok_in.configure(fg=C.TEXT3)
+
+        self.tok_in.bind("<FocusIn>", tok_in)
+        self.tok_in.bind("<FocusOut>", tok_out)
+        self.tok_in.configure(fg=C.TEXT3)
         row = tk.Frame(s1, bg=C.CARD)
         row.pack(fill="x")
         self.btn(row, tr("tools.tokenize"), self.tools_tokenize, "primary").pack(side="left")
@@ -6113,10 +6401,14 @@ class App:
             self.btn(row, p, lambda path=p: self.tools_get(path)).pack(side="left", padx=(0, P(G.S2)))
         out_box = RCard(s2, pad=10, fill=C.CARD, radius=8, outline=C.SEP2)
         out_box.pack(fill="x", pady=(P(G.S3), 0))
-        self.tool_text = tk.Text(out_box.inner, height=12, bg=C.CARD, fg=C.TEXT,
+        self.tool_text = tk.Text(out_box.inner, height=9, bg=C.CARD, fg=C.TEXT,
                                  font=F(12, mono=True), relief="flat", padx=0, pady=0,
                                  wrap="none", state="disabled")
         self.tool_text.pack(fill="both", expand=True)
+        # 一进来就是个空框，谁都不知道该干什么 —— 先放一句提示
+        self.tool_text.configure(state="normal")
+        self.tool_text.insert("end", tr("tools.endpointHint"))
+        self.tool_text.configure(state="disabled")
 
         # 引擎操作
         s3 = section(tr("tools.engine"))
@@ -6264,12 +6556,14 @@ class App:
                 text = json.dumps(j, ensure_ascii=False, indent=1)
             except Exception as e:
                 text = tr("tools.failed", e=e)
-            self.root.after(0, lambda: self._tool_set(f"GET {path}\n\n{text}"))
+            self._ui(lambda: self._tool_set(f"GET {path}\n\n{text}"))
         threading.Thread(target=run, daemon=True).start()
 
     def tools_tokenize(self):
         text = self.tok_in.get("1.0", "end").strip()
-        if not text or text == tr("tools.tokHint"):
+        # 占位符状态下点按钮不给结果也就算了，容易让人以为坏了 —— 明说一句
+        if not text or getattr(self, "_tok_ph", False) or text == tr("tools.tokHint"):
+            self.tok_out.configure(text=tr("tools.needText"), fg=C.TEXT2)
             return
 
         def run():
@@ -6279,7 +6573,7 @@ class App:
                 out = f"{len(toks)} tokens: " + " ".join(str(t) for t in toks[:400])
             except Exception as e:
                 out = tr("tools.failed", e=e)
-            self.root.after(0, lambda: self.tok_out.configure(text=out))
+            self._ui(lambda: self.tok_out.configure(text=out))
         threading.Thread(target=run, daemon=True).start()
 
     def tools_detokenize(self):
@@ -6298,7 +6592,7 @@ class App:
                 out = j.get("content") or ""
             except Exception as e:
                 out = tr("tools.failed", e=e)
-            self.root.after(0, lambda: self.detok_out.configure(text=out))
+            self._ui(lambda: self.detok_out.configure(text=out))
         threading.Thread(target=run, daemon=True).start()
 
     def tools_wake(self):
@@ -6343,7 +6637,7 @@ class App:
                 msg = tr("tools.sent", p=path) + "  " + json.dumps(j, ensure_ascii=False)[:200]
             except Exception as e:
                 msg = tr("tools.failed", e=e)
-            self.root.after(0, lambda: self.tool_msg.configure(text=msg))
+            self._ui(lambda: self.tool_msg.configure(text=msg))
         threading.Thread(target=run, daemon=True).start()
 
     # ---------- 后台读取 ----------
@@ -6429,6 +6723,22 @@ class App:
         self.root.after(1500, self._watchdog)
 
     def _pump(self):
+        try:
+            self._drain_ui()      # 先把后台线程排队的界面更新做完
+            self._pump_once()
+        except Exception:
+            # 任何一页的绘制抛错，都不能让 after(250) 的链条断掉 ——
+            # 一旦断掉，整个界面就定格在断掉前的样子（曾出现"只画了顶栏、
+            # 下面全空且再也不刷新"）。这里吞掉并记一笔，保证下一帧还在。
+            try:
+                import traceback
+                self._pump_err = traceback.format_exc()[-2000:]
+            except Exception:
+                pass
+        finally:
+            self.root.after(250, self._pump)
+
+    def _pump_once(self):
         got = False
         try:
             while True:
@@ -6547,7 +6857,6 @@ class App:
             self._bench_draw()
         elif self.tab == "tools":
             self._tools_models()
-        self.root.after(250, self._pump)
 
     # ---------- 动作 ----------
     def do_load(self):
@@ -6651,6 +6960,12 @@ class App:
             popen_kw = dict(cwd=cwd, stdout=subprocess.PIPE,
                             stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
                             text=True, errors="replace", bufsize=1)
+            if sys.platform == "win32":
+                # 必须让引擎脱离启动器的进程组，否则关掉界面时 Windows 会把
+                # 引擎一起带走：用户以为"启动器只是看一眼状态"，结果关窗即断服务。
+                # CREATE_NEW_PROCESS_GROUP(0x200) 让它不接收本组 Ctrl 信号；
+                # DETACHED_PROCESS(0x8) 让它不继承父控制台，界面关掉也照常跑。
+                popen_kw["creationflags"] = 0x00000200 | 0x00000008
             # 一律直接起 exe，不过 shell：
             #   - 没有 cmd.exe 这层，避免 bat 编码问题；
             #   - terminate/taskkill 能精确命中引擎本身。
@@ -6764,12 +7079,17 @@ class App:
             self._eng_log(tr("eng.stopFailed", err=str(e)), "error")
         self.engine_state = "idle"
 
+    def eng_busy(self):
+        """引擎是否处在"正在启动/正在停止"的中间态（按钮该全灰）。"""
+        return self.engine_state in ("starting", "stopping")
+
     def _sync_engine_btns(self):
         # 引擎启停按钮已迁到「引擎」页（按需构建）；这里只同步已存在的实例。
         # 顶栏不再持有 b_eng_start/b_eng_stop，未打开引擎页时无需同步。
         start = getattr(self, "b_eng_start", None)
         stop = getattr(self, "b_eng_stop", None)
-        if start is None and stop is None:
+        restart = getattr(self, "b_eng_restart", None)
+        if start is None and stop is None and restart is None:
             return
         # 能不能点「启动」，直接问 engine_argv()：它会把 exe / 配置 / venv
         # 全部现场探一遍。旧判断依赖 self.eng_exe，而这个属性只在进过引擎页
@@ -6781,7 +7101,20 @@ class App:
             if start is not None:
                 start.set_enabled(can_start and not alive)
             if stop is not None:
-                stop.set_enabled(alive or bool(self.engine_stop_cmd))
+                # 外部启动的引擎要能停：alive 已包含"按端口认出来的引擎进程"，
+                # 这里再兜住"端口上明明有人、但没认出来"的情形，否则会出现
+                # 「启动」灰着、「停止」也灰着，两个都点不了。
+                port_busy = bool((self.eng_port_pid() or {}).get("pid"))
+                stop.set_enabled(alive or port_busy or bool(self.engine_stop_cmd))
+            if restart is not None:
+                # 重启的本质是"停掉 + 起回来"，两者任一可做就该可点
+                port_busy = bool((self.eng_port_pid() or {}).get("pid"))
+                restart.set_enabled(can_start and (alive or port_busy))
+            if self.eng_busy():
+                # 中间态三个全灰：这段时间点任何一个都只是让进程互相踩
+                for b in (start, stop, restart):
+                    if b is not None:
+                        b.set_enabled(False)
         except Exception:
             pass
 
@@ -6918,15 +7251,20 @@ class App:
                        if (m.get("status") or {}).get("value") == "loaded"), None)
         loading = next((m for m in models
                         if (m.get("status") or {}).get("value") in ("loading", "starting")), None)
+        # /metrics 可能还没刷新出来（首次拉取时 models 为空），此时退回用
+        # engine.max_context 判断"引擎确实把权重装进来了没有"。只看 models
+        # 会让顶栏写"未加载"、下面上下文却写着 256k —— 两处自相矛盾。
+        has_weights = bool(eng.get("max_context")) or bool(eng.get("model")) and bool(
+            eng.get("expert_slots") or eng.get("quant"))
         state = live.get("state", "idle")
         busy = state in ("reading", "generating")
         if loading:
-            s_txt, s_col = tr("top.loading"), C.ORANGE
+            s_txt, s_col = tr("top.loading"), C.ORANGE_T
         elif busy:
             s_txt = tr("top.reading") if state == "reading" else tr("top.generating")
             s_col = C.BLUE
-        elif loaded:
-            s_txt, s_col = tr("top.ready"), C.GREEN
+        elif loaded or has_weights:
+            s_txt, s_col = tr("top.ready"), C.GREEN_T
         else:
             s_txt, s_col = tr("top.unloaded"), C.GRAY
 
@@ -6947,26 +7285,46 @@ class App:
         cv.create_line(P_, 50, W - P_, 50, fill=C.SEP)
 
         sl = live.get("slots") or {}
-        dec = live.get("tok_s") if (live.get("tok_s") or 0) > 0 else (
-            r0.get("decode_tok_s") if r0 and (r0.get("decode_tok_s") or 0) > 0 else None)
-        real = [x for x in reqs if x.get("prompt_ms", 0) > 0
-                and (x.get("prompt_tokens") or 0) - (x.get("reused") or 0) >= 512]
-        pre = live.get("prefill_tok_s_mean") if state_reading(live) else None
-        if not pre and real:
-            pre = (real[0]["prompt_tokens"] - (real[0].get("reused") or 0)) / (real[0]["prompt_ms"] / 1000)
-        ctx_used, ctx_max = eng.get("context"), eng.get("max_context")
+        # 只有引擎真的在服务时才允许显示速率。否则顶栏写着"未加载/加载中"，
+        # 四格指标里却挂着上一次请求的 53.8 tok/s，用户没法判断这个数是
+        # 现在测到的还是历史残留 —— 宁可不给数，也不能给错的数。
+        serving = bool(loaded or has_weights) and not loading
+        dec = pre = None
+        if serving:
+            dec = live.get("tok_s") if (live.get("tok_s") or 0) > 0 else (
+                r0.get("decode_tok_s") if r0 and (r0.get("decode_tok_s") or 0) > 0 else None)
+            real = [x for x in reqs if x.get("prompt_ms", 0) > 0
+                    and (x.get("prompt_tokens") or 0) - (x.get("reused") or 0) >= 512]
+            pre = live.get("prefill_tok_s_mean") if state_reading(live) else None
+            if not pre and real:
+                pre = (real[0]["prompt_tokens"] - (real[0].get("reused") or 0)) / (real[0]["prompt_ms"] / 1000)
+        # max_context 在未加载时 /metrics 会给 0；把它当"没有"而不是"零个 token"，
+        # 否则会渲染出"− / 0 tok"。
+        ctx_used = eng.get("context") if serving else None
+        ctx_max = eng.get("max_context") if serving else None
+        ctx_used = ctx_used or None
+        ctx_max = ctx_max or None
         ctx_pct = (ctx_used / ctx_max) if (ctx_used and ctx_max) else 0
+        no_data = tr("ov.noReq") if not serving else None
         act = sl.get("active", eng.get("running", 0)) or 0
         tot = sl.get("total") or eng.get("batch_slots") or self.slots
         queued = live.get("queued") or 0
         bd = best.get("decode") or {}
         bsub = tr("ov.best", v=num(bd.get("tok_s"), 1), n=kt(bd.get("output_tokens"))) \
-            if best.get("decode") else ""
+            if (best.get("decode") and serving) else ""
         lsub = ""
-        if r0 and r0.get("prompt_tokens"):
+        if serving and r0 and r0.get("prompt_tokens"):
             lsub = tr("ov.last", n=kt(r0["prompt_tokens"]),
                       s=num((r0.get("prompt_ms") or 0) / 1000, 2),
                       p=round((r0.get("reused") or 0) / r0["prompt_tokens"] * 100))
+        # 副行的三种情形，必须写清楚是哪一种，否则留白分不清"没数据"和"界面坏了"：
+        #   1. 引擎没加载 → "未加载 · 无实测数据"
+        #   2. 引擎在跑但一次请求都还没发 → "尚无请求，发一条即可看到"
+        #   3. 有历史数据 → 正常显示
+        if not serving:
+            bsub = lsub = tr("ov.needLoad", w=s_txt)
+        elif not r0:
+            bsub = lsub = tr("ov.idleNoReq")
         ssub = tr("top.queued", n=queued) if queued else tr("ov.v.slotsCfg", m=self.slots)
 
         # 四等分。最后一列必须额外让出右边距：它的起点是 P_+3cw，
@@ -6975,9 +7333,10 @@ class App:
         avail = W - 2 * P_ - P_
         cw = avail / 4
         metrics = (
-            (tr("ov.decode"), num(dec, 1), "tok/s", bsub, C.BLUE, 34),
-            (tr("ov.prefill"), num(pre, 0), "tok/s", lsub, C.TEXT, 28),
-            (tr("ov.m.ctx"), kt(ctx_used), f"/ {kt(ctx_max)} tok" if ctx_max else "", "", C.TEXT, 28),
+            (tr("ov.decode"), num(dec, 1), "tok/s", bsub, C.BLUE if serving else C.TEXT3, 34),
+            (tr("ov.prefill"), num(pre, 0), "tok/s", lsub, C.TEXT if serving else C.TEXT3, 28),
+            (tr("ov.m.ctx"), kt(ctx_used), f"/ {kt(ctx_max)} tok" if ctx_max else "",
+             "" if serving else no_data, C.TEXT if serving else C.TEXT3, 28),
             (tr("ov.m.slots"), f"{act}/{tot}", "", ssub, C.TEXT, 28),
         )
         for i, (lbl, val, unit, sub, col, sz) in enumerate(metrics):
@@ -7000,7 +7359,7 @@ class App:
         pw = (W - 2 * P_ - G.GAP) / 2
         panels = (
             (tr("ov.decode"), dec_h, C.BLUE, num(dec, 1)),
-            (tr("ov.prefill"), pre_h, C.GREEN, num(pre, 0)),
+            (tr("ov.prefill"), pre_h, C.GREEN_T, num(pre, 0)),
         )
         for i, (lbl, dat, col, now) in enumerate(panels):
             px = P_ + i * (pw + G.GAP)
@@ -7008,8 +7367,9 @@ class App:
             cv.create_text(px + 12, y0 + 12, text=lbl, anchor="w",
                            font=F(12, "bold"), fill=C.TEXT2)
             cv.create_text(px + pw - 12, y0 + 12, text=now, anchor="e",
-                           font=F(13, "bold"), fill=col)
-            sparkline(cv, px + 12, y0 + 24, pw - 24, 30, dat, col)
+                           font=F(13, "bold"), fill=col if serving else C.TEXT3)
+            sparkline(cv, px + 12, y0 + 24, pw - 24, 30, dat, col,
+                      empty=tr("ov.needLoad", w=s_txt) if not serving else None)
 
         # ---------------- 二级：专家去向 ----------------
         y += trend_h + G.GAP
@@ -7025,29 +7385,47 @@ class App:
         resident = not eng.get("spill") and (eng.get("expert_slots") or 0) > 0 \
             and (eng.get("expert_slots") or 0) >= (eng.get("expert_total") or 0)
         v = peer = cpu = ssd = 0.0
+        has_rate = False          # 这一条到底有没有实测的数据可画
         if resident:
             v = 1.0
-        elif r0 and isinstance(r0.get("hit_rate"), (int, float)):
+            has_rate = True
+        elif serving and r0 and isinstance(r0.get("hit_rate"), (int, float)):
             p = r0.get("pcie_share") or 0
             s = (r0.get("ssd_share") or 0) if eng.get("spill") else 0
             v = r0["hit_rate"] * (1 - p)
             peer = p
             ssd = s
             cpu = max(0.0, (1 - r0["hit_rate"]) * (1 - p) - s)
+            has_rate = True
         if resident:
             note = tr("ov.allResident", n=eng.get("expert_total"))
         elif eng.get("spill"):
             sp = eng["spill"]
             note = tr("ov.spill", a=sp.get("experts"), b=sp.get("total"), g=gib(sp.get("bytes")))
+        elif serving:
+            note = tr("ov.noReq")
         else:
             note = None
         y0 = card(cv, 0, y, W, expert_h, tr("ov.experts"), tr("ov.expertsSub"), right=note)
-        seg_bar(cv, P_, y0, W - 2 * P_, 10,
-                [(v, C.GREEN), (peer, C.BLUE), (cpu, C.ORANGE), (ssd, C.RED)])
-        legend(cv, P_, y0 + 32,
-               [(f"{name} {num(val * 100, 0)}%", col)
-                for name, val, col in ((tr("ov.tier.vram"), v, C.GREEN), (tr("ov.tier.peer"), peer, C.BLUE),
-                                       (tr("ov.tier.ram"), cpu, C.ORANGE), (tr("ov.tier.ssd"), ssd, C.RED))])
+        if has_rate:
+            seg_bar(cv, P_, y0, W - 2 * P_, 10,
+                    [(v, C.GREEN), (peer, C.BLUE), (cpu, C.ORANGE), (ssd, C.RED)])
+            legend(cv, P_, y0 + 32,
+                   [(f"{name} {num(val * 100, 0)}%", col)
+                    for name, val, col in ((tr("ov.tier.vram"), v, C.GREEN), (tr("ov.tier.peer"), peer, C.BLUE),
+                                           (tr("ov.tier.ram"), cpu, C.ORANGE), (tr("ov.tier.ssd"), ssd, C.RED))])
+        else:
+            # 没有数据就画空槽 + 灰色「–」，绝不编造 76% / 24%：
+            # 那组数字会和同一张卡右侧的"暂无请求"直接对撞。
+            seg_bar(cv, P_, y0, W - 2 * P_, 10, [])
+            legend(cv, P_, y0 + 32,
+                   [(f"{name} –", C.SEP)
+                    for name in (tr("ov.tier.vram"), tr("ov.tier.peer"),
+                                 tr("ov.tier.ram"), tr("ov.tier.ssd"))])
+            # 空格子配 "–" 会被读成"坏了"。分流构成只有收到一次请求才统计得出来，
+            # 右侧已有的"暂无请求"说的是同一件事，这里补一句说清"去哪儿能看到"。
+            cv.create_text(W - P_, y0 + 32, anchor="e", font=F(12), fill=C.TEXT3,
+                           text=tr("ov.splitHint"))
         if has_map:
             total = em.get("total") or 0
             per = round(total / len(tier), 1) if total else 0
@@ -7055,8 +7433,12 @@ class App:
             cv.create_text(P_, y0 + 58, anchor="w", font=F(12), fill=C.TEXT3,
                            text=tr("ov.mapTitle" if mx > 0 else "ov.mapWeights", per=per))
             if mx <= 0:
+                # 用文字直接说清这张红网格是什么：本机 576 格里 573 格权重在固态盘，
+                # 只剩 3 格在显存 —— 不给这句话，满屏红色看着像"全都在显存"。
+                n_ssd = sum(1 for t in tier if t == 3)
                 cv.create_text(W - P_, y0 + 58, anchor="e", font=F(12), fill=C.TEXT3,
-                               text=tr("ov.mapNone"))
+                               text=tr("ov.mapLegend", n=len(tier),
+                                       a=len(tier) - n_ssd, b=n_ssd))
             cell_w = (W - 2 * P_) / cols_n
             ymap = y0 + 76
             for i in range(len(tier)):
@@ -7171,7 +7553,7 @@ class App:
             y0 = y + 58
 
             rx = chip(cv, W - P_, y + 10, tr("slots.busy") if busy else tr("slots.idle"),
-                      C.GREEN if busy else C.GRAY, anchor="e")
+                      C.GREEN_T if busy else C.TEXT3, anchor="e")
             if (s.get("tok_s") or 0) > 0:
                 t = f"{num(s['tok_s'], 1)} tok/s"
                 cv.create_text(rx - 12, y + 20, text=t, anchor="e", font=F(13, "bold"), fill=C.TEXT)
@@ -7217,11 +7599,11 @@ class App:
                     else:
                         cv.create_rectangle(x, base_y - max(bh, 1), x + bw, base_y,
                                             fill=C.TEAL, outline="")
-                    cv.create_text(x + bw / 2, base_y + 10, text=str(j + 1), font=F(11),
+                    cv.create_text(x + bw / 2, base_y + 10, text=str(j + 1), font=F(12),
                                    fill=C.TEXT3)
                     if a > 0:
                         cv.create_text(x + bw / 2, base_y - bh - 9, text=f"{round(a * 100)}",
-                                       font=F(11), fill=C.TEXT2)
+                                       font=F(12), fill=C.TEXT2)
             y += hh + G.GAP
         cv.configure(scrollregion=(0, 0, W, y - G.GAP + 4))
 
@@ -7238,7 +7620,7 @@ class App:
         names = [g.get("name") for g in (st.get("gpus") or [])]
         ghist = (M.get("history") or {}).get("gpus") or []
         P_ = G.PAD
-        HG = 296
+        HG = 316
         y = 0
         for i, g in enumerate(gpus):
             used, tot = g.get("mem_used") or 0, g.get("mem_total") or 1
@@ -7258,7 +7640,7 @@ class App:
                 cv.create_text(cx, y0 + 52, text=num(frac * 100, 0) + "%", font=F(17, "bold"),
                                fill=C.TEXT)
                 cv.create_text(cx, y0 + 112, text=name, font=F(12), fill=C.TEXT2)
-                cv.create_text(cx, y0 + 130, text=val, font=F(11), fill=C.TEXT3)
+                cv.create_text(cx, y0 + 130, text=val, font=F(12), fill=C.TEXT3)
 
             rx = P_ + 50 + 3 * span + 28
             rw = W - P_ - rx
@@ -7268,27 +7650,46 @@ class App:
             seg_bar(cv, rx, y0 + 26, rw, 10,
                     [((vp.get("experts") or 0) / tot, C.GREEN), ((vp.get("kv") or 0) / tot, C.BLUE),
                      ((vp.get("other") or 0) / tot, C.GRAY)])
-            legend(cv, rx, y0 + 52,
-                   [(f"{name} {gib(val)}", col)
-                    for name, val, col in ((tr("hw.experts"), vp.get("experts"), C.GREEN),
-                                           (tr("hw.kv"), vp.get("kv"), C.BLUE),
-                                           (tr("hw.other"), vp.get("other"), C.GRAY))])
-            cv.create_text(rx, y0 + 80, anchor="w", font=F(12), fill=C.TEXT2,
+            avail_w = W - 2 * P_
+            # 一行放不下就退到第二行：宁可占两行，也不能把末项（固态盘 / 其他）裁掉
+            # —— 图例少一项，读图的人会把剩下的当全部。
+            lx, ly = rx, y0 + 52
+            for txt, col in [(f"{name} {gib(val)}", col)
+                             for name, val, col in ((tr("hw.experts"), vp.get("experts"), C.GREEN),
+                                                    (tr("hw.kv"), vp.get("kv"), C.BLUE),
+                                                    (tr("hw.unaccounted") if (vp.get("other") or 0) > (vp.get("experts") or 0) * 0.5
+                                                     else tr("hw.other"), vp.get("other"), C.GRAY))]:
+                need = 8 + 6 + tw(txt, 12) + 22
+                if lx > rx and lx + need > rx + avail_w:
+                    lx, ly = rx, ly + 20
+                legend(cv, lx, ly, [(txt, col)])
+                lx += need
+            if vp:
+                # 三段必须能加回"已用"，否则用户会怀疑数字是编的：
+                # 4.2 + 0.1 + 6.1 = 10.4 GiB = 上面那个 87%。
+                # "其他"这一档里主要就是权重与 CUDA 工作区 —— 需要写清楚，
+                # 否则一个 6.1 GiB 的"其他"看着像内存泄漏。
+                parts_sum = sum(vp.get(k) or 0 for k in ("experts", "kv", "other"))
+                cv.create_text(rx, y0 + 72, anchor="w", font=F(12), fill=C.TEXT2,
+                               text=tr("hw.vramSum", u=gib(used), a=gib(vp.get("experts")),
+                                       k=gib(vp.get("kv")), o=gib(parts_sum - (vp.get("experts") or 0)
+                                                                  - (vp.get("kv") or 0))))
+            cv.create_text(rx, y0 + 94, anchor="w", font=F(12), fill=C.TEXT2,
                            text=tr("hw.pcie", g=g.get("pcie_gen"), gm=g.get("pcie_gen_max"),
                                    w=g.get("pcie_width"), r=num(g.get("pcie_rx_mb"), 0),
                                    t=num(g.get("pcie_tx_mb"), 0)))
             if g.get("throttle"):
-                cv.create_text(rx, y0 + 100, text=tr("hw.throttle", v=g["throttle"]), anchor="w",
-                               font=F(12, "bold"), fill=C.ORANGE)
+                cv.create_text(rx, y0 + 114, text=tr("hw.throttle", v=g["throttle"]), anchor="w",
+                               font=F(12, "bold"), fill=C.ORANGE_T)
             if g.get("h2d_gbps"):
-                cv.create_text(rx, y0 + 120, text=tr("hw.h2d", v=num(g.get("h2d_gbps"), 1)),
+                cv.create_text(rx, y0 + 134, text=tr("hw.h2d", v=num(g.get("h2d_gbps"), 1)),
                                anchor="w", font=F(12), fill=C.TEXT2)
 
             hist = next((x for x in ghist if x.get("index") == g.get("index")), None)
             if hist and hist.get("util"):
-                cv.create_text(P_, y0 + 152, text=tr("hw.util60"), anchor="w", font=F(12),
+                cv.create_text(P_, y0 + 172, text=tr("hw.util60"), anchor="w", font=F(12),
                                fill=C.TEXT3)
-                sparkline(cv, P_, y0 + 164, W - 2 * P_, 38, hist["util"], C.BLUE, ymax=100)
+                sparkline(cv, P_, y0 + 184, W - 2 * P_, 42, hist["util"], C.BLUE, ymax=100)
             y += HG + G.GAP
 
         if not gpus:
@@ -7318,7 +7719,7 @@ class App:
                        text=tr("hw.disk", v=num(hw.get("disk_read_mb"), 1),
                                f=mib(eng.get("vram_free_mib"))))
         bars(cv, dx, y0 + 30, dw, 70, hw.get("disk_hist") or [], C.ORANGE)
-        cv.create_text(dx, y0 + 112, text=tr("hw.disk60"), anchor="w", font=F(11), fill=C.TEXT3)
+        cv.create_text(dx, y0 + 112, text=tr("hw.disk60"), anchor="w", font=F(12), fill=C.TEXT3)
         cv.configure(scrollregion=(0, 0, W, y + H2 + 4))
 
     def on_close(self):
