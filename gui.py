@@ -743,6 +743,10 @@ class Upstream:
         self.opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
     def _req(self, path, data=None, method=None, accept=None):
+        # 调用方有的写 "v1/load"、有的写 "/v1/status"，统一补前导斜杠，
+        # 否则 base.rstrip("/") + "v1/load" 会拼成 http://hostv1/load（无效 URL）。
+        if not path.startswith("/"):
+            path = "/" + path
         req = urllib.request.Request(self.base + path, data=data,
                                      method=method or ("POST" if data else "GET"))
         req.add_header("Authorization", "Bearer " + self.key)
@@ -772,6 +776,15 @@ class Upstream:
 
 
 # ---------------------------------------------------------------- 数值格式化
+def req_list(M):
+    """状态流里的 requests 字段：正常是请求记录列表；某些引擎版本会给计数数字。
+
+    统一收敛成列表，避免 draw_ov / draw_req_metrics 对整数取下标崩溃。
+    """
+    v = (M or {}).get("requests")
+    return v if isinstance(v, list) else []
+
+
 def num(v, d=0):
     return "–" if not isinstance(v, (int, float)) else f"{v:.{d}f}"
 
@@ -1601,7 +1614,7 @@ def salty_live_state(M, cfg, bench):
     best = M.get("best") or {}
     hw = M.get("hardware") or {}
     st = M.get("hardware_static") or {}
-    reqs = M.get("requests") or []
+    reqs = req_list(M)
     r0 = reqs[0] if reqs else {}
     L = []
     L.append(f"Time: {time.strftime('%Y-%m-%d %H:%M:%S')}")
@@ -1889,27 +1902,45 @@ class App:
         # 重建后把缓存的文本放回去
         self._restore_texts()
 
+    @staticmethod
+    def _alive(w):
+        """控件是否仍有效。build() 会销毁全部控件，缓存引用会变成失效的 Tcl 命令。"""
+        try:
+            return w is not None and bool(w.winfo_exists())
+        except Exception:
+            return False
+
     def _restore_texts(self, page=None):
-        """把缓存的文本放回控件。page 给定时只恢复该页（按需构建用）。"""
+        """把缓存的文本放回控件。page 给定时只恢复该页（按需构建用）。
+
+        语言切换 / build() 全量重建后，只有当前页会被 _ensure_page 重新构建；
+        其余页的控件引用都是已销毁的旧对象，必须先判活，否则 TclError。
+        """
         if page is None or page == "chat":
-            if self.chat_log and hasattr(self, "chattext"):
-                self.chattext.configure(state="normal")
+            w = getattr(self, "chattext", None)
+            if self.chat_log and self._alive(w):
+                w.configure(state="normal")
+                w.delete("1.0", "end")
                 for tag, text in self.chat_log:
-                    self.chattext.insert("end", text, tag)
-                self.chattext.configure(state="disabled")
-                self.chattext.see("end")
+                    w.insert("end", text, tag)
+                w.configure(state="disabled")
+                w.see("end")
         if page is None or page == "docs":
-            if self.docs_text and hasattr(self, "docs_text_widget"):
-                self.docs_text_widget.configure(state="normal")
-                self.docs_text_widget.insert("end", self.docs_text)
-                self.docs_text_widget.configure(state="disabled")
-            if self.docs_results:
+            w = getattr(self, "docs_text_widget", None)
+            if self.docs_text and self._alive(w):
+                w.configure(state="normal")
+                w.delete("1.0", "end")
+                w.insert("end", self.docs_text)
+                w.configure(state="disabled")
+            if self.docs_results and self._alive(getattr(self, "docs_tv", None)):
                 self._docs_fill()
         if page is None or page == "tools":
-            if self.tool_out and hasattr(self, "tool_text"):
-                self.tool_text.configure(state="normal")
-                self.tool_text.insert("end", self.tool_out)
-                self.tool_text.configure(state="disabled")
+            w = getattr(self, "tool_text", None)
+            if self.tool_out and self._alive(w):
+                w.configure(state="normal")
+                w.delete("1.0", "end")
+                w.insert("end", self.tool_out)
+                w.configure(state="disabled")
 
     def _save(self, patch):
         """把改动写回配置文件（原子写入）。"""
@@ -2006,7 +2037,9 @@ class App:
                                   lambda: threading.Thread(target=self.eng_stop_all,
                                                            daemon=True).start(), kind="danger")
             self.b_eng_stop.pack(side="right", padx=(0, P(G.S2)))
-            self.b_eng_start = Btn(bar, tr("btn.engineStart"), self.eng_start_all, kind="secondary")
+            self.b_eng_start = Btn(bar, tr("btn.engineStart"),
+                                  lambda: threading.Thread(target=self.eng_start_all,
+                                                           daemon=True).start(), kind="secondary")
             self.b_eng_start.pack(side="right", padx=(0, P(G.S2)))
 
     def _dot(self, col):
@@ -2518,7 +2551,7 @@ class App:
         self._lib_fill()
 
     def _lib_fill(self):
-        if not hasattr(self, "lib_tv"):
+        if not self._alive(getattr(self, "lib_tv", None)):
             return
         for i in self.lib_tv.get_children():
             self.lib_tv.delete(i)
@@ -3059,19 +3092,32 @@ class App:
             return False
         return True
 
-    def _run_cmd_sync(self, cmd, what):
+    def _run_cmd_sync(self, cmd, what, timeout=30, allow_timeout=False):
+        """同步执行命令。timeout 防止常驻守护脚本永久卡死界面。
+
+        allow_timeout=True 时，超时视为成功——守护脚本通常是常驻进程，
+        subprocess.run 会一直等它退出；命令 timeout 恰恰说明它已在运行。
+        """
         if not cmd:
             return True
         self._eng_log(f"{what}: {cmd}")
         try:
+            kw = dict(capture_output=True, text=True, errors="replace", timeout=timeout)
             if sys.platform == "win32":
-                r = subprocess.run(cmd, shell=True, capture_output=True, text=True, errors="replace")
+                r = subprocess.run(cmd, shell=True, **kw)
             else:
                 import shlex
-                r = subprocess.run(shlex.split(cmd), capture_output=True, text=True, errors="replace")
+                r = subprocess.run(shlex.split(cmd), **kw)
             if (r.stdout or "").strip():
                 self._eng_log((r.stdout or "").strip()[:1500])
             return r.returncode == 0
+        except subprocess.TimeoutExpired as e:
+            # 守护脚本常驻不退出：超时说明命令已启动并在运行，算成功
+            if allow_timeout:
+                self._eng_log(f"{what}: started (still running)", "info")
+                return True
+            self._eng_log(f"{what} timed out after {timeout}s", "warn")
+            return False
         except Exception as e:
             self._eng_log(f"{what} failed: {e}", "error")
             return False
@@ -3104,7 +3150,9 @@ class App:
         self.engine_start()
         if self.watchdog_start_cmd:
             time.sleep(2.0)
-            self._run_cmd_sync(self.watchdog_start_cmd, tr("eng.watchdogStart"))
+            # 守护脚本多为常驻进程：短超时 + 超时视为已拉起，绝不无限等待
+            self._run_cmd_sync(self.watchdog_start_cmd, tr("eng.watchdogStart"),
+                               timeout=8, allow_timeout=True)
         return True
 
     def eng_restart(self):
@@ -3151,7 +3199,9 @@ class App:
         self.eng_proc_lbl.pack(fill="x")
         r1 = tk.Frame(s1, bg=C.CARD)
         r1.pack(fill="x", pady=(P(G.S2), 0))
-        self.btn(r1, tr("eng.start"), self.eng_start_all, "primary").pack(side="left")
+        self.btn(r1, tr("eng.start"),
+                 lambda: threading.Thread(target=self.eng_start_all, daemon=True).start(),
+                 "primary").pack(side="left")
         self.btn(r1, tr("eng.stop"), lambda: threading.Thread(
             target=self.eng_stop_all, daemon=True).start(), "danger").pack(side="left",
                                                                             padx=(P(G.S2), 0))
@@ -3630,7 +3680,7 @@ class App:
         self.mon_foot.configure(text=tr("req.foot", n=len(self.mon), cap=self.mon_cap))
 
     def _mon_draw_detail(self):
-        if not hasattr(self, "mon_text"):
+        if not self._alive(getattr(self, "mon_text", None)):
             return
         d = self.mon_detail
         t = self.mon_text
@@ -3717,7 +3767,7 @@ class App:
 
     def draw_req_metrics(self):
         M = self.M or {}
-        reqs = M.get("requests") or []
+        reqs = req_list(M)
         for i in self.tv.get_children():
             self.tv.delete(i)
         for i, r in enumerate(reqs):
@@ -4018,10 +4068,13 @@ class App:
         if not text:
             return
         self.chat_log.append((tag, text))
-        self.chattext.configure(state="normal")
-        self.chattext.insert("end", text, tag)
-        self.chattext.configure(state="disabled")
-        self.chattext.see("end")
+        w = getattr(self, "chattext", None)
+        if not self._alive(w):
+            return
+        w.configure(state="normal")
+        w.insert("end", text, tag)
+        w.configure(state="disabled")
+        w.see("end")
 
     def _chat_model(self):
         M = self.M or {}
@@ -4090,11 +4143,24 @@ class App:
             self.root.after(0, self._chat_append, "meta", meta + "\n")
             if usage:
                 rate = usage.get("completion_tokens", 0) / max(time.time() - t0, 1e-6)
-                self.root.after(0, lambda: self.chat_stat.configure(
-                    text=tr("chat.stat", rate=num(rate, 1), n=usage.get("completion_tokens", 0),
-                            ttft=num((ttft or 0) * 1000, 0))))
+                stat = tr("chat.stat", rate=num(rate, 1), n=usage.get("completion_tokens", 0),
+                          ttft=num((ttft or 0) * 1000, 0))
+                self.root.after(0, self._chat_set_stat, stat)
             self.chat_busy = False
-            self.root.after(0, lambda: self.b_send.set_enabled(True))
+            self.root.after(0, self._chat_done)
+
+    def _chat_set_stat(self, text):
+        w = getattr(self, "chat_stat", None)
+        if self._alive(w):
+            w.configure(text=text)
+
+    def _chat_done(self):
+        w = getattr(self, "b_send", None)
+        if w is not None:
+            try:
+                w.set_enabled(True)
+            except Exception:
+                pass
 
     def _chat_stream(self, body):
         """一次流式请求；返回 {content, reasoning, tool_calls, usage, ttft}。"""
@@ -4119,7 +4185,9 @@ class App:
                     continue
                 pay = line[6:].strip()
                 if pay == "[DONE]":
-                    continue
+                    # 有些实现发完 [DONE] 会保持 HTTP/1.1 连接不关；
+                    # 继续 for 会一直阻塞到超时，导致对话永远 busy。主动结束。
+                    break
                 try:
                     d = json.loads(pay)
                 except json.JSONDecodeError:
@@ -4402,6 +4470,8 @@ class App:
         self.docs_stat.configure(text=tr("docs.results", n=len(res)) if res else tr("docs.none"))
 
     def _docs_fill(self):
+        if not self._alive(getattr(self, "docs_tv", None)):
+            return
         for i in self.docs_tv.get_children():
             self.docs_tv.delete(i)
         for k, r in enumerate(self.docs_results):
@@ -4427,7 +4497,9 @@ class App:
 
     def _docs_show(self, text):
         self.docs_text = text
-        w = self.docs_text_widget
+        w = getattr(self, "docs_text_widget", None)
+        if not self._alive(w):
+            return
         w.configure(state="normal")
         w.delete("1.0", "end")
         w.insert("end", text)
@@ -5120,7 +5192,7 @@ class App:
         eng = M.get("engine") or {}
         live = M.get("live") or {}
         best = M.get("best") or {}
-        reqs = M.get("requests") or []
+        reqs = req_list(M)
         r0 = reqs[0] if reqs else None
         tt = M.get("totals") or {}
         cv_ = M.get("conversation") or {}
