@@ -1,12 +1,16 @@
 {
-  "//": "复制本文件为 basalt-launcher.json，放在 exe / gui.py 同目录（或 ~/.basalt-launcher.json）即可生效。",
-  "//upstream": "引擎地址。引擎跑在本机用 127.0.0.1，跑在别的机器填它的 IP:端口。",
+  "//": "复制本文件为 basalt-launcher.json，和 exe / gui.py 放同一目录即可生效；也可放 ~/.basalt-launcher.json。命令行 --xxx 与 BASALT_XXX 环境变量优先级更高。",
+  "//upstream": "引擎地址。服务器本机用 127.0.0.1:8080，本机客户端连远程服务器时填 http://服务器IP:8080。",
   "//api_key": "引擎开启鉴权时填；留空表示不带 Authorization 头。切勿把真实密钥提交到仓库。",
   "//slots": "期望的并发槽位数（1-64）。实际槽位数由服务端 --max-running 决定，这里只影响界面展示与占位。",
   "//models": "引擎 /v1/models 里列不出来的模型，可以在这里手工写 ID，界面上就能直接加载。",
-  "//engine_cmd": "可选。启动引擎的命令；填了之后顶栏会出现「启动引擎 / 停止引擎」按钮。只在引擎和启动器同机时有意义，留空则启动器只当客户端，不碰引擎进程。",
+  "//engine_cmd": "可选。启动引擎的命令；服务器本机装本 exe 时可填，顶栏会出现启动/停止引擎按钮。只在引擎与启动器同机时有意义。",
   "//engine_cwd": "可选。engine_cmd 的工作目录，留空用当前目录。",
   "//engine_stop_cmd": "可选。停止引擎的命令；留空则直接结束启动器拉起的进程（Windows 会连同子进程一起结束）。",
+  "//engine_config": "可选。basalt_config.json 的路径；留空时引擎页会自动探测（程序目录、当前目录、常见安装目录）。服务器本机才用得到。",
+  "//models_dir": "可选。模型文件目录；留空则扫描配置同目录与 models/ 子目录。服务器本机才用得到。",
+  "//watchdog_stop_cmd": "可选。停止自动拉起引擎的守护脚本。改配置/重启引擎前必须先停守护，否则旧参数会把引擎拉回来。",
+  "//watchdog_start_cmd": "可选。恢复守护脚本。与 watchdog_stop_cmd 配对使用。",
   "upstream": "http://127.0.0.1:8080",
   "api_key": "",
   "lang": "zh",
@@ -14,5 +18,9 @@
   "models": [],
   "engine_cmd": "",
   "engine_cwd": "",
-  "engine_stop_cmd": ""
+  "engine_stop_cmd": "",
+  "engine_config": "",
+  "models_dir": "",
+  "watchdog_stop_cmd": "",
+  "watchdog_start_cmd": ""
 }

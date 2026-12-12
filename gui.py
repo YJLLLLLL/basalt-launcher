@@ -19,6 +19,7 @@ import json
 import math
 import os
 import queue
+import re
 import subprocess
 import sys
 import threading
@@ -96,6 +97,10 @@ DEFAULTS = {
     "engine_cmd": "",                       # 启动引擎的命令，例如 bash /opt/basalt/start.sh
     "engine_cwd": "",                       # 命令的工作目录，留空用当前目录
     "engine_stop_cmd": "",                  # 停止命令；留空则直接结束启动器拉起的进程
+    "engine_config": "",                    # basalt_config.json 路径；留空则自动探测
+    "models_dir": "",                       # 模型文件目录；留空则扫配置同目录与 models/
+    "watchdog_stop_cmd": "",                # 停掉自动拉起引擎的守护脚本（改配置重启前必须先停）
+    "watchdog_start_cmd": "",               # 恢复守护脚本
 }
 ENV_KEYS = {
     "upstream": "BASALT_UPSTREAM",
@@ -105,6 +110,10 @@ ENV_KEYS = {
     "engine_cmd": "BASALT_ENGINE_CMD",
     "engine_cwd": "BASALT_ENGINE_CWD",
     "engine_stop_cmd": "BASALT_ENGINE_STOP_CMD",
+    "engine_config": "BASALT_ENGINE_CONFIG",
+    "models_dir": "BASALT_MODELS_DIR",
+    "watchdog_stop_cmd": "BASALT_WATCHDOG_STOP_CMD",
+    "watchdog_start_cmd": "BASALT_WATCHDOG_START_CMD",
 }
 SLOTS_MIN, SLOTS_MAX = 1, 64                # 引擎 --max-running 的取值范围
 
@@ -201,7 +210,59 @@ STR = {
     "tab.slots": ("槽位", "Slots"),
     "tab.hw": ("硬件", "Hardware"),
     "tab.models": ("模型", "Models"),
+    "tab.lib": ("模型库", "Library"),
+    "lib.hint": ("从引擎自带文档读取模型清单与下载命令；下载在服务器上执行。", "Model list and download commands come from the engine's own docs."),
+    "lib.refresh": ("刷新", "Refresh"),
+    "lib.updated": ("上次更新 {t}", "Updated {t}"),
+    "lib.none": ("没读到模型下载信息", "No download information found"),
+    "lib.copy": ("复制命令", "Copy command"),
+    "lib.run": ("在服务器下载", "Download on server"),
+    "lib.runAsk": ("在服务器上执行：\n{cmd}\n\n下载会占用磁盘并需要联网，确定继续？", "Run on the server:\n{cmd}\n\nThis needs disk space and network. Continue?"),
+    "lib.started": ("已启动下载，输出见日志页「进程」", "Download started; see Logs → Process"),
+    "lib.openDoc": ("查看文档", "Open doc"),
     "tab.svc": ("服务", "Service"),
+    "tab.eng": ("引擎", "Engine"),
+    "eng.proc": ("引擎进程", "Engine process"),
+    "eng.cfg": ("配置文件", "Configuration file"),
+    "eng.cfgSub": ("basalt_config.json · 保存会重写文件并留一份 .bak", "basalt_config.json · saving rewrites it and keeps a .bak"),
+    "eng.files": ("模型文件", "Model files"),
+    "eng.start": ("启动", "Start"),
+    "eng.stop": ("停止", "Stop"),
+    "eng.restart": ("重启", "Restart"),
+    "eng.refresh": ("刷新", "Refresh"),
+    "eng.browse": ("浏览…", "Browse…"),
+    "eng.reload": ("重新读取", "Reload"),
+    "eng.addModel": ("添加模型条目", "Add model entry"),
+    "eng.save": ("保存", "Save"),
+    "eng.saveRestart": ("保存并重启引擎", "Save and restart"),
+    "eng.alias": ("别名", "Alias"),
+    "eng.host": ("监听地址", "Listen address"),
+    "eng.port": ("端口", "Port"),
+    "eng.inCfg": ("已在配置", "In config"),
+    "eng.loaded": ("当前加载", "Loaded"),
+    "eng.use": ("加入配置", "Add to config"),
+    "eng.delete": ("删除", "Delete"),
+    "eng.deleteAsk": ("确定删除模型文件 {n}？此操作不可撤销。", "Delete model file {n}? This cannot be undone."),
+    "eng.deleted": ("已删除模型文件 {n}", "Deleted model file {n}"),
+    "eng.deleteErr": ("删除失败：{e}", "Delete failed: {e}"),
+    "eng.noFiles": ("没有扫描到 .basalt 文件", "No .basalt files found"),
+    "eng.cfgMissing": ("没找到 basalt_config.json，点「浏览…」选一次", "basalt_config.json not found; use Browse…"),
+    "eng.cfgBad": ("配置文件读不出来", "Cannot read the config file"),
+    "eng.cfgSaved": ("已保存配置 {p}（原文件备份为 .bak）", "Saved {p} (previous file kept as .bak)"),
+    "eng.cfgSaveErr": ("保存配置失败：{e}", "Saving config failed: {e}"),
+    "eng.notRunning": ("本机没有检测到引擎进程", "No engine process found on this machine"),
+    "eng.startedByUs": ("由启动器拉起", "Started by the launcher"),
+    "eng.foundOnPort": ("端口 {port} 上有引擎在监听", "An engine is listening on port {port}"),
+    "eng.startCmd": ("启动命令", "Start command"),
+    "eng.autoCmd": ("（自动：basalt serve --config 配置文件）", "(auto: basalt serve --config <file>)"),
+    "eng.watchdog": ("守护脚本", "Watchdog"),
+    "eng.watchdogStop": ("停守护脚本", "Stopping watchdog"),
+    "eng.watchdogStart": ("恢复守护脚本", "Resuming watchdog"),
+    "eng.killPid": ("结束进程 PID {pid} ({name})", "Killing PID {pid} ({name})"),
+    "eng.noStartCmd": ("没有可用的启动命令：既没配 engine_cmd，也没找到 basalt.exe", "No start command: neither engine_cmd nor basalt.exe found"),
+    "eng.restarting": ("正在重启引擎…", "Restarting engine…"),
+    "eng.restartAsk": ("配置已保存。重启引擎会中断正在进行的请求，确定继续？", "Config saved. Restarting interrupts running requests. Continue?"),
+    "eng.busyWarn": ("当前有请求正在处理！", "A request is being processed right now!"),
     "svc.status": ("服务状态", "Service status"),
     "svc.runtime": ("运行时", "Runtime"),
     "svc.today": ("今日 API", "Today's API"),
@@ -367,6 +428,16 @@ STR = {
     "slots.absentHint": ("引擎当前没有这个槽位；槽位数由服务端 --max-running 决定。",
                          "The engine has no such slot; the count comes from the server's --max-running."),
     "ov.v.slotsCfg": ("配置 {m}", "configured {m}"),
+    # 概览信息层级：一级「运行状态」→ 二级「性能趋势 / 专家去向」→ 三级「引擎详情」
+    "ov.hero": ("运行状态", "At a glance"),
+    "ov.trend": ("性能趋势", "Performance trend"),
+    "ov.trendSub": ("最近请求的速度变化", "Speed across recent requests"),
+    "ov.detail": ("引擎详情", "Engine details"),
+    "ov.sec.runtime": ("运行参数", "Runtime"),
+    "ov.sec.totals": ("累计", "Since start"),
+    "ov.m.ctx": ("上下文", "Context"),
+    "ov.m.slots": ("槽位", "Slots"),
+    "ov.m.queued": ("排队", "Queued"),
 
     "hw.vram": ("显存", "VRAM"),
     "hw.util": ("利用率", "Utilization"),
@@ -445,6 +516,14 @@ STR = {
     "chat.stop": ("停止", "Stop"),
     "chat.new": ("新对话", "New chat"),
     "chat.hint": ("Ctrl+Enter", "Ctrl+Enter"),
+    "chat.attach": ("附件", "Attach"),
+    "chat.clearAttach": ("清空附件", "Clear files"),
+    "chat.export": ("导出", "Export"),
+    "chat.params": ("参数", "Params"),
+    "chat.sampling": ("采样参数（当前生效值取自 /props，留空则用引擎默认）", "Sampling (defaults shown by /props)"),
+    "chat.exported": ("已导出 {p}", "Exported {p}"),
+    "chat.attachTooBig": ("图片超过 20 MB，引擎一般不接受：{n}", "Image over 20 MB: {n}"),
+    "chat.attachOnly": ("（见附件）", "(see attachments)"),
     "chat.you": ("你", "You"),
     "chat.model": ("模型", "Model"),
     "chat.thinking": ("思考：", "Thinking: "),
@@ -1068,6 +1147,31 @@ def big(cv, x, y, val, unit=None, color=C.TEXT, size=34):
     return rx
 
 
+def fit_text(text, maxw, size=12):
+    """按像素宽度截断，避免长文本压到相邻元素。"""
+    s = str(text)
+    if tw(s, size) <= maxw:
+        return s
+    while s and tw(s + "…", size) > maxw:
+        s = s[:-1]
+    return s + "…"
+
+
+def group_head(cv, x, y, label):
+    """卡片内分组小标题：细色条 + 弱化小字。返回下一行 y。"""
+    round_rect(cv, x, y + 3, x + 3, y + 15, 1.5, C.BLUE)
+    cv.create_text(x + 11, y + 9, text=label, anchor="w", font=F(12, "bold"), fill=C.TEXT2)
+    return y + 26
+
+
+def metric_cell(cv, x, y, label, val, unit=None, sub=None, color=C.TEXT, size=28):
+    """概览一级指标：小标签 / 大数值 / 弱化副行。"""
+    cv.create_text(x, y, text=label, anchor="w", font=F(12), fill=C.TEXT2)
+    big(cv, x, y + 26, str(val), unit, color=color, size=size)
+    if sub:
+        cv.create_text(x, y + 56, text=sub, anchor="w", font=F(11), fill=C.TEXT3)
+
+
 def chip(cv, x, y, text, color, size=12, padx=9, h=20, anchor="w"):
     """状态胶囊：同色浅底 + 加深同色文字。anchor="e" 时 x 为右边界。返回左边界 x。"""
     w = tw(text, size, "bold") + padx * 2
@@ -1596,7 +1700,18 @@ def bench_row(fid, T):
             "len": sp["len"] if sp else None, "est": T["est"]}
 
 
-TAB_KEYS = ("ov", "slots", "hw", "models", "svc", "req", "logs", "chat", "bench", "docs", "tools")
+TAB_KEYS = ("ov", "slots", "hw", "models", "lib", "svc", "req", "logs", "chat", "bench", "docs", "tools")
+# 「引擎」页只在能管到引擎进程与配置时出现（引擎在本机，或配置了 engine_cmd / engine_config）
+TAB_ENGINE = "eng"
+TAB_KEYS_ALL = TAB_KEYS[:5] + (TAB_ENGINE,) + TAB_KEYS[5:]
+
+
+def _is_loopback(url):
+    try:
+        host = urllib.parse.urlparse(url).hostname or ""
+    except Exception:
+        return False
+    return host in ("127.0.0.1", "localhost", "::1", "0.0.0.0") or host.startswith("127.")
 
 
 # ---------------------------------------------------------------- 主程序
@@ -1612,10 +1727,12 @@ class App:
         self.mq = queue.Queue()
         self.dq = queue.Queue()
         self.sq = queue.Queue()          # /v1/status 与 /health
+        self.lbq = queue.Queue()         # 模型库抓取结果
         self.S_status = None
         self.S_health = None
+        self.P_data = None
         self.stop = threading.Event()
-        self.tab = tab if tab in TAB_KEYS else "ov"
+        self.tab = tab if tab in TAB_KEYS_ALL else "ov"
         self.last_draw = 0
         self.connected = False
         self.ui = None
@@ -1636,6 +1753,8 @@ class App:
         self.chat_log = []
         self.chat_abort = threading.Event()
         self.chat_busy = False
+        self.chat_resp = None
+        self.chat_attach = []          # 附件：{name, kind, text/data}
 
         # 基准
         self.bench = None
@@ -1654,9 +1773,28 @@ class App:
         self.engine_cmd = str(settings.get("engine_cmd") or "").strip()
         self.engine_cwd = str(settings.get("engine_cwd") or "").strip()
         self.engine_stop_cmd = str(settings.get("engine_stop_cmd") or "").strip()
+        self.engine_config = str(settings.get("engine_config") or "").strip()
+        self.models_dir = str(settings.get("models_dir") or "").strip()
+        # 守护脚本（自动拉起引擎的那个）：不停掉它，引擎会被旧参数拉回去
+        self.watchdog_stop_cmd = str(settings.get("watchdog_stop_cmd") or "").strip()
+        self.watchdog_start_cmd = str(settings.get("watchdog_start_cmd") or "").strip()
         self.engine_proc = None
         self.engine_tree = False     # Windows 下经 shell 启动（.bat/.cmd）时为 True
         self.engine_state = "idle"     # idle / starting / running / stopping / failed
+        self.eng_cfg = None           # 读到的 basalt_config.json
+        self.eng_cfg_path = None
+        self.eng_cfg_err = ""
+        self.eng_files = []           # 扫描到的 .basalt 文件
+        self.eng_port_info = None     # 按端口探测到的引擎进程
+        # 能不能管到引擎：引擎在本机，或明确配置了启动命令 / 配置文件
+        self.local = (_is_loopback(settings.get("upstream") or "")
+                      or bool(self.engine_cmd or self.engine_config))
+        self.tab_keys = TAB_KEYS_ALL if self.local else TAB_KEYS
+
+        # 模型库
+        self.lib_rows = []
+        self.lib_at = 0
+        self.lib_fetching = False
 
         # 文档
         self.docs_results = []
@@ -1694,7 +1832,7 @@ class App:
         self._topbar()
         self._pages()
         self._tabs()
-        self.show(self.tab if self.tab in TAB_KEYS else "ov")
+        self.show(self.tab if self.tab in self.tab_keys else "ov")
         # 重建后把缓存的文本放回去
         self._restore_texts()
 
@@ -1797,11 +1935,13 @@ class App:
         self.b_unload.pack(side="right", padx=(0, P(G.S2)))
         self.b_load = Btn(bar, tr("btn.models"), lambda: self.show("models"), kind="primary")
         self.b_load.pack(side="right", padx=(0, P(G.S2)))
-        # 只有配置了 engine_cmd（引擎与启动器同机）才提供启停按钮
-        if self.engine_cmd:
-            self.b_eng_stop = Btn(bar, tr("btn.engineStop"), self.engine_stop, kind="danger")
+        # 只有能管到引擎进程时才提供启停按钮（引擎在本机，或配了启动命令）
+        if self.local:
+            self.b_eng_stop = Btn(bar, tr("btn.engineStop"),
+                                  lambda: threading.Thread(target=self.eng_stop_all,
+                                                           daemon=True).start(), kind="danger")
             self.b_eng_stop.pack(side="right", padx=(0, P(G.S2)))
-            self.b_eng_start = Btn(bar, tr("btn.engineStart"), self.engine_start, kind="secondary")
+            self.b_eng_start = Btn(bar, tr("btn.engineStart"), self.eng_start_all, kind="secondary")
             self.b_eng_start.pack(side="right", padx=(0, P(G.S2)))
 
     def _dot(self, col):
@@ -1813,7 +1953,7 @@ class App:
     def _tabs(self):
         wrap = tk.Frame(self.ui, bg=C.BG)
         wrap.pack(fill="x", padx=P(G.PAGE), pady=(P(G.S3), 0))
-        self.tabs = Seg(wrap, [(k, tr("tab." + k)) for k in TAB_KEYS], value=self.tab,
+        self.tabs = Seg(wrap, [(k, tr("tab." + k)) for k in self.tab_keys], value=self.tab,
                         cmd=self.show, h=32, padx=14, font=F(14))
         self.tabs.pack(side="left")
 
@@ -1834,8 +1974,13 @@ class App:
         if key == "models":
             self._models_sig = None
             self._models_draw()
+        elif key == "lib":
+            if not self.lib_rows and not self.lib_fetching:
+                self.lib_refresh()
         elif key == "svc":
             self._svc_refresh()
+        elif key == "eng":
+            self.eng_refresh()
         elif key == "req":
             self._mon_draw_list()
         elif key == "bench":
@@ -1846,13 +1991,16 @@ class App:
     # ---------- 页面骨架 ----------
     def _pages(self):
         self.pages = {}
-        for key in TAB_KEYS:
+        for key in self.tab_keys:
             self.pages[key] = tk.Frame(self.ui, bg=C.BG)
         self._page_canvas("ov")
         self._page_slots()
         self._page_canvas("hw")
         self._page_models()
+        self._page_lib()
         self._page_svc()
+        if self.local:
+            self._page_eng()
         self._page_req()
         self._page_logs()
         self._page_chat()
@@ -2176,11 +2324,184 @@ class App:
                               h=28, padx=10, font=F(12))
         self.effort_seg.pack(side="left", padx=(P(G.S2), 0))
 
+    # ---------- 模型库 ----------
+    def _page_lib(self):
+        f = self.pages["lib"]
+        top = tk.Frame(f, bg=C.BG)
+        top.pack(fill="x", pady=(0, P(G.S3)))
+        tk.Label(top, text=tr("lib.hint"), bg=C.BG, fg=C.TEXT2, font=F(13),
+                 anchor="w").pack(side="left")
+        self.lib_stat = tk.Label(top, text="", bg=C.BG, fg=C.TEXT3, font=F(12), anchor="e")
+        self.lib_stat.pack(side="right")
+        self.btn(top, tr("lib.refresh"), self.lib_refresh, "secondary").pack(
+            side="right", padx=(0, P(G.S2)))
+
+        wrap = RCard(f, pad=8)
+        wrap.pack(fill="both", expand=True)
+        cols = ("model", "arch", "ctx", "cmd")
+        self.lib_tv = ttk.Treeview(wrap.inner, columns=cols, show="headings", height=14,
+                                   selectmode="browse")
+        for c, label, w in (("model", "模型", 150), ("arch", "架构", 110),
+                            ("ctx", "上下文", 90), ("cmd", "下载命令", 560)):
+            self.lib_tv.heading(c, text=label)
+            self.lib_tv.column(c, width=P(w), anchor="w", stretch=(c == "cmd"))
+        sb = ttk.Scrollbar(wrap.inner, orient="vertical", command=self.lib_tv.yview)
+        self.lib_tv.configure(yscrollcommand=sb.set)
+        self.lib_tv.pack(side="left", fill="both", expand=True)
+        sb.pack(side="right", fill="y")
+        self.lib_tv.bind("<<TreeviewSelect>>", self._lib_select)
+        bar = tk.Frame(f, bg=C.BG)
+        bar.pack(fill="x", pady=(P(G.S2), 0))
+        self.lib_cmd = tk.Label(bar, text="", bg=C.BG, fg=C.TEXT2, font=F(12, mono=True),
+                                anchor="w", wraplength=P(900))
+        self.lib_cmd.pack(side="left", fill="x", expand=True)
+        self.lib_b_copy = self.btn(bar, tr("lib.copy"), self.lib_copy, "secondary")
+        self.lib_b_copy.pack(side="left", padx=(P(G.S2), 0))
+        self.lib_b_run = self.btn(bar, tr("lib.run"), self.lib_run, "primary")
+        self.lib_b_run.pack(side="left", padx=(P(G.S2), 0))
+        self.lib_b_doc = self.btn(bar, tr("lib.openDoc"), self.lib_open_doc, "plain")
+        self.lib_b_doc.pack(side="left", padx=(P(G.S2), 0))
+        self._lib_fill()
+
+    def lib_refresh(self):
+        if self.lib_fetching:
+            return
+        self.lib_fetching = True
+        threading.Thread(target=self._lib_fetch, daemon=True).start()
+
+    def _lib_fetch(self):
+        """从引擎文档的 models/index.md 与各模型页抓 HF 下载命令。"""
+        rows = []
+        try:
+            idx = self.up.get_json("/api/docs/read?path=models/index.md", timeout=25).get("content") or ""
+            lines = [l.strip() for l in idx.splitlines()]
+            header = None
+            arch_row, ctx_row, pack_row = {}, {}, {}
+            for l in lines:
+                if not l.startswith("|"):
+                    continue
+                cells = [c.strip().strip("`") for c in l.strip("|").split("|")]
+                if cells and cells[0] == "Architecture id":
+                    arch_row = {i: c.strip() for i, c in enumerate(cells) if i > 0}
+                    if header is None:
+                        header = cells
+                elif cells and cells[0] == "Context":
+                    ctx_row = {i: c.strip() for i, c in enumerate(cells) if i > 0}
+                    if header is None:
+                        header = cells
+                elif cells and cells[0] == "Packs":
+                    pack_row = {i: c.strip() for i, c in enumerate(cells) if i > 0}
+                    if header is None:
+                        header = cells
+                elif header is None and not cells[0].lower().startswith(("---", ":")):
+                    header = cells
+            if header:
+                names = header[1:]
+                for i, name in enumerate(names, 1):
+                    if not name or name.startswith("---"):
+                        continue
+                    key = name.lower().replace(" ", "-").replace(".", "")
+                    page = "models/" + key + ".md"
+                    cmd = ""
+                    try:
+                        c = self.up.get_json("/api/docs/read?path=" + urllib.parse.quote(page),
+                                             timeout=20).get("content") or ""
+                        m = re.search(r"(hf download [^\n`]+)", c)
+                        if m:
+                            cmd = m.group(1).strip()
+                    except Exception:
+                        pass
+                    if not cmd:
+                        # 索引里的 Packs 单元格有默认包名与 HF 仓库，拼出一条规范下载命令
+                        pack = pack_row.get(i, "")
+                        mm = re.search(r"`([^`]+)`", pack)
+                        hf = re.search(r"huggingface\.co/([A-Za-z0-9_.\-]+/[A-Za-z0-9_.\-]+)", pack)
+                        if mm and hf:
+                            pack_name = mm.group(1).strip()
+                            if not pack_name.lower().endswith(".basalt"):
+                                pack_name += ".basalt"
+                            cmd = f"hf download {hf.group(1)} {pack_name} --local-dir models"
+                    rows.append({"model": name, "arch": arch_row.get(i, ""),
+                                 "ctx": ctx_row.get(i, "").split(";")[0][:28],
+                                 "cmd": cmd, "doc": page})
+        except Exception as e:
+            rows = [{"model": tr("models.failed", e=str(e)), "arch": "", "ctx": "",
+                     "cmd": "", "doc": ""}]
+        self.lbq.put(rows)
+
+    def _lib_done(self, rows):
+        self.lib_fetching = False
+        self.lib_rows = rows
+        self.lib_at = time.time()
+        self._lib_fill()
+
+    def _lib_fill(self):
+        if not hasattr(self, "lib_tv"):
+            return
+        for i in self.lib_tv.get_children():
+            self.lib_tv.delete(i)
+        for i, r in enumerate(self.lib_rows):
+            self.lib_tv.insert("", "end", iid=str(i),
+                               values=(r.get("model", ""), r.get("arch", ""),
+                                       r.get("ctx", ""), r.get("cmd", "")))
+        self.lib_stat.configure(text=tr("lib.updated", t=hms(self.lib_at)) if self.lib_at else "")
+        self._lib_select()
+
+    def _lib_select(self, _e=None):
+        sel = self.lib_tv.selection()
+        r = self.lib_rows[int(sel[0])] if sel and int(sel[0]) < len(self.lib_rows) else {}
+        self.lib_cur = r
+        self.lib_cmd.configure(text=r.get("cmd") or tr("lib.none"))
+        try:
+            self.lib_b_copy.pack_configure()
+            self.lib_b_run.pack_configure()
+        except Exception:
+            pass
+
+    def lib_copy(self):
+        cmd = (getattr(self, "lib_cur", {}) or {}).get("cmd") or ""
+        if cmd:
+            self._copy(cmd)
+
+    def lib_run(self):
+        cmd = (getattr(self, "lib_cur", {}) or {}).get("cmd") or ""
+        if not cmd:
+            return
+        if not mb.askyesno(tr("lib.run"), tr("lib.runAsk", cmd=cmd)):
+            return
+        self._eng_log(tr("lib.runAsk", cmd=cmd))
+        def go():
+            try:
+                r = subprocess.run(cmd, shell=True, capture_output=True, text=True,
+                                   errors="replace", cwd=self.eng_engine_dir or None)
+                for line in (r.stdout or "").splitlines()[-200:]:
+                    self._eng_log(line)
+                if r.returncode:
+                    self._eng_log(f"hf download exit {r.returncode}", "warn")
+            except Exception as e:
+                self._eng_log(f"hf download failed: {e}", "error")
+        threading.Thread(target=go, daemon=True).start()
+        self.stline.configure(text=tr("lib.started"))
+
+    def lib_open_doc(self):
+        doc = (getattr(self, "lib_cur", {}) or {}).get("doc") or ""
+        if not doc:
+            return
+        self.show("docs")
+        if hasattr(self, "docs_in"):
+            self.docs_in.entry.delete(0, "end")
+            self.docs_in.entry.insert(0, doc)
+        try:
+            self.docs_search()
+        except Exception:
+            pass
+
     # ---------- 服务页 ----------
     def _svc_loop(self):
         """轮询 /v1/status 与 /health：服务状态、并发、上下文、加载进度。"""
         while not self.stop.is_set():
-            for kind, path in (("status", "/v1/status"), ("health", "/health")):
+            for kind, path in (("status", "/v1/status"), ("health", "/health"),
+                               ("props", "/props")):
                 try:
                     self.sq.put((kind, self.up.get_json(path, timeout=12)))
                 except Exception as e:
@@ -2443,6 +2764,528 @@ class App:
                                         + (f"  ·  PID {self.engine_proc.pid}" if self.engine_alive() else ""))
         else:
             self.svc_eng.configure(text=tr("svc.noCmd") + "\n" + tr("svc.localOnly"))
+
+    # ---------- 引擎页（仅本机/服务器模式） ----------
+    @staticmethod
+    def _strip_json_comments(text):
+        """basalt_config.json 允许 // 注释，json.loads 不认，先剥掉。"""
+        out, i, n = [], 0, len(text)
+        in_str = False
+        while i < n:
+            c = text[i]
+            if in_str:
+                out.append(c)
+                if c == "\\" and i + 1 < n:
+                    out.append(text[i + 1])
+                    i += 2
+                    continue
+                if c == '"':
+                    in_str = False
+                i += 1
+                continue
+            if c == '"':
+                in_str = True
+                out.append(c)
+                i += 1
+                continue
+            if c == "/" and i + 1 < n and text[i + 1] == "/":
+                while i < n and text[i] != "\n":
+                    i += 1
+                continue
+            out.append(c)
+            i += 1
+        return "".join(out)
+
+    def eng_detect(self):
+        """找配置文件与引擎可执行文件。返回 (cfg_path, engine_dir, exe_path)。"""
+        cands = []
+        for base in (self.engine_cwd, os.path.dirname(self.engine_config) if self.engine_config else "",
+                     APP_HOME, os.getcwd()):
+            if base and base not in cands:
+                cands.append(base)
+        cfg = self.engine_config if self.engine_config and os.path.isfile(self.engine_config) else None
+        if not cfg:
+            for base in cands:
+                for name in ("basalt_config.json", "config.json"):
+                    p = os.path.join(base, name)
+                    if os.path.isfile(p):
+                        cfg = p
+                        break
+                if cfg:
+                    break
+        engine_dir = os.path.dirname(cfg) if cfg else (self.engine_cwd or APP_HOME)
+        exe = None
+        for rel in (os.path.join("bin", "basalt.exe"), "basalt.exe",
+                    os.path.join("bin", "basalt")):
+            p = os.path.join(engine_dir, rel)
+            if os.path.isfile(p):
+                exe = p
+                break
+        return cfg, engine_dir, exe
+
+    def eng_load(self):
+        """读配置文件到 self.eng_cfg。"""
+        cfg, engine_dir, exe = self.eng_detect()
+        self.eng_cfg_path = cfg
+        self.eng_engine_dir = engine_dir
+        self.eng_exe = exe
+        self.eng_cfg_err = ""
+        if not cfg:
+            self.eng_cfg = None
+            self.eng_cfg_err = tr("eng.cfgMissing")
+            return
+        try:
+            with open(cfg, encoding="utf-8") as f:
+                raw = f.read()
+            self.eng_cfg = json.loads(self._strip_json_comments(raw))
+            if not isinstance(self.eng_cfg, dict):
+                raise ValueError("not an object")
+        except Exception as e:
+            self.eng_cfg = None
+            self.eng_cfg_err = f"{tr('eng.cfgBad')}: {e}"
+
+    def eng_save(self):
+        """原子写入配置文件，并留一份 .bak。"""
+        if not self.eng_cfg_path or self.eng_cfg is None:
+            return False
+        try:
+            if os.path.isfile(self.eng_cfg_path):
+                with open(self.eng_cfg_path, "rb") as f:
+                    with open(self.eng_cfg_path + ".bak", "wb") as g:
+                        g.write(f.read())
+            tmp = self.eng_cfg_path + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(self.eng_cfg, f, ensure_ascii=False, indent=2)
+            os.replace(tmp, self.eng_cfg_path)
+            self._eng_log(tr("eng.cfgSaved", p=self.eng_cfg_path))
+            return True
+        except Exception as e:
+            self._eng_log(tr("eng.cfgSaveErr", e=str(e)), "error")
+            return False
+
+    def eng_scan_models(self):
+        """扫描配置文件目录与 models/ 下的 .basalt 文件。"""
+        files = []
+        base = self.eng_engine_dir or ""
+        if not base:
+            self.eng_files = []
+            return
+        dirs = [base, os.path.join(base, "models")]
+        if self.models_dir:
+            dirs.insert(0, self.models_dir)
+        seen = set()
+        for d in dirs:
+            if not os.path.isdir(d):
+                continue
+            try:
+                for name in os.listdir(d):
+                    if not name.lower().endswith(".basalt"):
+                        continue
+                    p = os.path.join(d, name)
+                    if p in seen or not os.path.isfile(p):
+                        continue
+                    seen.add(p)
+                    files.append({"path": p, "name": name,
+                                  "size": os.path.getsize(p),
+                                  "rel": os.path.relpath(p, base).replace("\\", "/")})
+            except Exception:
+                pass
+        self.eng_files = sorted(files, key=lambda x: x["name"].lower())
+
+    def eng_port_pid(self):
+        """按监听端口找引擎进程（Windows 用 netstat）。"""
+        if sys.platform != "win32":
+            return None
+        try:
+            port = urllib.parse.urlparse(self.up.base).port or 8080
+        except Exception:
+            port = 8080
+        try:
+            out = subprocess.run(["netstat", "-ano"], capture_output=True, text=True,
+                                 errors="replace", timeout=10).stdout
+        except Exception:
+            return None
+        for line in out.splitlines():
+            if f":{port}" in line and "LISTENING" in line.upper():
+                parts = line.split()
+                if parts and parts[-1].isdigit():
+                    pid = int(parts[-1])
+                    name = ""
+                    try:
+                        r = subprocess.run(["tasklist", "/FI", f"PID eq {pid}", "/FO", "CSV", "/NH"],
+                                           capture_output=True, text=True, errors="replace", timeout=8)
+                        name = (r.stdout or "").strip().split(",")[0].strip('"')
+                    except Exception:
+                        pass
+                    return {"pid": pid, "name": name, "port": port}
+        return None
+
+    def _eng_log(self, msg, lvl="info"):
+        self.lq.put(("lines", [{"t": time.time(), "src": "proc", "lvl": lvl, "msg": msg}]))
+
+    def eng_kill_port_pid(self):
+        info = self.eng_port_pid()
+        if not info:
+            return False
+        self._eng_log(tr("eng.killPid", pid=info["pid"], name=info["name"] or "?"))
+        try:
+            if sys.platform == "win32":
+                subprocess.run(["taskkill", "/PID", str(info["pid"]), "/T", "/F"],
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            else:
+                os.kill(info["pid"], 15)
+        except Exception as e:
+            self._eng_log(tr("eng.stopFailed", err=str(e)), "error")
+            return False
+        return True
+
+    def _run_cmd_sync(self, cmd, what):
+        if not cmd:
+            return True
+        self._eng_log(f"{what}: {cmd}")
+        try:
+            if sys.platform == "win32":
+                r = subprocess.run(cmd, shell=True, capture_output=True, text=True, errors="replace")
+            else:
+                import shlex
+                r = subprocess.run(shlex.split(cmd), capture_output=True, text=True, errors="replace")
+            if (r.stdout or "").strip():
+                self._eng_log((r.stdout or "").strip()[:1500])
+            return r.returncode == 0
+        except Exception as e:
+            self._eng_log(f"{what} failed: {e}", "error")
+            return False
+
+    def eng_stop_all(self):
+        """停守护 → 停引擎。"""
+        if self.watchdog_stop_cmd:
+            self._run_cmd_sync(self.watchdog_stop_cmd, tr("eng.watchdogStop"))
+            time.sleep(1.0)
+        if self.engine_stop_cmd:
+            self._run_cmd_sync(self.engine_stop_cmd, tr("eng.stop"))
+        elif self.engine_alive():
+            self.engine_stop()
+        else:
+            self.eng_kill_port_pid()
+        for _ in range(20):
+            if not self.eng_port_pid() and not self.engine_alive():
+                break
+            time.sleep(0.3)
+
+    def eng_start_all(self):
+        """起引擎（必要时先起守护）。"""
+        cmd = self.engine_cmd
+        if not cmd and self.eng_exe and self.eng_cfg_path:
+            cmd = f'"{self.eng_exe}" serve --config "{self.eng_cfg_path}"'
+        if not cmd:
+            self._eng_log(tr("eng.noStartCmd"), "error")
+            return False
+        self.engine_cmd = cmd
+        self.engine_start()
+        if self.watchdog_start_cmd:
+            time.sleep(2.0)
+            self._run_cmd_sync(self.watchdog_start_cmd, tr("eng.watchdogStart"))
+        return True
+
+    def eng_restart(self):
+        threading.Thread(target=self._eng_restart, daemon=True).start()
+
+    def _eng_restart(self):
+        self._eng_log(tr("eng.restarting"))
+        self.eng_stop_all()
+        time.sleep(1.0)
+        self.eng_start_all()
+
+    # ---------- 引擎页界面 ----------
+    def _page_eng(self):
+        f = self.pages["eng"]
+        cv = tk.Canvas(f, bg=C.BG, highlightthickness=0, width=1, height=1)
+        sb = ttk.Scrollbar(f, orient="vertical", command=cv.yview)
+        cv.configure(yscrollcommand=sb.set)
+        cv.pack(side="left", fill="both", expand=True)
+        sb.pack(side="right", fill="y")
+        inner = tk.Frame(cv, bg=C.BG)
+        win = cv.create_window((0, 0), window=inner, anchor="nw")
+        inner.bind("<Configure>", lambda e: cv.configure(scrollregion=cv.bbox("all")))
+        cv.bind("<Configure>", lambda e: cv.itemconfigure(win, width=e.width))
+        cv.bind("<MouseWheel>", lambda e: cv.yview_scroll(-int(e.delta / 40), "units"))
+        self.eng_inner = inner
+
+        def section(title, sub=None):
+            box = RCard(inner)
+            box.pack(fill="x", pady=(0, P(G.S3)))
+            head = tk.Frame(box.inner, bg=C.CARD)
+            head.pack(fill="x", pady=(0, P(G.S2)))
+            tk.Label(head, text=title, bg=C.CARD, fg=C.TEXT, font=F(17, "bold"),
+                     anchor="w").pack(side="left")
+            if sub:
+                tk.Label(head, text=sub, bg=C.CARD, fg=C.TEXT3, font=F(12),
+                         anchor="w").pack(side="left", padx=(P(G.S2), 0))
+            tk.Frame(box.inner, bg=C.SEP, height=1).pack(fill="x", pady=(0, P(G.S3)))
+            return box.inner
+
+        # 1) 进程
+        s1 = section(tr("eng.proc"))
+        self.eng_proc_lbl = tk.Label(s1, text="", bg=C.CARD, fg=C.TEXT2, font=F(13), anchor="w",
+                                     justify="left", wraplength=P(860))
+        self.eng_proc_lbl.pack(fill="x")
+        r1 = tk.Frame(s1, bg=C.CARD)
+        r1.pack(fill="x", pady=(P(G.S2), 0))
+        self.btn(r1, tr("eng.start"), self.eng_start_all, "primary").pack(side="left")
+        self.btn(r1, tr("eng.stop"), lambda: threading.Thread(
+            target=self.eng_stop_all, daemon=True).start(), "danger").pack(side="left",
+                                                                            padx=(P(G.S2), 0))
+        self.btn(r1, tr("eng.restart"), self.eng_restart, "secondary").pack(
+            side="left", padx=(P(G.S2), 0))
+        self.btn(r1, tr("eng.refresh"), self.eng_refresh, "plain").pack(side="right")
+
+        # 2) 配置文件
+        s2 = section(tr("eng.cfg"), tr("eng.cfgSub"))
+        r2 = tk.Frame(s2, bg=C.CARD)
+        r2.pack(fill="x", pady=(0, P(G.S2)))
+        self.eng_cfg_lbl = tk.Label(r2, text="", bg=C.CARD, fg=C.TEXT2, font=F(13), anchor="w")
+        self.eng_cfg_lbl.pack(side="left", fill="x", expand=True)
+        self.btn(r2, tr("eng.browse"), self.eng_browse, "secondary").pack(side="right")
+        self.btn(r2, tr("eng.reload"), self.eng_reload, "plain").pack(side="right",
+                                                                      padx=(0, P(G.S2)))
+        self.eng_models_box = tk.Frame(s2, bg=C.CARD)
+        self.eng_models_box.pack(fill="x", pady=(P(G.S2), 0))
+        self.eng_server_box = tk.Frame(s2, bg=C.CARD)
+        self.eng_server_box.pack(fill="x", pady=(P(G.S2), 0))
+        r3 = tk.Frame(s2, bg=C.CARD)
+        r3.pack(fill="x", pady=(P(G.S3), 0))
+        self.btn(r3, tr("eng.addModel"), self.eng_add_model, "secondary").pack(side="left")
+        self.btn(r3, tr("eng.save"), self.eng_save_click, "primary").pack(side="right")
+        self.btn(r3, tr("eng.saveRestart"), self.eng_save_restart_click, "danger").pack(
+            side="right", padx=(0, P(G.S2)))
+
+        # 3) 模型文件
+        s3 = section(tr("eng.files"))
+        self.eng_files_box = tk.Frame(s3, bg=C.CARD)
+        self.eng_files_box.pack(fill="x")
+
+        self.eng_load()
+        self.eng_scan_models()
+        self.eng_refresh()
+
+    def eng_browse(self):
+        from tkinter import filedialog
+        p = filedialog.askopenfilename(
+            title=tr("eng.browse"),
+            filetypes=[("Basalt 配置", "*.json"), ("所有文件", "*.*")])
+        if not p:
+            return
+        self.engine_config = p
+        self._save({"engine_config": p})
+        self.eng_reload()
+
+    def eng_reload(self):
+        self.eng_load()
+        self.eng_scan_models()
+        self.eng_refresh()
+
+    def eng_refresh(self):
+        if not hasattr(self, "eng_proc_lbl"):
+            return
+        info = self.eng_port_pid()
+        self.eng_port_pid_info = info
+        lines = []
+        if self.engine_alive():
+            lines.append(f"{tr('eng.startedByUs')}  PID {self.engine_proc.pid}")
+        elif info:
+            lines.append(f"{tr('eng.foundOnPort', port=info['port'])}  PID {info['pid']}  "
+                         f"{info['name'] or ''}")
+        else:
+            lines.append(tr("eng.notRunning"))
+        lines.append(f"{tr('eng.startCmd')}: {self.engine_cmd or tr('eng.autoCmd')}")
+        if self.watchdog_stop_cmd:
+            lines.append(f"{tr('eng.watchdog')}: {self.watchdog_stop_cmd}")
+        self.eng_proc_lbl.configure(text="\n".join(lines))
+
+        # 配置
+        if self.eng_cfg_path:
+            self.eng_cfg_lbl.configure(text=self.eng_cfg_path)
+        else:
+            self.eng_cfg_lbl.configure(text=self.eng_cfg_err or tr("eng.cfgMissing"))
+        self._eng_build_models()
+        self._eng_build_server()
+        self._eng_build_files()
+
+    def _eng_build_models(self):
+        for w in self.eng_models_box.winfo_children():
+            w.destroy()
+        cfg = self.eng_cfg or {}
+        models = cfg.get("models") or []
+        hdr = tk.Frame(self.eng_models_box, bg=C.CARD)
+        hdr.pack(fill="x", pady=(0, P(4)))
+        for text, w in ((tr("eng.alias"), 14), ("model", 26), ("max-running", 10),
+                        ("max-context", 11), ("kv", 7), ("vision", 9)):
+            tk.Label(hdr, text=text, bg=C.CARD, fg=C.TEXT3, font=F(11), width=w,
+                     anchor="w").pack(side="left")
+        self.eng_model_rows = []
+        for i, m in enumerate(models):
+            row = tk.Frame(self.eng_models_box, bg=C.CARD)
+            row.pack(fill="x", pady=(0, P(6)))
+            entries = {}
+            for key, w in (("alias", 14), ("model", 26), ("max-running", 10),
+                           ("max-context", 11), ("kv", 7), ("vision", 9)):
+                box = self.field(row, width=None)
+                box.configure(width=P(w * 7.2))
+                box.pack(side="left", padx=(0, P(6)))
+                e = box.entry
+                v = m.get(key)
+                if v is not None:
+                    e.insert(0, str(v))
+                entries[key] = e
+            self.btn(row, "×", lambda idx=i: self.eng_del_model(idx), "plain").pack(side="right")
+            self.eng_model_rows.append(entries)
+
+    def _eng_build_server(self):
+        for w in self.eng_server_box.winfo_children():
+            w.destroy()
+        cfg = self.eng_cfg or {}
+        srv = cfg.get("server") or {}
+        eng = cfg.get("engine") or {}
+        self.eng_srv_entries = {}
+        row = tk.Frame(self.eng_server_box, bg=C.CARD)
+        row.pack(fill="x")
+        for label, src, key, w in ((tr("eng.host"), srv, "host", 14),
+                                   (tr("eng.port"), srv, "port", 8),
+                                   ("idle-sleep", eng, "idle-sleep", 9),
+                                   ("conversation-cache-mib", eng, "conversation-cache-mib", 14),
+                                   ("model-cache-mib", srv, "model-cache-mib", 12)):
+            cell = tk.Frame(row, bg=C.CARD)
+            cell.pack(side="left", padx=(0, P(G.S2)))
+            tk.Label(cell, text=label, bg=C.CARD, fg=C.TEXT3, font=F(11), anchor="w").pack(anchor="w")
+            box = self.field(cell)
+            box.configure(width=P(w * 7.2))
+            box.pack()
+            v = src.get(key)
+            if v is not None:
+                box.entry.insert(0, str(v))
+            self.eng_srv_entries[(key, label)] = (src, key, box.entry)
+
+    def _eng_build_files(self):
+        for w in self.eng_files_box.winfo_children():
+            w.destroy()
+        cfg = self.eng_cfg or {}
+        in_cfg = {str(m.get("model") or "") for m in (cfg.get("models") or [])}
+        loaded = None
+        for m in ((self.M or {}).get("models") or []):
+            if (m.get("status") or {}).get("value") == "loaded":
+                loaded = m.get("id")
+        if not self.eng_files:
+            tk.Label(self.eng_files_box, text=tr("eng.noFiles"), bg=C.CARD, fg=C.TEXT3,
+                     font=F(13), anchor="w").pack(fill="x")
+            return
+        for fobj in self.eng_files:
+            row = tk.Frame(self.eng_files_box, bg=C.CARD)
+            row.pack(fill="x", pady=(0, P(6)))
+            used = fobj["rel"] in in_cfg or fobj["name"] in in_cfg
+            tk.Label(row, text=fobj["rel"], bg=C.CARD, fg=C.TEXT, font=F(13, mono=True),
+                     anchor="w").pack(side="left")
+            tk.Label(row, text=gib(fobj["size"]), bg=C.CARD, fg=C.TEXT2, font=F(12),
+                     anchor="w").pack(side="left", padx=(P(G.S2), 0))
+            if used:
+                Chip(row, tr("eng.inCfg"), C.GREEN).pack(side="left", padx=(P(G.S2), 0))
+            if loaded and (fobj["name"] == loaded or loaded in fobj["name"]):
+                Chip(row, tr("eng.loaded"), C.BLUE).pack(side="left", padx=(P(G.S2), 0))
+            self.btn(row, tr("eng.use"), lambda r=fobj["rel"]: self.eng_use_file(r),
+                     "plain").pack(side="right")
+            self.btn(row, tr("eng.delete"), lambda p=fobj["path"], n=fobj["name"]:
+                     self.eng_del_file(p, n), "danger").pack(side="right", padx=(0, P(G.S2)))
+
+    # ---------- 引擎页动作 ----------
+    def _eng_collect(self):
+        """把界面上的输入写回 self.eng_cfg。"""
+        if self.eng_cfg is None:
+            return False
+        models = self.eng_cfg.get("models") or []
+        for i, entries in enumerate(getattr(self, "eng_model_rows", [])):
+            if i >= len(models):
+                continue
+            for key, e in entries.items():
+                val = e.get().strip()
+                if val == "":
+                    models[i].pop(key, None)
+                elif key in ("max-running", "max-context"):
+                    try:
+                        models[i][key] = int(val)
+                    except ValueError:
+                        models[i][key] = val
+                else:
+                    models[i][key] = val
+        for (key, _label), (src, k, e) in getattr(self, "eng_srv_entries", {}).items():
+            val = e.get().strip()
+            if val == "":
+                src.pop(k, None)
+            elif k == "port":
+                try:
+                    src[k] = int(val)
+                except ValueError:
+                    src[k] = val
+            else:
+                src[k] = val
+        return True
+
+    def eng_add_model(self):
+        if self.eng_cfg is None:
+            return
+        self._eng_collect()
+        self.eng_cfg.setdefault("models", []).append({"alias": "new-model", "model": ""})
+        self._eng_build_models()
+
+    def eng_del_model(self, idx):
+        if self.eng_cfg is None:
+            return
+        self._eng_collect()
+        models = self.eng_cfg.get("models") or []
+        if 0 <= idx < len(models):
+            models.pop(idx)
+        self._eng_build_models()
+
+    def eng_use_file(self, rel):
+        """把扫描到的模型文件加进配置（没有条目就新建）。"""
+        if self.eng_cfg is None:
+            return
+        self._eng_collect()
+        models = self.eng_cfg.setdefault("models", [])
+        if any(str(m.get("model")) == rel for m in models):
+            return
+        models.append({"alias": os.path.splitext(os.path.basename(rel))[0], "model": rel})
+        self._eng_build_models()
+
+    def eng_del_file(self, path, name):
+        if not mb.askyesno(tr("eng.delete"), tr("eng.deleteAsk", n=name)):
+            return
+        try:
+            os.remove(path)
+            self._eng_log(tr("eng.deleted", n=name))
+        except Exception as e:
+            self._eng_log(tr("eng.deleteErr", e=str(e)), "error")
+        self.eng_scan_models()
+        self._eng_build_files()
+
+    def _eng_changed(self):
+        """粗略判断配置是否有改动（用于重启确认）。"""
+        return True
+
+    def eng_save_click(self):
+        if not self._eng_collect():
+            return
+        if self.eng_save():
+            self.eng_refresh()
+
+    def eng_save_restart_click(self):
+        if not self._eng_collect():
+            return
+        busy = ((self.M or {}).get("live") or {}).get("state") in ("reading", "generating")
+        msg = tr("eng.restartAsk") + ("\n\n" + tr("eng.busyWarn") if busy else "")
+        if not mb.askyesno(tr("eng.saveRestart"), msg):
+            return
+        if not self.eng_save():
+            return
+        self.eng_restart()
 
     # ---------- 请求页 ----------
     def _page_req(self):
@@ -2844,12 +3687,39 @@ class App:
                               value="medium", cmd=lambda k: self.v_effort.set(k), h=28, padx=10,
                               font=F(12))
         self.effort_seg.pack(side="left", padx=(P(G.S2), 0))
-        self.btn(opt, tr("chat.new"), self.chat_new).pack(side="right")
-        self.b_stop = self.btn(opt, tr("chat.stop"), self.chat_stop, "danger")
+        actions = tk.Frame(f, bg=C.BG)
+        actions.pack(fill="x", pady=(0, P(G.S3)))
+        self.btn(actions, tr("chat.export"), self.chat_export, "plain").pack(side="right",
+                                                                              padx=(0, P(G.S2)))
+        self.btn(actions, tr("chat.params"), self.chat_toggle_params, "plain").pack(
+            side="right", padx=(0, P(G.S2)))
+        self.btn(actions, tr("chat.new"), self.chat_new).pack(side="right", padx=(0, P(G.S2)))
+        self.b_stop = self.btn(actions, tr("chat.stop"), self.chat_stop, "danger")
         self.b_stop.pack(side="right", padx=(0, P(G.S2)))
+
+        # 采样参数抽屉
+        self.params_frame = tk.Frame(f, bg=C.CARD)
+        self.params_frame.pack(fill="x", pady=(0, P(G.S2)))
+        self.params_frame.pack_forget()
+        self.chat_vars = {}
+        prows = tk.Frame(self.params_frame, bg=C.CARD)
+        prows.pack(fill="x", padx=P(G.S3), pady=P(G.S3))
+        for i, (key, w) in enumerate((("temperature", 10), ("top_p", 9), ("top_k", 8),
+                                      ("min_p", 8), ("max_tokens", 10), ("seed", 12))):
+            cell = tk.Frame(prows, bg=C.CARD)
+            cell.grid(row=0, column=i, padx=(0, P(G.S2)))
+            tk.Label(cell, text=key, bg=C.CARD, fg=C.TEXT3, font=F(11), anchor="w").pack(anchor="w")
+            v = tk.StringVar()
+            e = tk.Entry(cell, textvariable=v, bg=C.CARD, fg=C.TEXT, font=F(13),
+                         relief="flat", bd=0, width=P(w))
+            e.pack()
+            self.chat_vars[key] = v
+        tk.Label(self.params_frame, text=tr("chat.sampling"), bg=C.CARD, fg=C.TEXT3,
+                 font=F(11), anchor="w").pack(fill="x", padx=P(G.S3), pady=(0, P(G.S3)))
 
         wrap = RCard(f)
         wrap.pack(fill="both", expand=True)
+        self.chat_wrap = wrap
         self.chattext = tk.Text(wrap.inner, bg=C.CARD, fg=C.TEXT, font=F(15), relief="flat",
                                 height=10, padx=P(4), pady=P(4), wrap="word", state="disabled",
                                 spacing3=P(6))
@@ -2874,6 +3744,13 @@ class App:
 
         bar = tk.Frame(f, bg=C.BG)
         bar.pack(fill="x", pady=(P(G.S2), 0))
+        att = tk.Frame(f, bg=C.BG)
+        att.pack(fill="x")
+        self.attach_lbl = tk.Label(att, text="", bg=C.BG, fg=C.TEXT2, font=F(12), anchor="w")
+        self.attach_lbl.pack(side="left", fill="x", expand=True)
+        self.btn(att, tr("chat.clearAttach"), self.chat_clear_attach, "plain").pack(side="right")
+        self.btn(att, tr("chat.attach"), self.chat_attach_files, "secondary").pack(
+            side="right", padx=(0, P(G.S2)))
         box = RCard(bar, pad=12, fill=C.CARD, radius=14, outline=C.SEP2)
         box.pack(side="left", fill="x", expand=True, padx=(0, P(G.S3)))
         self.chat_in = tk.Text(box.inner, height=3, bg=C.CARD, fg=C.TEXT, font=F(15),
@@ -2887,6 +3764,83 @@ class App:
         self.b_send.pack()
         tk.Label(col, text=tr("chat.hint"), bg=C.BG, fg=C.TEXT3, font=F(11)).pack(pady=(P(4), 0))
 
+    def chat_toggle_params(self):
+        if self.params_frame.winfo_ismapped():
+            self.params_frame.pack_forget()
+        else:
+            self.params_frame.pack(fill="x", pady=(0, P(G.S2)), before=self.chat_wrap)
+
+    def chat_export(self):
+        from tkinter import filedialog
+        p = filedialog.asksaveasfilename(defaultextension=".md",
+                                        filetypes=[("Markdown", "*.md")],
+                                        initialfile="basalt-chat.md")
+        if not p:
+            return
+        try:
+            lines = ["# Basalt 对话", ""]
+            for tag, text in self.chat_log:
+                lines.append(("\n" if tag in ("u", "a") else "") + text.rstrip())
+            with open(p, "w", encoding="utf-8") as f:
+                f.write("\n".join(lines))
+            self.stline.configure(text=tr("chat.exported", p=p))
+        except Exception as e:
+            self.stline.configure(text=str(e))
+
+    def chat_attach_files(self):
+        from tkinter import filedialog
+        paths = filedialog.askopenfiles(multiple=True, filetypes=[
+            ("文本或图片", "*.txt *.md *.py *.json *.csv *.log *.png *.jpg *.jpeg *.gif *.webp"),
+            ("所有文件", "*.*")])
+        import base64
+        for fh in paths:
+            p = fh.name
+            name = os.path.basename(p)
+            try:
+                if os.path.getsize(p) > 20 * 1024 * 1024:
+                    self._chat_append("err", tr("chat.attachTooBig", n=name) + "\n")
+                    continue
+                if p.lower().endswith((".png", ".jpg", ".jpeg", ".gif", ".webp")):
+                    ext = p.rsplit(".", 1)[-1].lower()
+                    mime = "image/jpeg" if ext in ("jpg", "jpeg") else f"image/{ext}"
+                    with open(p, "rb") as f:
+                        data = base64.b64encode(f.read()).decode("ascii")
+                    self.chat_attach.append({"name": name, "kind": "image", "mime": mime, "data": data})
+                else:
+                    with open(p, encoding="utf-8", errors="replace") as f:
+                        txt = f.read()
+                    self.chat_attach.append({"name": name, "kind": "text", "text": txt})
+            except Exception as e:
+                self._chat_append("err", f"{name}: {e}\n")
+        self._chat_attach_label()
+
+    def chat_clear_attach(self):
+        self.chat_attach = []
+        self._chat_attach_label()
+
+    def _chat_attach_label(self):
+        if not hasattr(self, "attach_lbl"):
+            return
+        self.attach_lbl.configure(text=(" · ".join(a["name"] for a in self.chat_attach)
+                                        if self.chat_attach else ""))
+
+    def _chat_content(self, text):
+        """把文本与附件合成 OpenAI 的 content（纯文本或 content 数组）。"""
+        if not self.chat_attach:
+            return text
+        parts = []
+        extra = ""
+        for a in self.chat_attach:
+            if a["kind"] == "text":
+                extra += f"\n\n--- 附件：{a['name']} ---\n{a['text']}\n--- 附件结束 ---"
+            else:
+                parts.append({"type": "image_url",
+                              "image_url": {"url": f"data:{a['mime']};base64,{a['data']}"}})
+        if not parts:
+            return text + extra
+        parts.insert(0, {"type": "text", "text": text + extra})
+        return parts
+
     def chat_new(self):
         self.chat_log = []
         self.chattext.configure(state="normal")
@@ -2897,21 +3851,45 @@ class App:
 
     def chat_stop(self):
         self.chat_abort.set()
+        # 真正断开 HTTP 流，引擎才会释放推理；只置标志位不够。
+        resp = self.chat_resp
+        if resp is not None:
+            try:
+                resp.close()
+            except Exception:
+                pass
+
+    def _chat_sampling(self):
+        body = {}
+        for key, var in getattr(self, "chat_vars", {}).items():
+            val = var.get().strip()
+            if not val:
+                continue
+            try:
+                body[key] = float(val) if key in ("temperature", "top_p", "min_p") else int(val)
+            except ValueError:
+                continue
+        return body
 
     def chat_send(self):
         if self.chat_busy:
             return
         text = self.chat_in.get("1.0", "end").strip()
-        if not text:
+        if not text and not self.chat_attach:
             return
+        if not text:
+            text = tr("chat.attachOnly")
+        content = self._chat_content(text)
         self.chat_in.delete("1.0", "end")
         self._chat_append("u", tr("chat.you") + "\n")
-        self._chat_append("a", text + "\n\n")
+        self._chat_append("a", text + (f"  [{len(self.chat_attach)} 附件]" if self.chat_attach else "") + "\n\n")
         self._chat_append("u", tr("chat.model") + "\n")
+        self.chat_attach = []
+        self._chat_attach_label()
         self.chat_busy = True
         self.chat_abort.clear()
         self.b_send.set_enabled(False)
-        threading.Thread(target=self._chat_run, args=(text,), daemon=True).start()
+        threading.Thread(target=self._chat_run, args=(content,), daemon=True).start()
 
     def _chat_append(self, tag, text):
         if not text:
@@ -2929,10 +3907,10 @@ class App:
                   and not x.get("asleep")), None)
         return (m or {}).get("id") or (M.get("engine") or {}).get("model") or ""
 
-    def _chat_run(self, text):
+    def _chat_run(self, content):
         salty = self.v_salty.get()
         msgs = ([{"role": "system", "content": SALTY_PROMPT}] if salty else []) + \
-               [{"role": "user", "content": text}]
+               [{"role": "user", "content": content}]
         rounds = 0
         usage = None
         t0 = time.time()
@@ -2942,6 +3920,7 @@ class App:
                 body = {"model": self._chat_model(), "messages": msgs, "stream": True,
                         "temperature": 0.7,
                         "reasoning_effort": self.v_effort.get() if self.v_think.get() else "none"}
+                body.update(self._chat_sampling())
                 offer_tools = salty and rounds < SALTY_MAX_ROUNDS
                 if offer_tools:
                     body["tools"] = SALTY_TOOLS
@@ -3001,6 +3980,7 @@ class App:
         req.add_header("Authorization", "Bearer " + self.up.key)
         req.add_header("Content-Type", "application/json")
         resp = self.up.opener.open(req, timeout=600)
+        self.chat_resp = resp
         content, reasoning = "", ""
         calls = {}
         usage = None
@@ -3056,6 +4036,7 @@ class App:
                 resp.close()
             except Exception:
                 pass
+            self.chat_resp = None
         return {"content": content, "reasoning": reasoning,
                 "tool_calls": [calls[k] for k in sorted(calls)], "usage": usage, "ttft": ttft}
 
@@ -3709,13 +4690,30 @@ class App:
             pass
         try:
             while True:
+                self.lib_rows = self.lbq.get_nowait()
+                self.lib_fetching = False
+                self.lib_at = time.time()
+                self._lib_fill()
+        except queue.Empty:
+            pass
+        try:
+            while True:
                 kind, val = self.sq.get_nowait()
                 if kind == "status":
                     self.S_status = None if "__error__" in val else val
-                else:
+                elif kind == "health":
                     self.S_health = None if "__error__" in val else val
+                elif kind == "props":
+                    self.P_data = None if "__error__" in val else val
         except queue.Empty:
             pass
+        if self.tab == "chat" and self.P_data and not getattr(self, "chat_params_filled", False):
+            params = ((self.P_data.get("default_generation_settings") or {}).get("params") or {})
+            for key, v in self.chat_vars.items():
+                if key in params and params[key] is not None:
+                    v.set(str(params[key]))
+            self.chat_params_filled = True
+
         if detail_changed and self.tab == "req" and self.req_view == "rec":
             self._mon_draw_detail()
 
@@ -3774,9 +4772,6 @@ class App:
         threading.Thread(target=self._safe_post, args=(path, {"model": mid}), daemon=True).start()
 
     # ---------- 引擎进程（可选，仅当配置了 engine_cmd） ----------
-    def _eng_log(self, msg, lvl="info"):
-        self.lq.put(("lines", [{"t": time.time(), "src": "proc", "lvl": lvl, "msg": msg}]))
-
     def engine_alive(self):
         p = self.engine_proc
         return bool(p and p.poll() is None)
@@ -3957,7 +4952,12 @@ class App:
             txt += " · " + (tr("top.reading") if state == "reading" else tr("top.generating"))
         if live.get("queued"):
             txt += " · " + tr("top.queued", n=live["queued"])
-        self.stline.configure(text=txt + f"   {self.up.base}")
+        txt += f"   {self.up.base}"
+        # Label 不会裁剪文字，长状态会压到右侧按钮；按可用宽度省略
+        avail = self.stline.winfo_width()
+        if avail > 40:
+            txt = fit_text(txt, avail / S - 10, 13)
+        self.stline.configure(text=txt)
         self.b_unload.set_enabled(bool(loaded and not busy and not loading))
         self.b_load.set_enabled(True)
 
@@ -3970,6 +4970,12 @@ class App:
 
     # ---------- 概览 ----------
     def draw_ov(self):
+        """概览：一级「运行状态」→ 二级「性能趋势 / 专家去向」→ 三级「引擎详情」。
+
+        旧版把四个平级大卡片堆在一起，关键数字散落在标题下面的小字里。
+        这里把“此刻引擎在做什么、有多快”收敛到顶部一条指标带，
+        趋势和专家降为二级，参数与累计统一收进弱化的详情卡片。
+        """
         cv = self.cv_ov
         W, H = self._canvas_size(cv)
         cv.delete("all")
@@ -3984,46 +4990,110 @@ class App:
         h = M.get("history") or {}
         dec_h = h.get("tok_s") or []
         pre_h = h.get("prefill_tok_s_mean") or []
-
         P_ = G.PAD
-        Wc = (W - G.GAP) / 2
-        H1 = 204
 
-        y0 = card(cv, 0, 0, Wc, H1, tr("ov.decode"), tr("ov.decodeSub"))
+        # ---------------- 一级：运行状态 ----------------
+        models = M.get("models") or []
+        loaded = next((m for m in models
+                       if (m.get("status") or {}).get("value") == "loaded"), None)
+        loading = next((m for m in models
+                        if (m.get("status") or {}).get("value") in ("loading", "starting")), None)
+        state = live.get("state", "idle")
+        busy = state in ("reading", "generating")
+        if loading:
+            s_txt, s_col = tr("top.loading"), C.ORANGE
+        elif busy:
+            s_txt = tr("top.reading") if state == "reading" else tr("top.generating")
+            s_col = C.BLUE
+        elif loaded:
+            s_txt, s_col = tr("top.ready"), C.GREEN
+        else:
+            s_txt, s_col = tr("top.unloaded"), C.GRAY
+
+        hero_h = 156
+        card(cv, 0, 0, W, hero_h)
+        chip(cv, P_, 16, s_txt, s_col, h=22)
+        chip_w = tw(s_txt, 12, "bold") + 18
+        mdl = eng.get("model") or tr("top.nomodel")
+        addr = self.up.base
+        room = W - 2 * P_ - chip_w - 12 - tw(addr, 12) - 18
+        if room > 40:
+            mdl = fit_text(mdl, room, 17)
+        else:
+            mdl = fit_text(mdl, W - 2 * P_ - chip_w - 12, 17)
+        cv.create_text(P_ + chip_w + 12, 27, text=mdl, anchor="w",
+                       font=F(17, "bold"), fill=C.TEXT)
+        cv.create_text(W - P_, 27, text=addr, anchor="e", font=F(12), fill=C.TEXT3)
+        cv.create_line(P_, 50, W - P_, 50, fill=C.SEP)
+
+        sl = live.get("slots") or {}
         dec = live.get("tok_s") if (live.get("tok_s") or 0) > 0 else (
             r0.get("decode_tok_s") if r0 and (r0.get("decode_tok_s") or 0) > 0 else None)
-        big(cv, P_, y0 + 20, num(dec, 1), "tok/s")
-        if best.get("decode"):
-            cv.create_text(P_, y0 + 58, anchor="w", font=F(13), fill=C.TEXT2,
-                           text=tr("ov.best", v=num(best["decode"].get("tok_s"), 1),
-                                   n=kt(best["decode"].get("output_tokens"))))
-        sparkline(cv, P_, y0 + 76, Wc - 2 * P_, 36, dec_h, C.BLUE)
-
-        x2 = Wc + G.GAP
-        y0 = card(cv, x2, 0, Wc, H1, tr("ov.prefill"), tr("ov.prefillSub"))
         real = [x for x in reqs if x.get("prompt_ms", 0) > 0
                 and (x.get("prompt_tokens") or 0) - (x.get("reused") or 0) >= 512]
         pre = live.get("prefill_tok_s_mean") if state_reading(live) else None
         if not pre and real:
             pre = (real[0]["prompt_tokens"] - (real[0].get("reused") or 0)) / (real[0]["prompt_ms"] / 1000)
-        big(cv, x2 + P_, y0 + 20, num(pre, 0), "tok/s")
+        ctx_used, ctx_max = eng.get("context"), eng.get("max_context")
+        ctx_pct = (ctx_used / ctx_max) if (ctx_used and ctx_max) else 0
+        act = sl.get("active", eng.get("running", 0)) or 0
+        tot = sl.get("total") or eng.get("batch_slots") or self.slots
+        queued = live.get("queued") or 0
+        bd = best.get("decode") or {}
+        bsub = tr("ov.best", v=num(bd.get("tok_s"), 1), n=kt(bd.get("output_tokens"))) \
+            if best.get("decode") else ""
+        lsub = ""
         if r0 and r0.get("prompt_tokens"):
-            pct = round((r0.get("reused") or 0) / r0["prompt_tokens"] * 100)
-            cv.create_text(x2 + P_, y0 + 58, anchor="w", font=F(13), fill=C.TEXT2,
-                           text=tr("ov.last", n=kt(r0["prompt_tokens"]),
-                                   s=num((r0.get("prompt_ms") or 0) / 1000, 2), p=pct))
-        sparkline(cv, x2 + P_, y0 + 76, Wc - 2 * P_, 36, pre_h, C.GREEN)
+            lsub = tr("ov.last", n=kt(r0["prompt_tokens"]),
+                      s=num((r0.get("prompt_ms") or 0) / 1000, 2),
+                      p=round((r0.get("reused") or 0) / r0["prompt_tokens"] * 100))
+        ssub = tr("top.queued", n=queued) if queued else tr("ov.v.slotsCfg", m=self.slots)
 
-        # 专家分层 + 热力图
-        y = H1 + G.GAP
+        cw = (W - 2 * P_) / 4
+        metrics = (
+            (tr("ov.decode"), num(dec, 1), "tok/s", bsub, C.BLUE, 34),
+            (tr("ov.prefill"), num(pre, 0), "tok/s", lsub, C.TEXT, 28),
+            (tr("ov.m.ctx"), kt(ctx_used), f"/ {kt(ctx_max)} tok" if ctx_max else "", "", C.TEXT, 28),
+            (tr("ov.m.slots"), f"{act}/{tot}", "", ssub, C.TEXT, 28),
+        )
+        for i, (lbl, val, unit, sub, col, sz) in enumerate(metrics):
+            cx = P_ + i * cw
+            metric_cell(cv, cx, 68, lbl, val, unit,
+                        fit_text(sub, cw - 14, 11) if sub else "", col, sz)
+            if i < 3:
+                cv.create_line(cx + cw - 8, 70, cx + cw - 8, 140, fill=C.SEP)
+        if ctx_pct:
+            meter(cv, P_ + 2 * cw, 128, cw - 22, ctx_pct,
+                  C.BLUE if ctx_pct < 0.8 else C.ORANGE, 5)
+
+        # ---------------- 二级：性能趋势 ----------------
+        y = hero_h + G.GAP
+        trend_h = 158
+        y0 = card(cv, 0, y, W, trend_h, tr("ov.trend"), tr("ov.trendSub"))
+        pw = (W - 2 * P_ - G.GAP) / 2
+        panels = (
+            (tr("ov.decode"), dec_h, C.BLUE, num(dec, 1)),
+            (tr("ov.prefill"), pre_h, C.GREEN, num(pre, 0)),
+        )
+        for i, (lbl, dat, col, now) in enumerate(panels):
+            px = P_ + i * (pw + G.GAP)
+            round_rect(cv, px, y0, px + pw, y0 + 62, G.R_CTRL, C.BG)
+            cv.create_text(px + 12, y0 + 12, text=lbl, anchor="w",
+                           font=F(12, "bold"), fill=C.TEXT2)
+            cv.create_text(px + pw - 12, y0 + 12, text=now, anchor="e",
+                           font=F(13, "bold"), fill=col)
+            sparkline(cv, px + 12, y0 + 24, pw - 24, 30, dat, col)
+
+        # ---------------- 二级：专家去向 ----------------
+        y += trend_h + G.GAP
         em = M.get("experts_map") or {}
         tier = em.get("tier") or []
         routed = em.get("routed") or []
         cols_n, rows_n = 32, 18
         has_map = len(tier) == cols_n * rows_n
-        cell_h, cell_gap = 12, 3
+        cell_h, cell_gap = 10, 2
         map_h = rows_n * (cell_h + cell_gap)
-        card_h = 76 + (76 + map_h if has_map else 46) + G.PAD
+        expert_h = 76 + (66 + map_h if has_map else 46) + G.PAD
 
         resident = not eng.get("spill") and (eng.get("expert_slots") or 0) > 0 \
             and (eng.get("expert_slots") or 0) >= (eng.get("expert_total") or 0)
@@ -4044,14 +5114,13 @@ class App:
             note = tr("ov.spill", a=sp.get("experts"), b=sp.get("total"), g=gib(sp.get("bytes")))
         else:
             note = None
-        y0 = card(cv, 0, y, W, card_h, tr("ov.experts"), tr("ov.expertsSub"), right=note)
+        y0 = card(cv, 0, y, W, expert_h, tr("ov.experts"), tr("ov.expertsSub"), right=note)
         seg_bar(cv, P_, y0, W - 2 * P_, 10,
                 [(v, C.GREEN), (peer, C.BLUE), (cpu, C.ORANGE), (ssd, C.RED)])
         legend(cv, P_, y0 + 32,
                [(f"{name} {num(val * 100, 0)}%", col)
                 for name, val, col in ((tr("ov.tier.vram"), v, C.GREEN), (tr("ov.tier.peer"), peer, C.BLUE),
                                        (tr("ov.tier.ram"), cpu, C.ORANGE), (tr("ov.tier.ssd"), ssd, C.RED))])
-
         if has_map:
             total = em.get("total") or 0
             per = round(total / len(tier), 1) if total else 0
@@ -4061,7 +5130,7 @@ class App:
             if mx <= 0:
                 cv.create_text(W - P_, y0 + 58, anchor="e", font=F(12), fill=C.TEXT3,
                                text=tr("ov.mapNone"))
-            cw = (W - 2 * P_) / cols_n
+            cell_w = (W - 2 * P_) / cols_n
             ymap = y0 + 76
             for i in range(len(tier)):
                 rr, cc = divmod(i, cols_n)
@@ -4070,26 +5139,28 @@ class App:
                     f = min(1.0, (routed[i] or 0) / mx)
                     col = mix("#FFFFFF", base, 0.25 + 0.75 * f)
                 else:
-                    # 没有最近的路由数据时，按权重所在位置着色
                     col = mix("#FFFFFF", base, 0.45)
-                x = P_ + cc * cw
+                x = P_ + cc * cell_w
                 yy = ymap + rr * (cell_h + cell_gap)
-                cv.create_rectangle(x, yy, x + cw - cell_gap, yy + cell_h, fill=col, outline="")
+                cv.create_rectangle(x, yy, x + cell_w - cell_gap, yy + cell_h,
+                                    fill=col, outline="")
 
-        # 引擎参数
-        y += card_h + G.GAP
-        sl = live.get("slots") or {}
+        # ---------------- 三级：引擎详情（参数 + 累计合并，弱化呈现） ----------------
+        y += expert_h + G.GAP
         rows = [
             (tr("ov.k.model"), eng.get("model") or "–"),
-            (tr("ov.k.version"), (eng.get("version") or "?") + (f" · {eng['commit']}" if eng.get("commit") else "")),
+            (tr("ov.k.version"), (eng.get("version") or "?") +
+             (f" · {eng['commit']}" if eng.get("commit") else "")),
             (tr("ov.k.quant"), eng.get("quant") or "–"),
             (tr("ov.k.context"), f"{kt(eng.get('context'))} / {kt(eng.get('max_context'))} tok"),
-            (tr("ov.k.slots"), tr("ov.v.slots", n=sl.get("total") or eng.get("batch_slots") or "?",
+            (tr("ov.k.slots"), tr("ov.v.slots",
+                                  n=sl.get("total") or eng.get("batch_slots") or "?",
                                   a=sl.get("active", eng.get("running", 0)))
              + f" · {tr('ov.v.slotsCfg', m=self.slots)}"),
             (tr("ov.k.spec"), tr("ov.v.spec", n=eng.get("spec"), m=eng.get("mtp_max", 0))
              if eng.get("spec") else tr("ov.v.off")),
-            (tr("ov.k.kv"), (eng.get("kv") or "?") + (" · " + tr("ov.v.resident") if eng.get("kv_resident") else "")),
+            (tr("ov.k.kv"), (eng.get("kv") or "?") +
+             (" · " + tr("ov.v.resident") if eng.get("kv_resident") else "")),
             (tr("ov.k.expertCache"), tr("ov.v.cacheSlots", m=mib(eng.get("expert_cache_mib")),
                                         n=eng.get("expert_slots", 0))),
             (tr("ov.k.ramExperts"), mib(eng.get("ram_experts_mib"))),
@@ -4098,21 +5169,6 @@ class App:
             (tr("ov.k.vramFree"), mib(eng.get("vram_free_mib"))),
             (tr("ov.k.upstream"), self.up.base),
         ]
-        cols = 2 if W > 760 else 1
-        nrows = (len(rows) + cols - 1) // cols
-        row_h = 30
-        card_h = 58 + nrows * row_h + 10
-        y0 = card(cv, 0, y, W, card_h, tr("ov.engine"))
-        cw2 = (W - 2 * P_) / cols
-        for i, (k, v_) in enumerate(rows):
-            cx = P_ + (i % cols) * cw2
-            cy = y0 + 8 + (i // cols) * row_h
-            kv(cv, cx, cy, k, v_, kw_=104)
-            if (i // cols) < nrows - 1:
-                cv.create_line(cx, cy + 15, cx + cw2 - P_, cy + 15, fill=C.SEP)
-
-        # 累计
-        y += card_h + G.GAP
         trows = [
             (tr("ov.t.requests"), tt.get("requests", "–")),
             (tr("ov.t.prompt"), f"{kt(tt.get('prompt'))} tok" if tt.get("prompt") is not None else "–"),
@@ -4120,22 +5176,36 @@ class App:
              if tt.get("prompt") else "–"),
             (tr("ov.t.cost"), f"${num(tt.get('cost_usd'), 4)}" if tt.get("cost_usd") is not None else "–"),
             (tr("ov.t.parked"), tr("ov.t.parkedV", n=cv_.get("parked", 0),
-                                   m=f"{(cv_.get('bytes') or 0)/1048576:.0f}")),
+                                   m=f"{(cv_.get('bytes') or 0) / 1048576:.0f}")),
             (tr("ov.t.restored"), tr("ov.t.restoredV", n=cv_.get("restored", 0),
                                      ms=num(cv_.get("restored_ms"), 0))),
         ]
-        tcols = 3 if W > 760 else 2
-        tn = (len(trows) + tcols - 1) // tcols
-        card_h = 76 + tn * row_h + 10
-        y0 = card(cv, 0, y, W, card_h, tr("ov.totals"), tr("ov.totalsSub"))
-        cw3 = (W - 2 * P_) / tcols
-        for i, (k, v_) in enumerate(trows):
-            cv.create_text(P_ + (i % tcols) * cw3, y0 + 8 + (i // tcols) * row_h, text=k,
-                           anchor="w", font=F(13), fill=C.TEXT2)
-            cv.create_text(P_ + (i % tcols) * cw3 + 92, y0 + 8 + (i // tcols) * row_h,
-                           text=str(v_), anchor="w", font=F(13), fill=C.TEXT)
+        cols = 3 if W > 820 else (2 if W > 600 else 1)
+        rh = 26
+        en = (len(rows) + cols - 1) // cols
+        tn = (len(trows) + cols - 1) // cols
+        det_h = 58 + 26 + en * rh + 24 + 26 + tn * rh + 16
+        y0 = card(cv, 0, y, W, det_h, tr("ov.detail"))
+        gw = (W - 2 * P_) / cols
+        kwid = min(104, gw * 0.36)
+        ry = group_head(cv, P_, y0, tr("ov.sec.runtime"))
+        for i, (k, val_) in enumerate(rows):
+            cx = P_ + (i % cols) * gw
+            cy = ry + (i // cols) * rh
+            kv(cv, cx, cy, k, fit_text(val_, gw - kwid - 10, 13), kw_=kwid)
+            if (i // cols) < en - 1:
+                cv.create_line(cx, cy + rh / 2, cx + gw - P_, cy + rh / 2, fill=C.SEP)
+        sep_y = ry + en * rh + 4
+        cv.create_line(P_, sep_y, W - P_, sep_y, fill=C.SEP)
+        ry = group_head(cv, P_, sep_y + 8, tr("ov.sec.totals"))
+        for i, (k, val_) in enumerate(trows):
+            cx = P_ + (i % cols) * gw
+            cy = ry + (i // cols) * rh
+            kv(cv, cx, cy, k, fit_text(val_, gw - kwid - 10, 13), kw_=kwid)
+            if (i // cols) < tn - 1:
+                cv.create_line(cx, cy + rh / 2, cx + gw - P_, cy + rh / 2, fill=C.SEP)
 
-        cv.configure(scrollregion=(0, 0, W, y + card_h + 4))
+        cv.configure(scrollregion=(0, 0, W, y + det_h + 4))
 
     # ---------- 槽位 ----------
     def draw_slots(self):
@@ -4339,7 +5409,7 @@ def main():
     ap.add_argument("--lang", choices=("zh", "en"), default=None, help="界面语言")
     ap.add_argument("--slots", default=None, help=f"期望的并发槽位数 {SLOTS_MIN}-{SLOTS_MAX}")
     ap.add_argument("--config", default=None, help="指定配置文件路径")
-    ap.add_argument("--tab", choices=TAB_KEYS, default=None, help="启动后直接打开的标签页")
+    ap.add_argument("--tab", choices=TAB_KEYS_ALL, default=None, help="启动后直接打开的标签页")
     args = ap.parse_args()
 
     settings, sources = resolve_settings(vars(args), args.config)
