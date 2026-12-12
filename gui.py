@@ -210,6 +210,9 @@ STR = {
     "dlg.pickModel": ("选择要加载的模型", "Pick a model to load"),
     "dlg.noModels": ("模型列表为空", "The model list is empty"),
 
+    "nav.monitor": ("监控", "Monitor"),
+    "nav.engine": ("引擎与模型", "Engine & models"),
+    "nav.tools": ("工具", "Tools"),
     "tab.ov": ("概览", "Overview"),
     "tab.slots": ("槽位", "Slots"),
     "tab.hw": ("硬件", "Hardware"),
@@ -1571,6 +1574,114 @@ class Chip(tk.Canvas):
 TIER_COLOR = {0: C.GREEN, 1: C.PURPLE, 2: C.ORANGE, 3: C.RED}
 
 
+# ---------------------------------------------------------------- 侧栏（macOS 设置.app 风格）
+def draw_nav_icon(cv, key, x, y, color, size=20):
+    """在 Canvas 上画一枚线性图标，左上角 (x, y)，逻辑尺寸 size。"""
+    s = size / 20.0
+    def pt(*pairs):
+        # pairs 是 20x20 逻辑坐标里的折线点；先按图标尺寸缩放，再平移到 (x, y)。
+        # 缺了平移会让所有用 line 画的图标挤在 Canvas 左上角。
+        return [(v * s + (x if i % 2 == 0 else y)) for i, v in enumerate(pairs)]
+    def line(*pairs):
+        cv.create_line(*pt(*pairs), fill=color, width=max(1, round(1.5 * s)),
+                       capstyle="round", joinstyle="round")
+    def rect(x1, y1, x2, y2, r=3):
+        round_rect(cv, x + x1 * s, y + y1 * s, x + x2 * s, y + y2 * s,
+                   r * s, "", color)
+    kind = (NAV_ICONS.get(key) or ("rect",))[0]
+    if kind == "rect":
+        rect(2, 3, 18, 17, 3)
+        line(2, 7, 18, 7)
+    elif kind == "columns":
+        rect(2, 4, 8, 16, 2); rect(12, 4, 18, 16, 2)
+    elif kind == "chip":
+        rect(5, 5, 15, 15, 2)
+        for p in ((8, 2, 8, 5), (12, 2, 12, 5), (8, 15, 8, 18), (12, 15, 12, 18),
+                  (2, 8, 5, 8), (2, 12, 5, 12), (15, 8, 18, 8), (15, 12, 18, 12)):
+            line(*p)
+    elif kind == "wave":
+        line(2, 12, 5, 12, 7, 7, 10, 15, 13, 9, 15, 12, 18, 12)
+    elif kind == "gear":
+        rect(6, 6, 14, 14, 2)
+        for a in range(0, 360, 45):
+            import math
+            r = math.radians(a)
+            line(10 + 6 * math.cos(r), 10 + 6 * math.sin(r),
+                 10 + 8 * math.cos(r), 10 + 8 * math.sin(r))
+    elif kind == "cube":
+        line(10, 2, 18, 6, 18, 14, 10, 18, 2, 14, 2, 6, 10, 2)
+        line(2, 6, 10, 10, 18, 6); line(10, 10, 10, 18)
+    elif kind == "stack":
+        for dy in (0, 4, 8):
+            line(3, 5 + dy, 10, 2 + dy, 17, 5 + dy, 10, 8 + dy, 3, 5 + dy)
+    elif kind == "list":
+        for dy in (0, 6, 12):
+            cv.create_oval(x + 2.5 * s, y + (3 + dy) * s, x + 4.5 * s, y + (5 + dy) * s, fill=color)
+            line(8, 4 + dy, 18, 4 + dy)
+    elif kind == "lines":
+        line(3, 5, 17, 5); line(3, 10, 17, 10); line(3, 15, 12, 15)
+    elif kind == "bubble":
+        round_rect(cv, x + 2 * s, y + 3 * s, x + 18 * s, y + 15 * s, 5 * s, "", color)
+        line(6, 15, 4, 18, 4, 14)
+    elif kind == "gauge":
+        import math
+        cv.create_arc(x + 2 * s, y + 3 * s, x + 18 * s, y + 19 * s,
+                      start=0, extent=180, style="arc", outline=color, width=max(1, round(1.5 * s)))
+        line(10, 11, 15, 7)
+    elif kind == "doc":
+        line(5, 2, 13, 2, 16, 5, 16, 18, 5, 18, 5, 2)
+        line(13, 2, 13, 5, 16, 5); line(8, 10, 13, 10); line(8, 14, 13, 14)
+    elif kind == "wrench":
+        line(15, 3, 10, 8); line(7, 7, 4, 10, 6, 12, 8, 10, 13, 15, 11, 17, 6, 12)
+        cv.create_oval(x + 13 * s, y + 2 * s, x + 17 * s, y + 6 * s, outline=color,
+                       width=max(1, round(1.5 * s)))
+
+
+class NavItem(tk.Canvas):
+    """侧栏一行：图标 + 标题。选中态为填充胶囊，悬停为浅底。"""
+
+    def __init__(self, parent, key, label, selected, cmd, w):
+        self.key = key
+        self.label = label
+        self.cmd = cmd
+        self.hover = False
+        self.selected = selected
+        # 不要用 self._w / self._h：Tkinter 内部把 _w 用作控件路径名（字符串）
+        self._nav_w, self._nav_h = w, 34
+        super().__init__(parent, bg=_bg_of(parent), highlightthickness=0, bd=0,
+                         width=P(w), height=P(self._nav_h), cursor="hand2")
+        self.bind("<Enter>", lambda _e: self._set_hover(True))
+        self.bind("<Leave>", lambda _e: self._set_hover(False))
+        self.bind("<Button-1>", lambda _e: self.cmd(self.key))
+        self.bind("<Configure>", lambda _e: self._draw())
+        self._draw()
+
+    def _set_hover(self, on):
+        if self.hover != on:
+            self.hover = on
+            self._draw()
+
+    def set_selected(self, on):
+        if self.selected != on:
+            self.selected = on
+            self._draw()
+
+    def _draw(self):
+        self.delete("all")
+        # Canvas 的 width/height 以物理像素返回；除以 S 还原成逻辑像素，
+        # 后续交给 SC 统一缩放。若直接用 P() 再画会二次放大。
+        w = self.winfo_width() / S if self.winfo_width() > 1 else self._nav_w
+        h = self.winfo_height() / S if self.winfo_height() > 1 else self._nav_h
+        fill = C.BLUE if self.selected else (C.FILL2 if self.hover else "")
+        cv = SC(self)
+        if fill:
+            round_rect(cv, 0, 0, w, h, 8, fill, "")
+        fg = "#FFFFFF" if self.selected else C.TEXT
+        draw_nav_icon(cv, self.key, 14, (h - 20) / 2, fg)
+        cv.create_text(46, h / 2, text=self.label, anchor="w",
+                       fill=fg, font=F(14, "bold" if self.selected else "normal"))
+
+
 # ---------------------------------------------------------------- Salty（与引擎控制台一致）
 SALTY_PROMPT = "\n\n".join([
     "You are Salty, the assistant built into Basalt's web console. Basalt is an LLM inference server.",
@@ -1771,6 +1882,31 @@ TAB_KEYS = ("ov", "slots", "hw", "models", "lib", "svc", "req", "logs", "chat", 
 TAB_ENGINE = "eng"
 TAB_KEYS_ALL = TAB_KEYS[:5] + (TAB_ENGINE,) + TAB_KEYS[5:]
 
+# macOS 设置.app 式侧栏分组。顺序即显示顺序；eng 仅本机模式出现。
+NAV_GROUPS = (
+    ("nav.monitor", ("ov", "slots", "hw", "svc")),
+    ("nav.engine",  ("eng", "models", "lib")),
+    ("nav.tools",   ("req", "logs", "chat", "bench", "docs", "tools")),
+)
+
+# 侧栏图标：每个键一组 SVG 风格的路径点（在 20x20 的逻辑坐标里），用 Canvas 画线。
+# 全部为线性图标，1.5px 描边，和 SF Symbols 的视觉重量一致。
+NAV_ICONS = {
+    "ov":     ("rect",),
+    "slots":  ("columns",),
+    "hw":     ("chip",),
+    "svc":    ("wave",),
+    "eng":    ("gear",),
+    "models": ("cube",),
+    "lib":    ("stack",),
+    "req":    ("list",),
+    "logs":   ("lines",),
+    "chat":   ("bubble",),
+    "bench":  ("gauge",),
+    "docs":   ("doc",),
+    "tools":  ("wrench",),
+}
+
 
 def _is_loopback(url):
     try:
@@ -1896,11 +2032,43 @@ class App:
         self.ui.pack(fill="both", expand=True)
         self._style()
         self._topbar()
+        self._shell()
         self._pages()
-        self._tabs()
         self.show(self.tab if self.tab in self.tab_keys else "ov")
         # 重建后把缓存的文本放回去
         self._restore_texts()
+
+    def _shell(self):
+        """macOS 设置.app 式双栏：左侧固定分组导航，右侧内容区。"""
+        self.shell = tk.Frame(self.ui, bg=C.BG)
+        self.shell.pack(fill="both", expand=True)
+
+        nav_w = 190
+        nav = tk.Frame(self.shell, bg=mix(C.BG, C.SEP, 0.35), width=P(nav_w))
+        nav.pack(side="left", fill="y")
+        nav.pack_propagate(False)
+
+        self.content = tk.Frame(self.shell, bg=C.BG)
+        self.content.pack(side="left", fill="both", expand=True)
+
+        self.nav_items = {}
+        for gi, (label_key, keys) in enumerate(NAV_GROUPS):
+            keys = tuple(k for k in keys if k in self.tab_keys)
+            if not keys:
+                continue
+            head = tk.Frame(nav, bg=mix(C.BG, C.SEP, 0.35))
+            head.pack(fill="x", pady=(P(G.S4 if gi == 0 else G.S5), P(G.S2)))
+            tk.Label(head, text=tr(label_key), bg=head.cget("bg"), fg=C.TEXT3,
+                     font=F(11, "bold"), anchor="w").pack(fill="x", padx=P(G.PAGE))
+            for key in keys:
+                item = NavItem(nav, key, tr("tab." + key),
+                               key == self.tab, self.show, nav_w - 2 * G.S2)
+                item.pack(fill="x", padx=P(G.S2), pady=1)
+                self.nav_items[key] = item
+
+    def _sync_nav(self):
+        for key, item in getattr(self, "nav_items", {}).items():
+            item.set_selected(key == self.tab)
 
     @staticmethod
     def _alive(w):
@@ -1920,7 +2088,6 @@ class App:
             w = getattr(self, "chattext", None)
             if self.chat_log and self._alive(w):
                 w.configure(state="normal")
-                w.delete("1.0", "end")
                 for tag, text in self.chat_log:
                     w.insert("end", text, tag)
                 w.configure(state="disabled")
@@ -1984,14 +2151,23 @@ class App:
     def btn(self, parent, text, cmd, kind="secondary"):
         return Btn(parent, text, cmd, kind=kind)
 
-    def field(self, parent, placeholder=None, width=None):
-        """圆角输入框：白底 + 发丝描边 + 原生 Entry。"""
-        box = RCard(parent, pad=10, fill=C.CARD, radius=8, outline=C.SEP2)
+    def field(self, parent, placeholder=None, width=None, pad=10):
+        """圆角输入框：白底 + 发丝描边 + 原生 Entry。
+
+        pad 可调小，用于表格里需要精确控制列宽的场合（RCard 默认 pad=16 会把
+        Entry 撑到自然宽度，导致设了 width 也不生效）。
+        """
+        box = RCard(parent, pad=pad, fill=C.CARD, radius=8, outline=C.SEP2)
         e = tk.Entry(box.inner, bg=C.CARD, fg=C.TEXT, font=F(13), relief="flat", bd=0,
-                     insertbackground=C.TEXT, highlightthickness=0)
+                     insertbackground=C.TEXT, highlightthickness=0, width=1)
         e.pack(fill="both", expand=True)
         if width:
-            box.configure(width=P(width))
+            # 固定宽度 + 固定高度，并关掉几何传播：否则 grid 会按 Entry 的
+            # 自然尺寸(width=1)把卡片压成 19×1，表格整行塌陷。
+            box.configure(width=P(width), height=P(30))
+            box.grid_propagate(False)
+            box.grid_rowconfigure(0, minsize=P(30 - 2 * pad))
+            box.grid_columnconfigure(0, minsize=P(width - 2 * pad))
         if placeholder:
             e.insert(0, placeholder)
             e.configure(fg=C.TEXT3)
@@ -2018,55 +2194,32 @@ class App:
         self.dot.pack(side="left", padx=(P(G.PAGE), P(10)))
         self._dot("gray")
         tk.Label(bar, text="Basalt", bg=C.CARD, fg=C.TEXT, font=F(20, "bold")).pack(side="left")
-        self.stline = tk.Label(bar, text=tr("top.connecting"), bg=C.CARD, fg=C.TEXT2, font=F(13),
-                               anchor="w")
-        self.stline.pack(side="left", padx=(P(G.S3), 0), fill="x", expand=True)
 
+        # 顶栏只留语言切换与控制台入口；模型加载/引擎启停已移到各功能页，
+        # 避免小窗口下按钮堆叠溢出（Apple HIG：顶栏保持轻量，操作就近放置）。
+        # 必须先 pack 右侧按钮再 pack expand 的状态文字：Tk 的 pack 按先后顺序分配空间，
+        # 若 expand 的 stline 先占满，后 pack 的按钮会被挤出窗口外看不见。
         self.b_lang = Btn(bar, tr("btn.lang"),
                           lambda: self.set_lang("en" if LANG == "zh" else "zh"), kind="secondary")
         self.b_lang.pack(side="right", padx=(0, P(G.PAGE)))
         self.b_console = Btn(bar, tr("btn.console"), self.open_console, kind="secondary")
         self.b_console.pack(side="right", padx=(0, P(G.S2)))
-        self.b_unload = Btn(bar, tr("btn.unload"), self.do_unload, kind="danger")
-        self.b_unload.pack(side="right", padx=(0, P(G.S2)))
-        self.b_load = Btn(bar, tr("btn.models"), lambda: self.show("models"), kind="primary")
-        self.b_load.pack(side="right", padx=(0, P(G.S2)))
-        # 只有能管到引擎进程时才提供启停按钮（引擎在本机，或配了启动命令）
-        if self.local:
-            self.b_eng_stop = Btn(bar, tr("btn.engineStop"),
-                                  lambda: threading.Thread(target=self.eng_stop_all,
-                                                           daemon=True).start(), kind="danger")
-            self.b_eng_stop.pack(side="right", padx=(0, P(G.S2)))
-            self.b_eng_start = Btn(bar, tr("btn.engineStart"),
-                                  lambda: threading.Thread(target=self.eng_start_all,
-                                                           daemon=True).start(), kind="secondary")
-            self.b_eng_start.pack(side="right", padx=(0, P(G.S2)))
+
+        self.stline = tk.Label(bar, text=tr("top.connecting"), bg=C.CARD, fg=C.TEXT2, font=F(13),
+                               anchor="w")
+        self.stline.pack(side="left", padx=(P(G.S3), 0), fill="x", expand=True)
 
     def _dot(self, col):
         m = {"gray": C.GRAY, "on": C.GREEN, "warn": C.ORANGE, "err": C.RED}[col]
         self.dot.delete("all")
         self.dot.create_oval(0, 0, P(10), P(10), fill=m, outline="")
 
-    # ---------- 标签页（分段控件） ----------
-    def _tabs(self):
-        wrap = tk.Frame(self.ui, bg=C.BG)
-        wrap.pack(fill="x", padx=P(G.PAGE), pady=(P(G.S3), 0))
-        font = F(14)
-        labels = [tr("tab." + k) for k in self.tab_keys]
-        # 英文标签更长，13 页时固定 padx=14 会溢出窗口；按可用宽度收缩间距
-        avail = max(320, self.root.winfo_width() / S - 2 * G.PAGE)
-        text_w = sum(_text_w(s, font) for s in labels)
-        padx = 14
-        if text_w + len(labels) * 2 * padx > avail:
-            padx = max(4, int((avail - text_w) / (2 * len(labels))))
-        self.tabs = Seg(wrap, list(zip(self.tab_keys, labels)), value=self.tab,
-                        cmd=self.show, h=32, padx=padx, font=font)
-        self.tabs.pack(side="left")
-
     def show(self, key):
+        if key not in self.tab_keys:
+            key = "ov"
         self._ensure_page(key)
         self.tab = key
-        self.tabs.set_value(key)
+        self._sync_nav()
         for k, p in self.pages.items():
             p.pack_forget()
         self.pages[key].pack(fill="both", expand=True, padx=P(G.PAGE),
@@ -2110,7 +2263,7 @@ class App:
         self.pages = {}
         self._built_pages = set()
         for key in self.tab_keys:
-            self.pages[key] = tk.Frame(self.ui, bg=C.BG)
+            self.pages[key] = tk.Frame(self.content, bg=C.BG)
 
     def _ensure_page(self, key):
         """首次切到某页时构建它的控件；重复调用无副作用。"""
@@ -2551,7 +2704,7 @@ class App:
         self._lib_fill()
 
     def _lib_fill(self):
-        if not self._alive(getattr(self, "lib_tv", None)):
+        if not hasattr(self, "lib_tv"):
             return
         for i in self.lib_tv.get_children():
             self.lib_tv.delete(i)
@@ -3092,32 +3245,19 @@ class App:
             return False
         return True
 
-    def _run_cmd_sync(self, cmd, what, timeout=30, allow_timeout=False):
-        """同步执行命令。timeout 防止常驻守护脚本永久卡死界面。
-
-        allow_timeout=True 时，超时视为成功——守护脚本通常是常驻进程，
-        subprocess.run 会一直等它退出；命令 timeout 恰恰说明它已在运行。
-        """
+    def _run_cmd_sync(self, cmd, what):
         if not cmd:
             return True
         self._eng_log(f"{what}: {cmd}")
         try:
-            kw = dict(capture_output=True, text=True, errors="replace", timeout=timeout)
             if sys.platform == "win32":
-                r = subprocess.run(cmd, shell=True, **kw)
+                r = subprocess.run(cmd, shell=True, capture_output=True, text=True, errors="replace")
             else:
                 import shlex
-                r = subprocess.run(shlex.split(cmd), **kw)
+                r = subprocess.run(shlex.split(cmd), capture_output=True, text=True, errors="replace")
             if (r.stdout or "").strip():
                 self._eng_log((r.stdout or "").strip()[:1500])
             return r.returncode == 0
-        except subprocess.TimeoutExpired as e:
-            # 守护脚本常驻不退出：超时说明命令已启动并在运行，算成功
-            if allow_timeout:
-                self._eng_log(f"{what}: started (still running)", "info")
-                return True
-            self._eng_log(f"{what} timed out after {timeout}s", "warn")
-            return False
         except Exception as e:
             self._eng_log(f"{what} failed: {e}", "error")
             return False
@@ -3150,9 +3290,7 @@ class App:
         self.engine_start()
         if self.watchdog_start_cmd:
             time.sleep(2.0)
-            # 守护脚本多为常驻进程：短超时 + 超时视为已拉起，绝不无限等待
-            self._run_cmd_sync(self.watchdog_start_cmd, tr("eng.watchdogStart"),
-                               timeout=8, allow_timeout=True)
+            self._run_cmd_sync(self.watchdog_start_cmd, tr("eng.watchdogStart"))
         return True
 
     def eng_restart(self):
@@ -3199,12 +3337,11 @@ class App:
         self.eng_proc_lbl.pack(fill="x")
         r1 = tk.Frame(s1, bg=C.CARD)
         r1.pack(fill="x", pady=(P(G.S2), 0))
-        self.btn(r1, tr("eng.start"),
-                 lambda: threading.Thread(target=self.eng_start_all, daemon=True).start(),
-                 "primary").pack(side="left")
-        self.btn(r1, tr("eng.stop"), lambda: threading.Thread(
-            target=self.eng_stop_all, daemon=True).start(), "danger").pack(side="left",
-                                                                            padx=(P(G.S2), 0))
+        self.b_eng_start = self.btn(r1, tr("eng.start"), self.eng_start_all, "primary")
+        self.b_eng_start.pack(side="left")
+        self.b_eng_stop = self.btn(r1, tr("eng.stop"), lambda: threading.Thread(
+            target=self.eng_stop_all, daemon=True).start(), "danger")
+        self.b_eng_stop.pack(side="left", padx=(P(G.S2), 0))
         self.btn(r1, tr("eng.restart"), self.eng_restart, "secondary").pack(
             side="left", padx=(P(G.S2), 0))
         self.btn(r1, tr("eng.refresh"), self.eng_refresh, "plain").pack(side="right")
@@ -3284,33 +3421,57 @@ class App:
         self._eng_build_server()
         self._eng_build_files()
 
+    # 模型条目表格的列定义：(配置键, 表头, 逻辑像素宽度)。
+    # 表头与输入框共用这一份宽度，避免 Label 的字符宽度与 Entry 的像素宽度混用导致错位。
+    ENG_MODEL_COLS = (
+        ("alias",       "eng.alias", 108),
+        ("model",       "model",     224),
+        ("max-running", "max-running", 84),
+        ("max-context", "max-context", 92),
+        ("kv",          "kv",        64),
+        ("vision",      "vision",    68),
+    )
+    ENG_DEL_COL_W = 34          # 删除按钮预留列宽（逻辑像素）
+
     def _eng_build_models(self):
         for w in self.eng_models_box.winfo_children():
             w.destroy()
         cfg = self.eng_cfg or {}
         models = cfg.get("models") or []
+        cols = self.ENG_MODEL_COLS
+
         hdr = tk.Frame(self.eng_models_box, bg=C.CARD)
         hdr.pack(fill="x", pady=(0, P(4)))
-        for text, w in ((tr("eng.alias"), 14), ("model", 26), ("max-running", 10),
-                        ("max-context", 11), ("kv", 7), ("vision", 9)):
-            tk.Label(hdr, text=text, bg=C.CARD, fg=C.TEXT3, font=F(11), width=w,
+        for _key, label_key, px in cols:
+            text = tr(label_key) if label_key.startswith("eng.") else label_key
+            cell = tk.Frame(hdr, bg=C.CARD, width=P(px), height=P(20))
+            cell.pack(side="left", padx=(0, P(6)))
+            cell.pack_propagate(False)
+            tk.Label(cell, text=text, bg=C.CARD, fg=C.TEXT3, font=F(11),
                      anchor="w").pack(side="left")
+        # 删除列的表头留空，但占位，保证与数据行对齐
+        tk.Frame(hdr, bg=C.CARD, width=P(self.ENG_DEL_COL_W), height=P(20)).pack(side="left")
+
         self.eng_model_rows = []
         for i, m in enumerate(models):
             row = tk.Frame(self.eng_models_box, bg=C.CARD)
             row.pack(fill="x", pady=(0, P(6)))
             entries = {}
-            for key, w in (("alias", 14), ("model", 26), ("max-running", 10),
-                           ("max-context", 11), ("kv", 7), ("vision", 9)):
-                box = self.field(row, width=None)
-                box.configure(width=P(w * 7.2))
+            for key, _label_key, px in cols:
+                box = self.field(row, width=px, pad=4)
                 box.pack(side="left", padx=(0, P(6)))
                 e = box.entry
                 v = m.get(key)
                 if v is not None:
                     e.insert(0, str(v))
                 entries[key] = e
-            self.btn(row, "×", lambda idx=i: self.eng_del_model(idx), "plain").pack(side="right")
+            # 删除按钮放进固定宽度的列里，pack(side="right") 改成按列顺序 pack，
+            # 避免总宽超出容器时被挤到可视区外。
+            del_cell = tk.Frame(row, bg=C.CARD, width=P(self.ENG_DEL_COL_W), height=P(30))
+            del_cell.pack(side="left")
+            del_cell.pack_propagate(False)
+            self.btn(del_cell, "×", lambda idx=i: self.eng_del_model(idx),
+                     "plain").pack(side="left")
             self.eng_model_rows.append(entries)
 
     def _eng_build_server(self):
@@ -3680,7 +3841,7 @@ class App:
         self.mon_foot.configure(text=tr("req.foot", n=len(self.mon), cap=self.mon_cap))
 
     def _mon_draw_detail(self):
-        if not self._alive(getattr(self, "mon_text", None)):
+        if not hasattr(self, "mon_text"):
             return
         d = self.mon_detail
         t = self.mon_text
@@ -4068,13 +4229,10 @@ class App:
         if not text:
             return
         self.chat_log.append((tag, text))
-        w = getattr(self, "chattext", None)
-        if not self._alive(w):
-            return
-        w.configure(state="normal")
-        w.insert("end", text, tag)
-        w.configure(state="disabled")
-        w.see("end")
+        self.chattext.configure(state="normal")
+        self.chattext.insert("end", text, tag)
+        self.chattext.configure(state="disabled")
+        self.chattext.see("end")
 
     def _chat_model(self):
         M = self.M or {}
@@ -4143,24 +4301,11 @@ class App:
             self.root.after(0, self._chat_append, "meta", meta + "\n")
             if usage:
                 rate = usage.get("completion_tokens", 0) / max(time.time() - t0, 1e-6)
-                stat = tr("chat.stat", rate=num(rate, 1), n=usage.get("completion_tokens", 0),
-                          ttft=num((ttft or 0) * 1000, 0))
-                self.root.after(0, self._chat_set_stat, stat)
+                self.root.after(0, lambda: self.chat_stat.configure(
+                    text=tr("chat.stat", rate=num(rate, 1), n=usage.get("completion_tokens", 0),
+                            ttft=num((ttft or 0) * 1000, 0))))
             self.chat_busy = False
-            self.root.after(0, self._chat_done)
-
-    def _chat_set_stat(self, text):
-        w = getattr(self, "chat_stat", None)
-        if self._alive(w):
-            w.configure(text=text)
-
-    def _chat_done(self):
-        w = getattr(self, "b_send", None)
-        if w is not None:
-            try:
-                w.set_enabled(True)
-            except Exception:
-                pass
+            self.root.after(0, lambda: self.b_send.set_enabled(True))
 
     def _chat_stream(self, body):
         """一次流式请求；返回 {content, reasoning, tool_calls, usage, ttft}。"""
@@ -4185,9 +4330,7 @@ class App:
                     continue
                 pay = line[6:].strip()
                 if pay == "[DONE]":
-                    # 有些实现发完 [DONE] 会保持 HTTP/1.1 连接不关；
-                    # 继续 for 会一直阻塞到超时，导致对话永远 busy。主动结束。
-                    break
+                    continue
                 try:
                     d = json.loads(pay)
                 except json.JSONDecodeError:
@@ -4470,8 +4613,6 @@ class App:
         self.docs_stat.configure(text=tr("docs.results", n=len(res)) if res else tr("docs.none"))
 
     def _docs_fill(self):
-        if not self._alive(getattr(self, "docs_tv", None)):
-            return
         for i in self.docs_tv.get_children():
             self.docs_tv.delete(i)
         for k, r in enumerate(self.docs_results):
@@ -4497,9 +4638,7 @@ class App:
 
     def _docs_show(self, text):
         self.docs_text = text
-        w = getattr(self, "docs_text_widget", None)
-        if not self._alive(w):
-            return
+        w = self.docs_text_widget
         w.configure(state="normal")
         w.delete("1.0", "end")
         w.insert("end", text)
@@ -4843,13 +4982,14 @@ class App:
             self.stline.configure(text=tr("top.unreachable", url=self.up.base))
             self._dot("err")
         self._sync_engine_btns()
-        # 未运行提示条：只在状态变化时 pack/unpack，避免每 1.5 秒重排屏幕
-        if offline != self.offline_shown and hasattr(self, "tabs"):
+        # 未运行提示条：只在状态变化时 pack/unpack，避免每 1.5 秒重排屏幕。
+        # 导航已从 Seg 标签栏换成侧栏，提示条插在顶栏与 shell 之间。
+        if offline != self.offline_shown and hasattr(self, "shell"):
             self.offline_shown = offline
             if offline:
                 key = "banner.localOff" if self.local else "banner.off"
                 self.offline_lbl.configure(text=tr(key))
-                self.offline_bar.pack(fill="x", before=self.tabs.master)
+                self.offline_bar.pack(fill="x", before=self.shell)
             else:
                 self.offline_bar.pack_forget()
         self.root.after(1500, self._watchdog)
@@ -4879,7 +5019,7 @@ class App:
                 if "error" in m and "requests" not in m:
                     self.mon = []
                 else:
-                    self.mon = m.get("requests") or []
+                    self.mon = req_list(m)
                     self.mon_cap = m.get("capacity") or 0
         except queue.Empty:
             pass
@@ -5089,14 +5229,22 @@ class App:
         self.engine_state = "idle"
 
     def _sync_engine_btns(self):
+        # 引擎启停按钮已迁到「引擎」页（按需构建）；这里只同步已存在的实例。
+        # 顶栏不再持有 b_eng_start/b_eng_stop，未打开引擎页时无需同步。
+        start = getattr(self, "b_eng_start", None)
+        stop = getattr(self, "b_eng_stop", None)
+        if start is None and stop is None:
+            return
         # 自动推导的命令也算可用（引擎页会显示推导结果）
         can_start = bool(self.engine_cmd or (getattr(self, "eng_exe", "")
                                              and self.eng_cfg_path))
         alive = self.engine_alive() or bool(
             (self.eng_port_pid() or {}).get("is_engine"))
         try:
-            self.b_eng_start.set_enabled(can_start and not alive)
-            self.b_eng_stop.set_enabled(alive or bool(self.engine_stop_cmd))
+            if start is not None:
+                start.set_enabled(can_start and not alive)
+            if stop is not None:
+                stop.set_enabled(alive or bool(self.engine_stop_cmd))
         except Exception:
             pass
 
@@ -5167,14 +5315,14 @@ class App:
         if avail > 40:
             txt = fit_text(txt, avail / S - 10, 13)
         self.stline.configure(text=txt)
-        self.b_unload.set_enabled(bool(loaded and not busy and not loading))
-        self.b_load.set_enabled(True)
 
     def _canvas_size(self, cv):
         cv.update_idletasks()
-        w = (self.root.winfo_width() - (2 * G.PAGE + 12) * S) / S
+        # 用画布自身的物理宽度换算逻辑宽度：侧栏占掉一栏后，内容区比窗口窄，
+        # 若按 root 宽度画，卡片会超出可视区被裁掉（右边的 Context / Prefill 就是这么丢的）。
+        w = cv.winfo_width() / S
         if w < 400:
-            w = cv.winfo_width() / S
+            w = (self.root.winfo_width() - (2 * G.PAGE + 12) * S) / S
         return max(w, 400), max(cv.winfo_height() / S, 300)
 
     # ---------- 概览 ----------
