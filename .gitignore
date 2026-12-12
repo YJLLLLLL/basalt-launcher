@@ -13,6 +13,10 @@ basalt-launcher.json
 config.json
 basalt-diagnostics.txt
 *.tmp
+# 网关的 key 账本与用量记录：里面有明文 key，绝对不能入库
+keys.json
+usage.json
+keys.json.tmp
 
 # 本地一次性验证脚本（截图/切换压测，不入库）
 _shot.py
