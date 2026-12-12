@@ -370,6 +370,13 @@ STR = {
     "btn.engineStop": ("停止引擎", "Stop engine"),
     "eng.starting": ("启动引擎：{cmd}", "Starting engine: {cmd}"),
     "eng.startFailed": ("启动引擎失败：{err}", "Failed to start engine: {err}"),
+    "eng.ready": ("引擎就绪：{m}（{sec} 秒）", "Engine ready: {m} ({sec}s)"),
+    "top.engStarting": ("引擎启动中，正在加载权重… {sec} 秒", "Starting engine, loading weights… {sec}s"),
+    "eng.errNoExe": ("找不到引擎程序 basalt.exe（配置：{p}）。请确认 basalt-v*-windows-x64 目录就在配置旁边。",
+                     "Engine binary basalt.exe not found (config: {p})."),
+    "eng.errNoCfg": ("找不到配置文件：{p}", "Config file not found: {p}"),
+    "eng.nowLoaded": ("当前加载：{m}（上下文 {ctx}）", "Loaded now: {m} (ctx {ctx})"),
+    "eng.nowLoadedNone": ("当前加载：（没有模型处于 loaded 状态）", "Loaded now: (none loaded)"),
     "eng.exited": ("引擎进程已退出，退出码 {code}", "Engine process exited with code {code}"),
     "eng.stopping": ("执行停止命令：{cmd}", "Running stop command: {cmd}"),
     "eng.stoppingProc": ("正在结束引擎进程…", "Terminating engine process…"),
@@ -2235,7 +2242,14 @@ class App:
         self.watchdog_start_cmd = str(settings.get("watchdog_start_cmd") or "").strip()
         self.engine_proc = None
         self.engine_tree = False     # Windows 下经 shell 启动（.bat/.cmd）时为 True
-        self.engine_state = "idle"     # idle / starting / running / stopping / failed
+        # idle / starting / running / ready / stopping / failed
+        self.engine_state = "idle"
+        self.engine_started_at = 0.0  # 本次启动的起始时间，用于「启动中 12s」秒表
+        self.engine_ready_s = 0.0     # 上次启动到就绪用了多久
+        self.engine_last_cmd = ""     # 最近一次实际执行的启动命令（已遮 api-key）
+        self._cfg_override = None     # 切换模型时临时指向「单模型配置」
+        self.eng_exe = ""             # 引擎二进制路径，eng_detect() 填入
+        self.eng_engine_dir = ""      # 引擎根目录（含 bin\ 与 .venv\）
         self.eng_cfg = None           # 读到的 basalt_config.json
         self.eng_cfg_path = None
         self.eng_cfg_err = ""
@@ -3025,17 +3039,8 @@ class App:
                                     "msg": f"写临时配置失败：{e}"}]))
             return False
 
-        # basalt.exe 的推理子进程需要它自带的 .venv：目录结构是
-        # <root>\bin\basalt.exe 与 <root>\.venv\Scripts\python.exe
-        venv_py = os.path.join(os.path.dirname(os.path.dirname(exe)),
-                               ".venv", "Scripts", "python.exe")
-        py = venv_py if os.path.isfile(venv_py) else ""
-        cmd = [f'"{exe}"', "serve", "--config", f'"{tmp}"']
-        if py:
-            cmd += ["--python", f'"{py}"']
-        api_key = getattr(getattr(self, "up", None), "key", "") or ""
-        if api_key:
-            cmd += ["--api-key", f'"{api_key}"']
+        # 启动命令统一由 engine_argv() 拼（含 exe / venv python / api-key），
+        # 这里只负责提供"只含目标模型"的临时配置路径。
 
         if not self.eng_stop_all():
             # 端口没能让出来：不要硬起新进程，否则它 bind 失败后立刻退出，
@@ -3044,12 +3049,15 @@ class App:
                                     "msg": "旧引擎未能停止，8080 端口仍被占用，已放弃切换"}]))
             return False
         time.sleep(1.0)
-        # 注意：不要动 engine_cwd。配置里 models/ 这类路径是相对 cwd 解析的，
-        # 用户把 engine_cwd 设成 D:\Basalt，就是因为模型文件在 D:\Basalt\models。
-        # 改成 exe 所在目录会让新进程找不到模型而秒退。
-        prev_cmd = self.engine_cmd
-        self.engine_cmd = " ".join(cmd)
-        self.engine_start()
+        # 切换时让引擎读「只含目标模型」的临时配置：靠 overrides 传给
+        # engine_argv()，而不是去改 engine_cmd 这种字符串状态。
+        # engine_cwd 保持不动——配置里 models/ 是相对 cwd 解析的。
+        prev = getattr(self, "_cfg_override", None)
+        self._cfg_override = tmp
+        try:
+            self.engine_start()
+        finally:
+            self._cfg_override = prev
         # 冷启动时间：引擎进程 ~1s 起来，权重 12 秒 loaded，之后还要内部
         # 预热两次 3841/3969 token 的提示词（约 7 秒）才真正可服务。
         # 实测从点到可用约 20-25 秒，机器忙时更久。给 180 秒，
@@ -3078,7 +3086,7 @@ class App:
                 break
         # 无论成败都要还原，否则下次在引擎页点"重启"会继续用只含一个模型的
         # 临时配置，另一个模型就永远回不来了。
-        self.engine_cmd = prev_cmd
+        self._cfg_override = prev
         if ok:
             self.lq.put(("swdone", model_display(mid) or mid))
         return ok
@@ -4069,6 +4077,26 @@ class App:
             i += 1
         return "".join(out)
 
+    @staticmethod
+    def _newest_engine_bin(root):
+        """在 root 下找 basalt-v<ver>-*/bin/basalt.exe，取版本号最大的那个。
+
+        同一台机器升级后旧版本目录通常不会删，随便挑一个会让引擎跑成旧版。
+        """
+        try:
+            vers = [d for d in os.listdir(root)
+                    if d.lower().startswith("basalt-v")
+                    and os.path.isdir(os.path.join(root, d))]
+        except Exception:
+            return ""
+        vers.sort(key=lambda s: [int(x) if x.isdigit() else 0
+                                 for x in re.findall(r"\d+", s)], reverse=True)
+        for d in vers:
+            p = os.path.join(root, d, "bin", "basalt.exe")
+            if os.path.isfile(p):
+                return p
+        return ""
+
     def eng_detect(self):
         """找配置文件与引擎可执行文件。返回 (cfg_path, engine_dir, exe_path)。"""
         cands = []
@@ -4086,14 +4114,25 @@ class App:
                         break
                 if cfg:
                     break
-        engine_dir = os.path.dirname(cfg) if cfg else (self.engine_cwd or APP_HOME)
-        exe = None
-        for rel in (os.path.join("bin", "basalt.exe"), "basalt.exe",
-                    os.path.join("bin", "basalt")):
-            p = os.path.join(engine_dir, rel)
-            if os.path.isfile(p):
+        cfg_dir = os.path.dirname(cfg) if cfg else (self.engine_cwd or APP_HOME)
+        # 引擎二进制有三种常见落位，必须按顺序全试：
+        #   1. 配置同目录的 bin\basalt.exe（配置就放在引擎根里）
+        #   2. 配置同目录的 basalt-v<ver>-windows-x64\bin\basalt.exe
+        #      ——本机就是这种：配置在 D:\Basalt，引擎在 D:\Basalt\basalt-v0.7.3-...\
+        #      旧代码只试第 1、3 种，所以 eng_exe 恒为 None，自动推导的启动命令
+        #      也就恒不存在，只能靠 engine_cmd 指向的 bat，而那个 bat 是坏的。
+        #   3. 配置同目录直接放 basalt.exe
+        exe = ""
+        for p in (os.path.join(cfg_dir, "bin", "basalt.exe"),
+                  self._newest_engine_bin(cfg_dir),
+                  os.path.join(cfg_dir, "basalt.exe"),
+                  os.path.join(cfg_dir, "bin", "basalt")):
+            if p and os.path.isfile(p):
                 exe = p
                 break
+        # engine_dir 语义是「引擎根目录」（含 bin\ 与 .venv\ 的那层），
+        # 不是配置所在目录。venv python 与模型相对路径都靠它推。
+        engine_dir = os.path.dirname(os.path.dirname(exe)) if exe else cfg_dir
         return cfg, engine_dir, exe
 
     def eng_load(self):
@@ -4503,13 +4542,10 @@ class App:
 
     def eng_start_all(self):
         """起引擎（必要时先起守护）。"""
-        cmd = self.engine_cmd
-        if not cmd and self.eng_exe and self.eng_cfg_path:
-            cmd = f'"{self.eng_exe}" serve --config "{self.eng_cfg_path}"'
-        if not cmd:
-            self._eng_log(tr("eng.noStartCmd"), "error")
+        argv, cwd, err = self.engine_argv()
+        if not argv:
+            self._eng_log(err or tr("eng.noStartCmd"), "error")
             return False
-        self.engine_cmd = cmd
         self.engine_start()
         if self.watchdog_start_cmd:
             time.sleep(2.0)
@@ -4617,6 +4653,24 @@ class App:
     def eng_refresh(self):
         if not hasattr(self, "eng_proc_lbl"):
             return
+        self._eng_refresh_status()
+        # 配置
+        if self.eng_cfg_path:
+            self.eng_cfg_lbl.configure(text=self.eng_cfg_path)
+        else:
+            self.eng_cfg_lbl.configure(text=self.eng_cfg_err or tr("eng.cfgMissing"))
+        self._eng_build_models()
+        self._eng_build_server()
+        self._eng_build_files()
+
+    def _eng_refresh_status(self):
+        """只刷「引擎进程」卡片里的几行文字，不动配置表格。
+
+        单独抽出来是因为它需要定时调用（引擎在别处被拉起/加载完成时，
+        这一页要自己跟上），而表格重建会打断用户正在编辑的输入框。
+        """
+        if not hasattr(self, "eng_proc_lbl"):
+            return
         # 必须 fresh：切到引擎页/停止引擎后，2 秒缓存会让人看到过期结论
         info = self.eng_port_pid(fresh=True)
         self.eng_port_pid_info = info
@@ -4644,20 +4698,40 @@ class App:
                 lines.append(tr("eng.otherOnPort", port=info["port"], pid=info["pid"],
                                 name=info["name"] or "?"))
         else:
-            lines.append(tr("eng.notRunning"))
-        lines.append(f"{tr('eng.startCmd')}: {self.engine_cmd or tr('eng.autoCmd')}")
+            # 进程由我们拉起但还在加载权重（端口尚未监听）：要说清楚是"在启动"，
+            # 不能说"没有检测到引擎进程"——那和顶栏的启动秒表直接矛盾。
+            if self.engine_state in ("starting", "running"):
+                sec = int(time.time() - (self.engine_started_at or time.time()))
+                lines.append(tr("top.engStarting", sec=sec))
+            else:
+                lines.append(tr("eng.notRunning"))
+        # 启动命令：显示真正会执行的那条（而不是 "auto" 这种让人无从核对的字样）。
+        # 用户最常问的两句就是「引擎到底能不能起来」和「起来的是哪个模型」，
+        # 这两条必须在引擎页第一屏读出来，不能让他去翻日志猜。
+        argv, _cwd, err = self.engine_argv()
+        if argv:
+            shown = " ".join(f'"{a}"' if " " in a else a for a in argv)
+            shown = re.sub(r"(--api-key\s+)\S+", r"\1******", shown)
+            lines.append(f"{tr('eng.startCmd')}: {shown}")
+        else:
+            lines.append(f"{tr('eng.startCmd')}: {err or tr('eng.noStartCmd')}")
+        # 当前实际加载的模型（以引擎 /v1/models 为准）
+        try:
+            d = self.up.get_json("/v1/models", timeout=3)
+            lst = d.get("data") or d.get("models") or []
+            lod = next((x for x in lst if (x.get("status") or {}).get("value") == "loaded"), None)
+            if lod:
+                ctx = lod.get("context_length") or (lod.get("meta") or {}).get("n_ctx") or 0
+                lines.append(tr("eng.nowLoaded",
+                                m=model_display(lod.get("id")) or lod.get("id"),
+                                ctx=f"{int(ctx):,}" if ctx else "?"))
+            else:
+                lines.append(tr("eng.nowLoadedNone"))
+        except Exception:
+            pass
         if self.watchdog_stop_cmd:
             lines.append(f"{tr('eng.watchdog')}: {self.watchdog_stop_cmd}")
-        self.eng_proc_lbl.configure(text="\n".join(lines))
-
-        # 配置
-        if self.eng_cfg_path:
-            self.eng_cfg_lbl.configure(text=self.eng_cfg_path)
-        else:
-            self.eng_cfg_lbl.configure(text=self.eng_cfg_err or tr("eng.cfgMissing"))
-        self._eng_build_models()
-        self._eng_build_server()
-        self._eng_build_files()
+        self.eng_proc_lbl.configure(text="\n".join(x for x in lines if x))
 
     # 模型条目表格的列定义：(配置键, 表头, 逻辑像素宽度)，按顺序分两行排。
     # 第一行是"身份"（别名 + 文件），第二行是"参数"。挤一行放不下：
@@ -6320,10 +6394,28 @@ class App:
 
     def _watchdog(self):
         offline = not self.connected and self.M is None
+        starting = self.engine_state in ("starting", "running") and not self.engine_ready_s
         if offline:
-            self.stline.configure(text=tr("top.unreachable", url=self.up.base))
-            self._dot("err")
+            # 引擎进程已经起来、只是权重还在加载：不要说"无法连接"，
+            # 那会让用户以为启动失败。改成明确的启动进度。
+            if starting:
+                sec = int(time.time() - (self.engine_started_at or time.time()))
+                self.stline.configure(text=tr("top.engStarting", sec=sec))
+                self._dot("warn")
+            else:
+                self.stline.configure(text=tr("top.unreachable", url=self.up.base))
+                self._dot("err")
         self._sync_engine_btns()
+        # 引擎页停在这一页时定时重刷。否则「引擎进程」卡片会一直停留在
+        # 进页那一刻的快照：启动成功了却还写着"没有检测到引擎进程"、
+        # "当前加载：没有模型"，和顶栏显示互相矛盾。
+        if self.tab == "eng" and hasattr(self, "eng_proc_lbl"):
+            try:
+                if time.time() - getattr(self, "_eng_status_at", 0) > 2.0:
+                    self._eng_status_at = time.time()
+                    self._eng_refresh_status()
+            except Exception:
+                pass
         # 未运行提示条：只在状态变化时 pack/unpack，避免每 1.5 秒重排屏幕。
         # 导航已从 Seg 标签栏换成侧栏，提示条插在顶栏与 shell 之间。
         if offline != self.offline_shown and hasattr(self, "shell"):
@@ -6486,43 +6578,117 @@ class App:
     def _post_model(self, path, mid):
         threading.Thread(target=self._safe_post, args=(path, {"model": mid}), daemon=True).start()
 
-    # ---------- 引擎进程（可选，仅当配置了 engine_cmd） ----------
+    # ---------- 引擎进程 ----------
+    def engine_argv(self):
+        """把引擎启动命令拼成参数列表。这是启动器唯一的启动真相来源。
+
+        为什么不再用 engine_cmd 指向 .bat：
+          - bat 的编码/换行只要有一点不对，cmd 就会在执行前解析崩掉；
+          - bat 还要自己判断 API key 从哪来，启动器设定的 key 传不进去；
+          - 出了问题启动器看不到也说不清，用户只能面对一句乱码。
+        直接把 exe / 配置 / venv python / api-key 拼成 argv，每一段都在启动器
+        掌控内，出错也能精确报出是哪一段。
+
+        返回 (argv, cwd, error)。error 非空表示缺关键件，argv 为 None。
+        """
+        exe = getattr(self, "eng_exe", "") or ""
+        cfg = (getattr(self, "_cfg_override", None)
+               or getattr(self, "eng_cfg_path", None)
+               or (getattr(self, "settings", None) or {}).get("engine_config") or "")
+        if not exe:
+            # exe 还没探测到（没进过引擎页）时现场探一次
+            try:
+                _c, _d, exe = self.eng_detect()
+                self.eng_exe = exe
+            except Exception:
+                exe = ""
+        if not exe or not os.path.isfile(exe):
+            return None, None, tr("eng.errNoExe", p=(cfg or "?"))
+        if not cfg or not os.path.isfile(cfg):
+            return None, None, tr("eng.errNoCfg", p=(cfg or "?"))
+
+        # 配置里的 models/ 是相对 cwd 解析的，工作目录必须是配置所在目录，
+        # 不能改成 exe 所在目录，否则新进程找不到模型而秒退。
+        cwd = self.engine_cwd or os.path.dirname(cfg) or None
+
+        argv = [exe, "serve", "--config", cfg]
+        # venv python：<engine root>\.venv\Scripts\python.exe
+        # 引擎的推理子进程跑在这个解释器里，缺了它会自己去找系统 python 然后缺包。
+        venv_py = os.path.join(os.path.dirname(os.path.dirname(exe)),
+                               ".venv", "Scripts", "python.exe")
+        if not os.path.isfile(venv_py):
+            venv_py = os.path.join(os.path.dirname(os.path.dirname(exe)),
+                                   ".venv", "bin", "python")
+        if os.path.isfile(venv_py):
+            argv += ["--python", venv_py]
+
+        api_key = getattr(getattr(self, "up", None), "key", "") or ""
+        if api_key:
+            argv += ["--api-key", api_key]
+        return argv, cwd, ""
+
     def engine_alive(self):
         p = self.engine_proc
         return bool(p and p.poll() is None)
 
     def engine_start(self):
-        if not self.engine_cmd or self.engine_alive():
+        if self.engine_alive():
+            return
+        argv, cwd, err = self.engine_argv()
+        if not argv:
+            self.engine_state = "failed"
+            self._eng_log(err or tr("eng.noStartCmd"), "error")
             return
         self._port_pid_cache = None
         self.engine_state = "starting"
-        self._eng_log(tr("eng.starting", cmd=self.engine_cmd))
+        self.engine_started_at = time.time()
+        # 日志里把 api-key 遮掉：用户会把它截图发出来
+        shown = " ".join(f'"{a}"' if " " in a else a for a in argv)
+        shown = re.sub(r"(--api-key\s+)\S+", r"\1******", shown)
+        self._eng_log(tr("eng.starting", cmd=shown))
+        self.engine_last_cmd = shown
         try:
-            popen_kw = dict(cwd=self.engine_cwd or None,
-                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                            stdin=subprocess.DEVNULL, text=True,
-                            errors="replace", bufsize=1)
-            cmd = self.engine_cmd
-            if sys.platform == "win32":
-                # .bat/.cmd 必须过 shell；其余情况拆成参数列表直接起进程，
-                # 否则 terminate() 只会杀掉 cmd.exe，真正的引擎会变成孤儿进程。
-                low = cmd.strip().lower()
-                if low.endswith(".bat") or low.endswith(".cmd"):
-                    self.engine_proc = subprocess.Popen(cmd, shell=True, **popen_kw)
-                    self.engine_tree = True
-                else:
-                    self.engine_proc = subprocess.Popen(self._split_win(cmd), **popen_kw)
-                    self.engine_tree = False
-            else:
-                import shlex
-                self.engine_proc = subprocess.Popen(shlex.split(cmd), **popen_kw)
-                self.engine_tree = False
+            popen_kw = dict(cwd=cwd, stdout=subprocess.PIPE,
+                            stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                            text=True, errors="replace", bufsize=1)
+            # 一律直接起 exe，不过 shell：
+            #   - 没有 cmd.exe 这层，避免 bat 编码问题；
+            #   - terminate/taskkill 能精确命中引擎本身。
+            self.engine_proc = subprocess.Popen(argv, **popen_kw)
+            self.engine_tree = False
         except Exception as e:
             self.engine_state = "failed"
             self._eng_log(tr("eng.startFailed", err=str(e)), "error")
             return
         self.engine_state = "running"
         threading.Thread(target=self._engine_reader, daemon=True).start()
+        threading.Thread(target=self._engine_watch, args=(self.engine_proc,),
+                         daemon=True).start()
+
+    def _engine_watch(self, p):
+        """等端口真正可用，把「启动中」变成「已就绪」，并记下首个可用耗时。
+
+        引擎进程 0.6 秒就打印 ready，但权重要到 ~20 秒才 loaded。
+        只看进程活着会把"还在加载权重"错报成"已就绪"。
+        """
+        t0 = time.time()
+        while time.time() - t0 < 240:
+            if p.poll() is not None or self.stop.is_set():
+                return
+            try:
+                d = self.up.get_json("/v1/models", timeout=3)
+                lst = d.get("data") or d.get("models") or []
+                lod = next((x for x in lst
+                            if (x.get("status") or {}).get("value") == "loaded"), None)
+                if lod:
+                    self.engine_ready_s = round(time.time() - t0, 1)
+                    self.engine_state = "ready"
+                    self._eng_log(tr("eng.ready", sec=self.engine_ready_s,
+                                     m=model_display(lod.get("id")) or lod.get("id")))
+                    return
+            except Exception:
+                pass
+            time.sleep(1.0)
 
     @staticmethod
     def _split_win(cmd):
@@ -6605,9 +6771,10 @@ class App:
         stop = getattr(self, "b_eng_stop", None)
         if start is None and stop is None:
             return
-        # 自动推导的命令也算可用（引擎页会显示推导结果）
-        can_start = bool(self.engine_cmd or (getattr(self, "eng_exe", "")
-                                             and self.eng_cfg_path))
+        # 能不能点「启动」，直接问 engine_argv()：它会把 exe / 配置 / venv
+        # 全部现场探一遍。旧判断依赖 self.eng_exe，而这个属性只在进过引擎页
+        # 之后才有值，导致刚开应用时按钮是灰的、点了没反应。
+        can_start = bool(self.engine_argv()[0])
         alive = self.engine_alive() or bool(
             (self.eng_port_pid() or {}).get("is_engine"))
         try:
@@ -6673,13 +6840,35 @@ class App:
         state = live.get("state", "idle")
         busy = state in ("reading", "generating")
         self._dot("warn" if (loading or busy) else ("on" if loaded else "err"))
-        word = tr("top.loading") if loading else (tr("top.ready") if loaded else tr("top.unloaded"))
-        txt = word + " · " + (model_display(eng.get("model")) or tr("top.nomodel"))
-        if busy:
-            txt += " · " + (tr("top.reading") if state == "reading" else tr("top.generating"))
-        if live.get("queued"):
-            txt += " · " + tr("top.queued", n=live["queued"])
-        txt += f"   {self.up.base}"
+        if not loaded and not loading and self.engine_state in ("starting", "running"):
+            # 引擎进程在，但引擎的 /v1/models 还没报 loaded：权重正在进显存/内存。
+            # 这一步在本机要 18-20 秒，必须给出秒表，否则看起来像卡死。
+            sec = int(time.time() - (self.engine_started_at or time.time()))
+            txt = tr("top.engStarting", sec=sec)
+            if self.engine_last_cmd:
+                txt += f"   {self.up.base}"
+        else:
+            word = tr("top.loading") if loading else (tr("top.ready") if loaded else tr("top.unloaded"))
+            # 模型名 + 上下文长度一起给：只说"就绪"用户不知道在跑哪一个、
+            # 支持多长的上下文，这两个是他最需要一眼确认的信息。
+            # 模型名以 /v1/models 里 status=loaded 的条目为准。
+            # 启动器自己的 status 接口可能滞后，正是它造成"启动了也不知道跑的是哪个"。
+            name = model_display((loaded or {}).get("id") or eng.get("model")) or tr("top.nomodel")
+            # context_length 在模型条目上；engine 上可能没有，回落到已加载模型
+            ctx = (eng.get("context_length") or eng.get("n_ctx")
+                   or (loaded or {}).get("context_length")
+                   or ((loaded or {}).get("meta") or {}).get("n_ctx"))
+            if loaded and ctx:
+                try:
+                    name += f" · ctx {int(ctx):,}"
+                except Exception:
+                    pass
+            txt = word + " · " + name
+            if busy:
+                txt += " · " + (tr("top.reading") if state == "reading" else tr("top.generating"))
+            if live.get("queued"):
+                txt += " · " + tr("top.queued", n=live["queued"])
+            txt += f"   {self.up.base}"
         # Label 不会裁剪文字，长状态会压到右侧按钮；按可用宽度省略
         avail = self.stline.winfo_width()
         if avail > 40:
