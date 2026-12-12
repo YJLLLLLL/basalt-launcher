@@ -255,6 +255,21 @@ STR = {
     "lib.started": ("已启动下载，输出见日志页「进程」", "Download started; see Logs → Process"),
     "lib.openDoc": ("查看文档", "Open doc"),
     # 本机体检
+    "lib.pickHint": ("选一个模型看详情", "Pick a model"),
+    "lib.pickSub": ("下面是本机实测能力", "This machine, as measured"),
+    "lib.p.hostVram": ("{v} 可用显存", "{v} VRAM"),
+    "lib.p.hostRam": ("{v} 可用内存", "{v} RAM"),
+    "lib.p.hostModels": ("已装 {n} 个模型", "{n} models installed"),
+    "lib.p.hostFits": ("{n} 个能跑", "{n} can run here"),
+    "lib.p.hostHint": ("在左侧点一行，这里是它的详细参数与预计速度",
+                       "Click a row on the left to see its details and expected speed"),
+    "lib.p.installed": ("已装在本机", "Installed on this machine"),
+    "lib.p.notInstalled": ("尚未下载", "Not downloaded yet"),
+    "lib.p.alias": ("引擎里的名字", "Alias in engine config"),
+    "lib.p.arch": ("架构", "Architecture"),
+    "lib.p.ctx": ("上下文", "Context"),
+    "lib.p.size": ("体积", "Size"),
+    "lib.p.fit": ("本机适配", "Fits this machine"),
     "lib.col.model": ("模型", "Model"),
     "lib.col.local": ("本机", "Local"),
     "lib.col.size": ("体积 GiB", "Size GiB"),
@@ -494,13 +509,20 @@ STR = {
     "ov.tier.ssd": ("固态盘", "SSD"),
     "ov.allResident": ("全部 {n} 个专家常驻显存", "All {n} experts resident in VRAM"),
     "ov.spill": ("{a}/{b} 专家在固态盘（{g}）", "{a}/{b} experts on SSD ({g})"),
-    "ov.mapTitle": ("每格 {per} 个专家，按层顺序排列；颜色越深表示该格被路由得越多",
-                    "Each cell is {per} experts in layer order; darker = routed more"),
-    "ov.mapWeights": ("每格 {per} 个专家，按层顺序排列；颜色表示权重所在位置（暂无最近的路由数据）",
-                      "Each cell is {per} experts in layer order; tinted by where the weights live "
-                      "(no recent routing data)"),
-    "ov.mapLegend": ("{n} 格 · {a} 格在显存 · {b} 格在固态盘",
-                     "{n} cells · {a} in VRAM · {b} on SSD"),
+    "ov.mapTitle": ("每格约 {per} 个专家，按层序排列；颜色越深表示最近被路由得越多",
+                    "About {per} experts per cell in layer order; darker = routed more recently"),
+    "ov.mapWeights": ("每格约 {per} 个专家，按层序排列；颜色表示权重所在的位置（还没收到过请求）",
+                      "About {per} experts per cell in layer order; colour = where the weights live "
+                      "(no request received yet)"),
+    "ov.mapIdle": ("每格约 {per} 个专家，按层序排列。还没收到过请求，所以还没有路由热度可画",
+                   "About {per} experts per cell in layer order. No request has come in yet, "
+                   "so there is no routing heat to draw"),
+    "ov.mapLegend": ("共 {n} 格",
+                     "{n} cells"),
+    "ov.mapScanned": ("{t} 个专家 · 共 {n} 格",
+                      "{t} experts · {n} cells"),
+    "ov.mapLess": ("少", "less"),
+    "ov.mapMore": ("多", "more"),
     "ov.splitHint": ("发送一次请求后显示分流构成", "Send one request to see the split"),
     "ov.mapNone": ("暂无请求", "no request yet"),
     "ov.engine": ("引擎", "Engine"),
@@ -549,6 +571,10 @@ STR = {
     "slots.count": ("槽位数量", "Slots"),
     "slots.custom": ("自定义", "Custom"),
     "slots.apply": ("应用", "Apply"),
+    "slots.noteSame": ("当前 {n} 个。拖动滑块选新的数量，再点「应用」",
+                       "{n} now. Drag the slider, then press Apply"),
+    "slots.notePending": ("将从 {a} 改为 {b}，点「应用」生效（会重启引擎，约 25 秒）",
+                          "Will change {a} → {b}; press Apply to take effect (restarts the engine, ~25s)"),
     "slots.noteOk": ("引擎实际 {n} 个槽位", "Engine runs {n} slots"),
     "slots.noteDiff": ("引擎实际 {n} 个槽位（由服务端 --max-running 决定）· 配置 {m}，多出的按「未创建」显示",
                        "Engine runs {n} slots (server --max-running) · configured {m}, extras shown as not created"),
@@ -796,6 +822,10 @@ class C:
     FILL = "#EFEFF1"      # tertiaryFill，轨道背景
     FILL2 = "#E4E4E8"     # systemFill，悬停
     HOVER = "#DCDCE1"
+    # 滚动条滑块：比 FILL2 再深一点，在 BG 上要能看出"这里可以拖"
+    # （FILL2 在 BG 上只有 1.06:1，滑块会彻底融进背景）
+    SCROLL_THUMB = "#A1A1A6"
+    SCROLL_THUMB_H = "#8A8A8E"
     # 系统色：填充/描边用原值（色块不需要对比度），文字用 *_T 加深版
     # （原值 GREEN 2.22:1、ORANGE 2.20:1、TEAL 2.57:1，当文字完全读不出来）
     BLUE = "#007AFF"
@@ -1878,6 +1908,140 @@ class Seg(tk.Canvas):
                            fill=C.TEXT if key == self.value else C.TEXT2)
 
 
+class Slider(tk.Canvas):
+    """连续滑块：圆角轨道 + 可拖动圆钮 + 刻度。
+
+    为什么不用 ttk.Scale：它长得像 90 年代的控件，和这套自绘 UI 完全是两种语言，
+    而且没法画刻度与常用值吸附。用户对槽位的诉求是"从 1 滑到 6 那种"，
+    本质是"连续可拖、拖着就能看到数字变"，不是在一排按钮里挑一个。
+
+    snap 是一组常用值：拖到附近 1.2 格内会吸过去（对齐 3 / 6 / 12 这类习惯值），
+    但不强制 —— 用户仍然能停在 4 或 7 上。这样做是因为并发槽位常取 1/3/6/12，
+    精确拖到这几个整数很烦，而完全自由拖动又滑不准。
+    """
+
+    def __init__(self, parent, lo, hi, value, cmd=None, snap=(), w=260, h=34):
+        self.lo, self.hi = lo, hi
+        self.snap = tuple(snap)
+        self.cmd = cmd
+        self.w, self.h = w, h
+        self.pad = 12                       # 两端留出圆钮半径，避免拖到边上被裁
+        self.value = self._clamp(value)
+        self._drag = False
+        self._hover = False
+        super().__init__(parent, bg=_bg_of(parent), highlightthickness=0, bd=0,
+                         width=P(w), height=P(h), cursor="hand2")
+        self.bind("<ButtonPress-1>", self._press)
+        self.bind("<B1-Motion>", self._motion)
+        self.bind("<ButtonRelease-1>", self._release)
+        self.bind("<Enter>", lambda _e: (setattr(self, "_hover", True), self._draw()))
+        self.bind("<Leave>", lambda _e: (setattr(self, "_hover", False), self._draw()))
+        self._draw()
+
+    # ---- 坐标换算
+    def _clamp(self, v):
+        try:
+            v = int(round(float(v)))
+        except (TypeError, ValueError):
+            v = self.lo
+        return max(self.lo, min(self.hi, v))
+
+    def _x_of(self, v):
+        """值 → 圆钮中心 x。
+
+        不用线性映射：槽位范围是 1–64，而实际常用的是 1–8。
+        线性映射下 3 落在 6.7% 处、6 落在 8% 处 —— 整个"常用区"挤在最左
+        一小截里，根本滑不准（用户看到的"圆钮贴着左端"就是这个原因）。
+        这里改用对数映射：1…64 八倍程等分整条轨道，1→3 与 3→6 各占一段，
+        拖动时每一段的手感一样，这才叫"从 1 滑到 6"。
+        """
+        lo, hi = self.lo, max(self.lo + 1, self.hi)
+        frac = math.log(max(v, lo) / lo) / math.log(hi / lo)
+        return self.pad + frac * (self.w - 2 * self.pad)
+
+    def _v_of(self, x):
+        lo, hi = self.lo, max(self.lo + 1, self.hi)
+        frac = (x - self.pad) / max(1.0, (self.w - 2 * self.pad))
+        frac = max(0.0, min(1.0, frac))
+        return lo * (hi / lo) ** frac
+
+    def set_value(self, v, fire=False):
+        v = self._clamp(v)
+        if v == self.value:
+            return
+        self.value = v
+        self._draw()
+        if fire and self.cmd:
+            self.cmd(v)
+
+    # ---- 交互
+    def _press(self, e):
+        self._drag = True
+        self._apply(e.x / S)
+
+    def _motion(self, e):
+        if self._drag:
+            self._apply(e.x / S)
+
+    def _release(self, _e):
+        self._drag = False
+        self._draw()
+
+    def _apply(self, x):
+        v = int(round(self._v_of(x)))
+        # 吸附：拖到常用值附近时吸过去。
+        # 阈值按"屏幕距离"判断而不是按数值差：对数是每段感觉一样，
+        # 用数值差做阈值会让 3 附近的吸附范围远大于 48 附近。
+        if self.snap:
+            vx = self._x_of(v)
+            cand = min(self.snap, key=lambda s: abs(self._x_of(s) - vx))
+            if abs(self._x_of(cand) - vx) <= 7:      # 7 逻辑像素内吸附
+                v = cand
+        v = self._clamp(v)
+        if v != self.value:
+            self.value = v
+            self._draw()
+            if self.cmd:
+                self.cmd(v)
+        else:
+            self._draw()
+
+    # ---- 绘制
+    def _draw(self):
+        self.delete("all")
+        cv = SC(self)
+        # 纵向布局（h=42）：上 22px 放轨道与圆钮，下 16px 放数字。
+        # 之前数字画在 h-1、轨道中心在 h/2-3，两者在 34px 高度里叠在一起，
+        # 截图确认数字被圆钮压住一半。
+        cy = 16
+        ty = cy - 2
+        # 轨道：已选段用主色，未选段用填充色
+        round_rect(cv, self.pad, ty, self.w - self.pad, ty + 4, 2, C.FILL2)
+        x = self._x_of(self.value)
+        if x > self.pad + 1:
+            round_rect(cv, self.pad, ty, x, ty + 4, 2, C.BLUE)
+        # 刻度点：每个常用值一个，告诉用户"能停在哪"。
+        # 对数刻度下这些点会自然散开，而不是全挤在左端。
+        for v in (self.snap or (self.lo, self.hi)):
+            if not (self.lo <= v <= self.hi):
+                continue
+            gx = self._x_of(v)
+            on = v <= self.value
+            cv.create_oval(gx - 1.5, ty + 0.5, gx + 1.5, ty + 3.5,
+                           fill=C.BLUE if on else C.CARD,
+                           outline=C.BLUE if on else C.SEP2, width=1)
+        # 圆钮：白底 + 浅描边；悬停/拖动时描边加深并放大
+        r = 9 if (self._hover or self._drag) else 8
+        cv.create_oval(x - r, cy - r, x + r, cy + r, fill="#FFFFFF",
+                       outline=C.SEP2 if not (self._hover or self._drag) else C.GRAY,
+                       width=1)
+        cv.create_oval(x - r + 3, cy - r + 3, x + r - 3, cy + r - 3,
+                       fill=C.BLUE, outline="")
+        # 数字跟着圆钮走（Mac 滑块的做法），并且单独占一条基线，压不到轨道
+        cv.create_text(x, self.h - 6, text=str(self.value), font=F(12, "bold"),
+                       fill=C.TEXT)
+
+
 class RCard(tk.Frame):
     """圆角卡片容器：背景由 Canvas 自绘，内部放真实控件。
 
@@ -1924,6 +2088,38 @@ class Chip(tk.Canvas):
 
 
 TIER_COLOR = {0: C.GREEN, 1: C.PURPLE, 2: C.ORANGE, 3: C.RED}
+TIER_NAME = {0: "vram", 1: "peer", 2: "ram", 3: "ssd"}
+
+# 专家地图配色。不照搬原版的深色碳板 —— 那是暗色控制台的局部，
+# 搬进这套浅色 macOS 界面会像贴上去的一块。这里让点阵成为卡片自己的主体面：
+#   板面   浅一档的磨砂底（比卡片灰、比页面白），像仪表盘上凹进去的一块
+#   休眠格 只有极淡的六边形轮廓 —— 576 个点本身构成"纹理"
+#   非显存格 用这一层自己的语义色描边（与顶部图例一致）
+#   被路由格 实心填充该语义色 —— 实心/空心是本质差别，比深浅变化好认
+MAP_BG = "#F7F7FA"           # 板面：比卡片(白)深一档，比页面(#F2F2F7)浅一档
+MAP_BG_EDGE = "#E6E6EB"      # 板面内描边，制造"凹陷"感
+MAP_CELL = "#DCDCE1"         # 休眠格的极淡轮廓
+MAP_CELL_FILL = "#F2F2F7"    # 休眠格的几乎不可见填充（保持六边形可读）
+MAP_OUTLINE_HOT = None       # 占位：热度色由 TIER_COLOR 派生，不单独定色
+
+
+def _tier_fill(t, f):
+    """某层某热度下的填充色：低热度淡、高热度浓，但始终是这一层的色。"""
+    return mix("#FFFFFF", TIER_COLOR.get(t, C.GRAY), 0.18 + 0.72 * f)
+
+
+def hex_points(cx, cy, r):
+    """尖角朝上的正六边形顶点（r 为外接圆半径）。
+
+    选尖角朝上而不是平顶：行内水平间距 = √3·r、行间 1.5·r、奇数行错开半格，
+    576 格能密铺成一块连续的点阵；矩形必须留缝才分得开，密了就连成一片。
+    """
+    pts = []
+    for i in range(6):
+        a = math.radians(60 * i - 90)      # -90° 起，第一个顶点在正上方
+        pts.extend((cx + r * math.cos(a), cy + r * math.sin(a)))
+    return pts
+
 
 
 # ---------------------------------------------------------------- 侧栏（macOS 设置.app 风格）
@@ -2321,6 +2517,8 @@ class App:
         self.sources = sources or {}
         self.cfg_path = _CFG_PATH
         self.slots = clamp_slots(settings.get("slots"))
+        # 滑块上"待应用"的值：用户拖动只改它，点「应用」才写进 self.slots
+        self.slots_pending = self.slots
         self.custom_models = [str(m) for m in (settings.get("models") or []) if str(m).strip()]
         self.switching = None          # 正在切换的模型 ID
         self.bench_last = _CFG.get("bench") or settings.get("bench")
@@ -2524,10 +2722,35 @@ class App:
                     lightcolor=C.SEP, darkcolor=C.SEP, padding=(P(8), P(8)))
         s.map("Treeview", background=[("selected", "#E8F1FF")], foreground=[("selected", C.TEXT)])
         s.map("Treeview.Heading", background=[("active", C.CARD)])
-        for sb in ("Vertical.TScrollbar", "Horizontal.TScrollbar"):
-            s.configure(sb, background=C.FILL2, troughcolor=C.BG, bordercolor=C.BG,
-                        arrowcolor=C.TEXT3, darkcolor=C.FILL2, lightcolor=C.FILL2,
-                        arrowsize=0, width=P(7), relief="flat")
+        # 滚动条：clam 主题下滚动条的宽度是由 arrowsize 推出来的，
+        # arrowsize=0 会让它退回最小值 —— 实测只有 4px，等于看不见。
+        # 用户反馈"上下滑动的都没，下面的内容我怎么看到"就是这一条。
+        # 现在：arrowsize 保留（但把箭头染成轨道色，视觉上不可见），
+        # 宽度由 arrowsize 决定。滑块用比背景深两档的灰，
+        # #C7C7CC 在 #F2F2F7 上对比度只有 1.35:1，远看还是一道白，
+        # #A1A1A6 才够"一眼看到有一条竖线在右边"。
+        for sb, orient in (("Vertical.TScrollbar", "vertical"),
+                           ("Horizontal.TScrollbar", "horizontal")):
+            s.configure(sb, background=C.SCROLL_THUMB, troughcolor=C.BG,
+                        bordercolor=C.BG, arrowcolor=C.BG,
+                        darkcolor=C.SCROLL_THUMB, lightcolor=C.SCROLL_THUMB,
+                        arrowsize=15, width=15, relief="flat", gripcount=0,
+                        borderwidth=0)
+            s.map(sb, background=[("pressed", C.SCROLL_THUMB_H),
+                                  ("active", C.SCROLL_THUMB_H)])
+            # 关键：clam 默认 layout 里 thumb 上下各有一个 arrow 元素，
+            # 即使 arrowcolor 染成背景色，那两块仍占住滑块两端、并把
+            # "滑块本身"的可视段压短。实测截图上滑块看起来只有一点点高、
+            # 和轨道分不开。把 layout 换成"只有 trough + thumb"，
+            # 滑块的绘制面积就等于真正的可滚动比例。
+            try:
+                s.layout(sb, [
+                    (f"{orient}.Scrollbar.trough", {"sticky": "nswe", "children": [
+                        (f"{orient}.Scrollbar.thumb", {"expand": "1", "sticky": "nswe"}),
+                    ]}),
+                ])
+            except tk.TclError:
+                pass
 
     def btn(self, parent, text, cmd, kind="secondary"):
         return Btn(parent, text, cmd, kind=kind)
@@ -2719,38 +2942,49 @@ class App:
         bar = tk.Frame(f, bg=C.BG)
         bar.pack(fill="x", pady=(0, P(G.S3)))
         tk.Label(bar, text=tr("slots.count"), bg=C.BG, fg=C.TEXT2,
-                 font=F(13)).pack(side="left")
-        self.slots_seg = Seg(bar, [("3", "3"), ("6", "6"), ("custom", tr("slots.custom"))],
-                             value=str(self.slots) if str(self.slots) in ("3", "6") else "custom",
-                             cmd=self.set_slots_preset, h=30)
-        self.slots_seg.pack(side="left", padx=(P(G.S2), P(G.S2)))
-        self.slots_in = self.field(bar, width=46)
-        self.slots_in.pack(side="left", padx=(0, P(G.S2)))
-        self.slots_in.entry.insert(0, str(self.slots))
-        self.slots_in.entry.bind("<Return>", lambda _e: self.apply_slots())
+                 font=F(13)).pack(side="left", padx=(0, P(G.S2)))
+        # 1–64 连续滑块（引擎 --max-running 的合法范围），吸附到 3 / 6 / 12 这类常用值。
+        # 原来是 [3] [6] [自定义] 三段 + 旁边一个输入框：既要点两下才能改，
+        # 又看不出"槽位到底能设多少"，用户要的是"从 1 滑到 6 那种"。
+        self.slots_slider = Slider(bar, SLOTS_MIN, SLOTS_MAX, self.slots,
+                                   cmd=self.set_slots_from_slider,
+                                   snap=(1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64),
+                                   w=320, h=42)
+        self.slots_slider.pack(side="left", padx=(0, P(G.S3)))
         self.btn(bar, tr("slots.apply"), self.apply_slots, "primary").pack(side="left")
         self.slots_note = tk.Label(bar, text="", bg=C.BG, fg=C.TEXT3, font=F(12), anchor="w")
         self.slots_note.pack(side="left", padx=(P(G.S3), 0), fill="x", expand=True)
         self._make_canvas(f, "slots")
 
     # ---------- 槽位数量 ----------
-    def set_slots_preset(self, key):
-        if key in ("3", "6"):
-            self.slots_in.entry.delete(0, "end")
-            self.slots_in.entry.insert(0, key)
-            self.apply_slots()
+    def set_slots_from_slider(self, n):
+        """拖动时只更新待应用值，不立刻打引擎 —— 拖动过程中每像素都发请求会卡。"""
+        self.slots_pending = int(n)
+        self._slots_note_pending()
+
+    def _slots_note_pending(self):
+        cur = self.slots
+        pend = getattr(self, "slots_pending", cur)
+        if pend == cur:
+            self.slots_note.configure(
+                text=tr("slots.noteSame", n=cur), fg=C.TEXT3)
         else:
-            self.slots_in.entry.focus_set()
-            self.slots_in.entry.selection_range(0, "end")
+            self.slots_note.configure(
+                text=tr("slots.notePending", a=cur, b=pend), fg=C.ORANGE_T)
 
     def apply_slots(self):
-        n = clamp_slots(self.slots_in.entry.get(), self.slots)
+        """把滑块上的值真正下发给引擎。
+
+        滑块拖动只改待应用值，松手也不自动重启 —— 改并发槽位会让引擎重载，
+        那是十几秒的事，必须由用户明确点「应用」。
+        """
+        n = clamp_slots(getattr(self, "slots_pending", self.slots), self.slots)
         self.slots = n
+        self.slots_pending = n
         self.settings["slots"] = n
         self._save({"slots": n})
-        self.slots_in.entry.delete(0, "end")
-        self.slots_in.entry.insert(0, str(n))
-        self.slots_seg.set_value(str(n) if str(n) in ("3", "6") else "custom")
+        self.slots_slider.set_value(n)
+        self._slots_note_pending()
         self.redraw(force=True)
 
     def _slots_note(self, eng_total):
@@ -3469,15 +3703,21 @@ class App:
         self.btn(top, tr("lib.refresh"), self.lib_refresh, "secondary").pack(
             side="right", padx=(0, P(G.S2)))
 
-        # ---- 列表：本机列为已安装文件，其余列来自引擎文档。适配列不联网即可算出。
-        # 列只保留"决定要不要下"的信息：架构/上下文属于模型详情，在模型页看；
-        # 下载命令在选中后用下方那一行显示，表格里再放一遍会把表撑出容器。
-        wrap = RCard(f, pad=8)
-        # 在滚动容器里不能 fill="both", expand=True：内层 Frame 高度由内容决定，
-        # expand 会让 RCard 按"可用空间"分配，这里可用空间是无限的，结果高度塌成 0。
-        wrap.pack(fill="x")
+        # ---- 列表 + 右侧详情：左右分栏
+        # 原来表格只占左边约 560px，右边 400 多像素是一片纯白，用户直接问
+        # "你实在想不到有用的东西来放了吗"。那里的空间正好放选中模型的详情
+        # （别名/架构/上下文/体积/适配结论），把原本挤在表格下方、把页面撑长的那段
+        # 一并搬过去 —— 表格下方只留命令与动作按钮。
+        split = tk.Frame(f, bg=C.BG)
+        split.pack(fill="x")
+        left_w, right_w = 620, 300
+        split.grid_columnconfigure(0, minsize=P(left_w), weight=1)
+        split.grid_columnconfigure(1, minsize=P(right_w), weight=0)
+
+        wrap = RCard(split, pad=8)
+        wrap.grid(row=0, column=0, sticky="nsew", padx=(0, P(G.S3)))
         cols = ("model", "local", "size", "fit", "speed")
-        self.lib_tv = ttk.Treeview(wrap.inner, columns=cols, show="headings", height=9,
+        self.lib_tv = ttk.Treeview(wrap.inner, columns=cols, show="headings", height=11,
                                    selectmode="browse")
         # 列宽：模型列弹性填充剩余空间，其余固定。不要用 <Configure> 回调去重算——
         # 那个回调在控件尚未完成布局时会拿到错误宽度，把表格压塌。
@@ -3490,7 +3730,7 @@ class App:
             self.lib_tv.column(c, width=P(w), anchor=anchor, stretch=stretch)
         sb = ttk.Scrollbar(wrap.inner, orient="vertical", command=self.lib_tv.yview)
         self.lib_tv.configure(yscrollcommand=sb.set)
-        # 不 expand：表格高度由 height=9 决定，让它自己撑开而不是分配剩余空间
+        # 不 expand：表格高度由 height 决定，让它自己撑开而不是分配剩余空间
         self.lib_tv.pack(side="left", fill="both")
         sb.pack(side="right", fill="y")
         self.lib_tv.bind("<<TreeviewSelect>>", self._lib_select)
@@ -3505,9 +3745,36 @@ class App:
         # 已安装只做极浅底色区分，不用 FILL（比卡片深，会压掉前景色的可读性）
         self.lib_tv.tag_configure("installed", background="#F7F7FA")
 
-        # ---- 选中详情：适配理由（渐进式披露，不塞进表格）
-        # 不预留固定高度：没选中任何行时不该留两行空白。行数变化只会让下面的
-        # 拉取区整体下移，而这一页已在滚动容器里，不会把内容挤出窗口。
+        # ---- 右侧详情面板
+        self.lib_panel = RCard(split)
+        self.lib_panel.grid(row=0, column=1, sticky="nsew")
+        pi = self.lib_panel.inner
+        self.lib_p_name = tk.Label(pi, text=tr("lib.pickHint"), bg=C.CARD, fg=C.TEXT3,
+                                   font=F(15, "bold"), anchor="w", justify="left",
+                                   wraplength=P(right_w - 60))
+        self.lib_p_name.pack(fill="x")
+        self.lib_p_sub = tk.Label(pi, text="", bg=C.CARD, fg=C.TEXT3, font=F(12),
+                                  anchor="w", justify="left", wraplength=P(right_w - 60))
+        self.lib_p_sub.pack(fill="x", pady=(P(2), 0))
+        tk.Frame(pi, bg=C.SEP, height=1).pack(fill="x", pady=(P(G.S2), P(G.S2)))
+        self.lib_p_rows = {}
+        for key in ("alias", "arch", "ctx", "size", "fit"):
+            cell = tk.Frame(pi, bg=C.CARD)
+            cell.pack(fill="x", pady=(0, P(G.S2)))
+            tk.Label(cell, text=tr("lib.p." + key), bg=C.CARD, fg=C.TEXT3,
+                     font=F(12), anchor="w").pack(anchor="w")
+            v = tk.Label(cell, text="–", bg=C.CARD, fg=C.TEXT, font=F(13),
+                         anchor="w", justify="left", wraplength=P(right_w - 60))
+            v.pack(anchor="w", fill="x")
+            self.lib_p_rows[key] = v
+        self.lib_p_metric = tk.Label(pi, text="", bg=C.CARD, fg=C.TEXT2, font=F(12),
+                                     anchor="w", justify="left", wraplength=P(right_w - 60))
+        self.lib_p_metric.pack(fill="x", pady=(P(G.S1), 0))
+        self.lib_p_note = tk.Label(pi, text="", bg=C.CARD, fg=C.TEXT3, font=F(12),
+                                   anchor="w", justify="left", wraplength=P(right_w - 60))
+        self.lib_p_note.pack(fill="x")
+
+        # ---- 选中详情（表格下方，只留一句结论，其余在右侧面板）
         self.lib_detail = tk.Label(f, text="", bg=C.BG, fg=C.TEXT2, font=F(12),
                                    anchor="w", justify="left", wraplength=P(900))
         self.lib_detail.pack(fill="x", pady=(P(G.S2), 0))
@@ -3746,6 +4013,14 @@ class App:
                 fit_txt.get(r.get("fit"), tr("lib.fit.unknown")),
                 f"{speed} t/s" if speed else "–"))
         self.lib_stat.configure(text=tr("lib.updated", t=hms(self.lib_at)) if self.lib_at else "")
+        # 默认选中第一行。之前不选，右侧面板就整片显示"—"，用户看到的
+        # 是"一大片空白"—— 明明有内容，只是没被触发。
+        if self.lib_merged and not self.lib_tv.selection():
+            try:
+                self.lib_tv.selection_set("0")
+                self.lib_tv.focus("0")
+            except Exception:
+                pass
         self._lib_select()
 
     def _lib_select(self, _e=None):
@@ -3753,19 +4028,13 @@ class App:
         merged = getattr(self, "lib_merged", [])
         r = merged[int(sel[0])] if sel and int(sel[0]) < len(merged) else {}
         self.lib_cur = r
+        self._lib_panel(r)
         # 命令在下方单行显示（表格里不放，省宽度）
         self.lib_cmd.configure(text=r.get("cmd") or (tr("lib.none") if r else ""))
-        # 适配理由：把三档结论翻译成"这对你意味着什么"
+        # 表格下方只留一句"这对你意味着什么"；明细都在右侧面板里
         parts = []
         if r.get("fit"):
-            vram, ram = self._lib_host_res()
-            # r["fit"] 已是 "fit.ok" / "fit.tight" / "fit.no"，直接与 "lib." 拼
-            why = tr("lib." + r["fit"] + ".why")
-            detail = tr("lib.fit.detail", v=vram or "–", r=ram or "–",
-                        p=round((r.get("ratio") or 0) * 100),
-                        s=fit_speed_hint(r.get("ratio"), None))
-            parts.append(f"{tr('lib.' + r['fit'])} — {why}")
-            parts.append(detail)
+            parts.append(f"{tr('lib.' + r['fit'])} — {tr('lib.' + r['fit'] + '.why')}")
         if r.get("est"):
             parts.append(tr("lib.sizeEst"))
         # 只在有内容时占位：空标签压在表格下面会留一条无解释的空白
@@ -3787,6 +4056,58 @@ class App:
                 self.lib_brow.pack(fill="x", pady=(P(G.S1), 0))
         else:
             self.lib_brow.pack_forget()
+
+    def _lib_panel(self, r):
+        """右侧详情面板：把选中模型的可核事实摊开。
+
+        这些字段本来就都在 self.lib_merged 里（别名、架构、上下文、体积、适配比例），
+        只是原来挤在表格下方一行里、把页面撑长。放右侧既填了那片空白，
+        也让"表格是什么"和"选中项是什么"一左一右各就各位。
+        """
+        if not r:
+            # 空状态不摆一排"—"。把本机实测能力填进去：
+            # 这是本页面唯一能给出的、与"选哪个模型"直接相关的硬数据。
+            self.lib_p_name.configure(text=tr("lib.pickHint"), fg=C.TEXT3)
+            self.lib_p_sub.configure(text=tr("lib.pickSub"))
+            vram, ram = self._lib_host_res()
+            rows = self.lib_p_rows
+            rows["alias"].configure(text=tr("lib.p.hostVram", v=f"{vram:.1f} GiB" if vram else "–"))
+            rows["arch"].configure(text=tr("lib.p.hostRam", v=f"{ram:.1f} GiB" if ram else "–"))
+            n_local = sum(1 for x in (getattr(self, "lib_merged", []) or []) if x.get("local"))
+            rows["ctx"].configure(text=tr("lib.p.hostModels", n=n_local))
+            ok = sum(1 for x in (getattr(self, "lib_merged", []) or []) if x.get("fit") == FIT_OK)
+            rows["size"].configure(text=tr("lib.p.hostFits", n=ok))
+            rows["fit"].configure(text="–")
+            self.lib_p_metric.configure(text=tr("lib.p.hostHint"))
+            self.lib_p_note.configure(text="")
+            return
+        self.lib_p_name.configure(text=r.get("model") or "–", fg=C.TEXT)
+        self.lib_p_sub.configure(
+            text=tr("lib.p.installed") if r.get("local") else tr("lib.p.notInstalled"))
+        rows = self.lib_p_rows
+        rows["alias"].configure(text=r.get("alias") or "–")
+        rows["arch"].configure(text=r.get("arch") or "–")
+        rows["ctx"].configure(text=r.get("ctx") or "–")
+        sz = "–"
+        if r.get("size"):
+            sz = ("~" if r.get("est") else "") + f"{r['size']:.1f} GiB"
+        rows["size"].configure(text=sz)
+        rows["fit"].configure(
+            text={FIT_OK: tr("lib.fit.ok"), FIT_TIGHT: tr("lib.fit.tight"),
+                  FIT_NO: tr("lib.fit.no")}.get(r.get("fit"), tr("lib.fit.unknown")))
+        # 适配一行给具体数字：显存能占多少比例、预计多少 tok/s
+        vram, ram = self._lib_host_res()
+        if r.get("fit"):
+            pct = round((r.get("ratio") or 0) * 100)
+            self.lib_p_metric.configure(
+                text=tr("lib.fit.detail", v=vram or "–", r=ram or "–", p=pct,
+                        s=fit_speed_hint(r.get("ratio"), None)))
+        else:
+            self.lib_p_metric.configure(text="")
+        note = []
+        if r.get("est"):
+            note.append(tr("lib.sizeEst"))
+        self.lib_p_note.configure(text="　".join(note))
 
     def lib_copy(self):
         cmd = (getattr(self, "lib_cur", {}) or {}).get("cmd") or ""
@@ -7514,11 +7835,34 @@ class App:
         em = M.get("experts_map") or {}
         tier = em.get("tier") or []
         routed = em.get("routed") or []
-        cols_n, rows_n = 32, 18
-        has_map = len(tier) == cols_n * rows_n
+        # 576 格排成 48×12：与原版面板接近的横宽比，
+        # 整块点阵一屏看得全，不用滚下去数格子。
+        cols_n, rows_n = 48, 12
+        # 只要引擎给了格点就画，不要求格数正好等于 列×行。
+        # 之前写死 `== cols*rows`，改一次排布（576 → 56×10）整块点阵就消失了，
+        # 属于把布局参数和数据耦合在一起。现在按实际格数排，末尾不足一行留空。
+        has_map = len(tier) > 0 and len(tier) <= cols_n * rows_n
         cell_h, cell_gap = 10, 2
-        map_h = rows_n * (cell_h + cell_gap)
-        expert_h = 76 + (66 + map_h if has_map else 46) + G.PAD
+
+        # 几何只有一处定义：这里先按可用宽度解出 r 与板高，
+        # 卡片高度再由板高反推。谁先谁后不能颠倒 ——
+        # 之前是"先定卡片高、再在里面解 r"，预算一变 r 就塌成 6px，
+        # 整块点阵缩成左下角一小撮。现在只留这一份计算。
+        def _map_geom(width):
+            bw = width - 2 * G.PAD - 16          # 板面左右各留 8px
+            # r 由宽度解出（铺满板宽），但不超过 9：
+            # 再大格子会变成"大花纹"，点阵该有的密度感就没了；
+            # 也不低于 3，窗口极窄时不至于糊成一团。
+            r = max(3.0, min(bw / (math.sqrt(3) * (cols_n + 0.5)), 9.0))
+            sx_ = math.sqrt(3) * r
+            sy_ = 1.5 * r
+            span = sx_ * (cols_n - 1) + sx_ / 2 + math.sqrt(3) * r
+            return r, sx_, sy_, sy_ * (rows_n - 1) + 2 * r, span
+
+        _r, _sx, _sy, _bh, _span = _map_geom(W)
+        map_budget = _bh + 16 if has_map else 0
+        # card() 自己消耗 76；draw 里再用：说明行 72 + 板面 + 图例 26
+        expert_h = 76 + 72 + (map_budget + 26 if has_map else 0) + G.S2
 
         resident = not eng.get("spill") and (eng.get("expert_slots") or 0) > 0 \
             and (eng.get("expert_slots") or 0) >= (eng.get("expert_total") or 0)
@@ -7565,32 +7909,104 @@ class App:
             cv.create_text(W - P_, y0 + 32, anchor="e", font=F(12), fill=C.TEXT3,
                            text=tr("ov.splitHint"))
         if has_map:
+            # ---- 专家地图（蜂窝点阵，照原版控制台的做法重做） ----
+            # 数据：console.expert_map()，每格是 total/576 ≈ 17.8 个专家的"家"
+            #   tier[i]   权重落在哪一层（0 显存 / 1 对卡 / 2 内存 / 3 固态盘）
+            #   recent[i] 最近被路由的次数，按 DECAY 每秒衰减（有请求才有值）
+            #
+            # 设计要点（这一轮修正的核心）：
+            #   原版不是"一张彩色表格"，而是一块深色碳板 + 尖角朝上的六边形密铺。
+            #   状态靠"格子形态"区分，不靠颜色：
+            #     休眠格（权重在显存）→ 实心深灰 #232528，无边
+            #     非显存格            → 空心格：近黑填充 + 2px 铜灰描边
+            #     被路由过            → 描边换成铜金，按热度加深
+            #   之前我用白底 + 彩色矩形，本质上还是表格，所以怎么调色都"太一般"。
+            recent = em.get("recent") or []
             total = em.get("total") or 0
             per = round(total / len(tier), 1) if total else 0
-            mx = max(routed) if routed else 0
-            cv.create_text(P_, y0 + 58, anchor="w", font=F(12), fill=C.TEXT3,
-                           text=tr("ov.mapTitle" if mx > 0 else "ov.mapWeights", per=per))
-            if mx <= 0:
-                # 用文字直接说清这张红网格是什么：本机 576 格里 573 格权重在固态盘，
-                # 只剩 3 格在显存 —— 不给这句话，满屏红色看着像"全都在显存"。
-                n_ssd = sum(1 for t in tier if t == 3)
-                cv.create_text(W - P_, y0 + 58, anchor="e", font=F(12), fill=C.TEXT3,
-                               text=tr("ov.mapLegend", n=len(tier),
-                                       a=len(tier) - n_ssd, b=n_ssd))
-            cell_w = (W - 2 * P_) / cols_n
-            ymap = y0 + 76
-            for i in range(len(tier)):
+            n = len(tier)
+            heat = recent if len(recent) == n else [0] * n
+            mxh = max(heat) if heat else 0
+            srt = sorted(heat)
+            med = srt[n >> 1] if n else 0
+            live = mxh > 0
+
+            # 第一行说明：这一张图是什么、颜色深浅代表什么
+            if live:
+                cv.create_text(P_, y0 + 58, anchor="w", font=F(12), fill=C.TEXT3,
+                               text=tr("ov.mapTitle", per=per))
+                # 右侧 "暗 → 亮" 的描边色标，说明铜金越亮 = 被路由得越多
+                gx = W - P_ - 92
+                cv.create_text(gx - 8, y0 + 58, anchor="e", font=F(11), fill=C.TEXT3,
+                               text=tr("ov.mapLess"))
+                for k in range(18):
+                    f = k / 17.0
+                    cv.create_rectangle(gx + k * 4, y0 + 53, gx + k * 4 + 4, y0 + 63,
+                                        fill=mix(MAP_OUTLINE, MAP_OUTLINE_HOT, f),
+                                        outline="")
+                cv.create_text(gx + 76, y0 + 58, anchor="w", font=F(11), fill=C.TEXT3,
+                               text=tr("ov.mapMore"))
+            else:
+                cv.create_text(P_, y0 + 58, anchor="w", font=F(12), fill=C.TEXT3,
+                               text=tr("ov.mapIdle", per=per))
+
+            # ---- 蜂窝几何（与上面定卡片高度时调用的是同一个函数）----
+            # 尖角朝上六边形：行内水平间距 √3·r、行间 1.5·r，奇数行错开半格。
+            ymap = y0 + 72
+            gap = 1.5                            # 格间留缝：密铺但能分开相邻格
+            r, sx, sy, board_h, board_span = _map_geom(W)
+            board_w = W - 2 * P_ - 16
+            # ox 是第 0 列六边形的**中心** x。整块最左点是 ox - √3r/2，
+            # 最右点是 ox + sx·(cols-1) + sx/2 + √3r/2（末行错移 + 半格）。
+            # 所以要让最左到最右居中于板面：
+            #   ox = 板面左 + (板面宽 - 跨度)/2 + √3r/2
+            ox = P_ + 8 + max(0.0, (board_w - board_span) / 2) + math.sqrt(3) * r / 2
+            oy = ymap + r
+
+            # 板面：比卡片深一档的磨砂底 + 内侧细描边，做出"凹陷仪表盘"的层次。
+            # 不用暗色：这套界面是浅色的，一块黑底贴上去会显得像另一个程序。
+            round_rect(cv, P_ - 8, ymap - 8, W - P_ + 8, ymap + board_h + 8, 12, MAP_BG)
+            round_rect(cv, P_ - 8, ymap - 8, W - P_ + 8, ymap + board_h + 8, 12,
+                       "", outline=MAP_BG_EDGE)
+
+            for i in range(n):
                 rr, cc = divmod(i, cols_n)
-                base = TIER_COLOR.get(tier[i], C.GRAY)
-                if mx > 0:
-                    f = min(1.0, (routed[i] or 0) / mx)
-                    col = mix("#FFFFFF", base, 0.25 + 0.75 * f)
+                cx = ox + cc * sx + (sx / 2 if rr % 2 else 0)
+                cy = oy + rr * sy
+                pts = hex_points(cx, cy, r - gap / 2)
+                t = tier[i] if i < len(tier) else 0
+                if t == 0:
+                    # 显存层：几乎不可见的轮廓，只提供点阵纹理。
+                    # 它们是绝大多数（本机 502/576），所以必须安静。
+                    cv.create_polygon(pts, fill=MAP_CELL_FILL, outline=MAP_CELL)
+                    continue
+                # 非显存层：用这一层自己的语义色画出来
+                base = TIER_COLOR.get(t, C.GRAY)
+                if live:
+                    v = heat[i] or 0
+                    f = 1.0 - math.exp(-(v / med) / 6.0) if med else 0.0
+                    f = max(0.0, min(1.0, f))
                 else:
-                    col = mix("#FFFFFF", base, 0.45)
-                x = P_ + cc * cell_w
-                yy = ymap + rr * (cell_h + cell_gap)
-                cv.create_rectangle(x, yy, x + cell_w - cell_gap, yy + cell_h,
-                                    fill=col, outline="")
+                    f = 0.0
+                if f > 0.02:
+                    # 被路由过：实心，越热越浓。实心/空心一眼可辨，
+                    # 比"同一形状换深浅"更容易读。
+                    cv.create_polygon(pts, fill=_tier_fill(t, f), outline=base)
+                else:
+                    # 没被路由但权重不在这张卡上：空心轮廓，本身就是提醒
+                    cv.create_polygon(pts, fill=MAP_BG, outline=base, width=2)
+
+            # 底部一行：分层构成图例（与地图用同一套色）+ 地图粒度
+            ly = ymap + board_h + 20
+            cnt = {}
+            for t in tier:
+                cnt[t] = cnt.get(t, 0) + 1
+            items = [(f"{tr('ov.tier.' + TIER_NAME[t])} {cnt[t]}", TIER_COLOR[t])
+                     for t in (0, 1, 2, 3) if cnt.get(t)]
+            if items:
+                legend(cv, P_, ly, items, size=11)
+            cv.create_text(W - P_, ly, anchor="e", font=F(11), fill=C.TEXT3,
+                           text=tr("ov.mapScanned", n=n, t=int(total or n * per)))
 
         # ---------------- 三级：引擎详情（参数 + 累计合并，弱化呈现） ----------------
         y += expert_h + G.GAP
