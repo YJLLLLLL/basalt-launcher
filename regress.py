@@ -1,0 +1,108 @@
+# -*- coding: utf-8 -*-
+"""回归测试：逐页构建并切换，确认无异常 + 关键修复的静态断言。
+
+按 gui.main() 的真实构造方式实例化，跑一遍全部页面。
+"""
+import os
+import sys
+import traceback
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+
+import gui
+
+ERRORS = []
+
+
+def main():
+    settings, sources = gui.resolve_settings(
+        {"upstream": "http://127.0.0.1:8080", "lang": "zh", "config": None}, None)
+    up = gui.Upstream(settings["upstream"], settings["api_key"])
+    root = gui.tk.Tk()
+    S = 1.0
+    try:
+        S = max(1.0, float(root.winfo_fpixels("1i")) / 96.0)
+        gui.S = S
+    except Exception:
+        pass
+    gui.LANG = settings["lang"]
+    app = gui.App(root, up, None, settings, sources)
+    root.update()
+
+    keys = list(getattr(app, "tab_keys", []))
+    print(f"页面总数 {len(keys)}: {keys}\n")
+    for k in keys:
+        try:
+            app.show(k)
+            root.update()
+            print(f"  ✓ {k}")
+        except Exception as e:
+            ERRORS.append((k, traceback.format_exc()))
+            print(f"  ✗ {k}: {type(e).__name__}: {e}")
+
+    # 再切一遍（模拟二次进入，验证重建后引用仍有效）
+    print("\n二次切换:")
+    for k in keys:
+        try:
+            app.show("ov")
+            root.update()
+            app.show(k)
+            root.update()
+        except Exception as e:
+            ERRORS.append((f"{k}-2nd", traceback.format_exc()))
+            print(f"  ✗ {k}: {type(e).__name__}: {e}")
+    print("  （无输出表示全部通过）")
+
+    checks = []
+    try:
+        a = gui.model_display("qwen4-35b-a3b")
+        b = gui.model_display("Qwen4-35B-A3B-NVFP4.basalt")
+        checks.append(("名称收敛 原版", a == b, f"{a} | {b}"))
+        c = gui.model_display("qwen4-35b-a3b-uncensored")
+        d = gui.model_display("Qwen4-35B-A3B-abliterated-NVFP4.basalt")
+        checks.append(("名称收敛 无审查", c == d, f"{c} | {d}"))
+        checks.append(("名称 顶栏==列表",
+                       gui.model_display("qwen4-35b-a3b") == gui.model_display("Qwen4-35B-A3B"),
+                       ""))
+    except Exception as e:
+        checks.append(("名称收敛", False, str(e)))
+    try:
+        v, r, kk = gui.fit_verdict(32.0, 11.94, 33.9)
+        sp = gui.fit_speed_hint(r, None)
+        checks.append(("适配 32GB@本机", kk == gui.FIT_OK and sp == "45–65", f"{kk} / {sp}"))
+        v2, r2, k2 = gui.fit_verdict(120.0, 11.94, 33.9)
+        checks.append(("适配 120GB@本机", k2 == gui.FIT_NO, f"{k2}"))
+    except Exception as e:
+        checks.append(("适配判断", False, str(e)))
+    try:
+        checks.append(("req_list 数字", gui.req_list({"requests": 42}) == [], ""))
+        checks.append(("req_list 列表", gui.req_list({"requests": [1]}) == [1], ""))
+    except Exception as e:
+        checks.append(("req_list", False, str(e)))
+    try:
+        u = gui.Upstream("http://h", "k")
+        rq = u._req("v1/load")
+        checks.append(("URL 前导斜杠", rq.full_url == "http://h/v1/load", rq.full_url))
+    except Exception as e:
+        checks.append(("URL 前导斜杠", False, str(e)))
+
+    print("\n静态检查:")
+    for name, ok, extra in checks:
+        print(f"  {'✓' if ok else '✗'} {name:<18s} {extra}")
+        if not ok:
+            ERRORS.append((name, extra))
+
+    try:
+        root.destroy()
+    except Exception:
+        pass
+
+    print("\n==== 结果:", "全部通过" if not ERRORS else f"{len(ERRORS)} 项失败", "====")
+    for k, tb in ERRORS:
+        print(f"\n--- {k} ---\n{tb}")
+    return 0 if not ERRORS else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

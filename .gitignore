@@ -14,6 +14,15 @@ config.json
 basalt-diagnostics.txt
 *.tmp
 
+# 本地一次性验证脚本（截图/切换压测，不入库）
+_shot.py
+_ui.py
+_e2e_switch.py
+_live_switch.py
+_switch_test.py
+_*.log
+_*.txt
+
 # 编辑器与系统
 .idea/
 .vscode/
