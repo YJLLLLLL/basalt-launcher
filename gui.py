@@ -249,6 +249,11 @@ STR = {
     "lib.refresh": ("刷新", "Refresh"),
     "lib.updated": ("上次更新 {t}", "Updated {t}"),
     "lib.none": ("没读到模型下载信息", "No download information found"),
+    # 读文档失败时表格里那一行。之前这里引用的 key 在 STR 里**并不存在**
+    # —— tr() 找不到 key 就直接 return key，于是界面上印出那个键名本身，
+    # 还被当成模型名填进"模型"列、详情面板标题、右上角，一共四处。
+    # 用户看到的是一个点号分隔的代码标识符，完全读不懂。
+    "lib.failed": ("读取模型清单失败：{e}", "Could not read the model list: {e}"),
     "lib.copy": ("复制命令", "Copy command"),
     "lib.run": ("在服务器下载", "Download on server"),
     "lib.runAsk": ("在服务器上执行：\n{cmd}\n\n下载会占用磁盘并需要联网，确定继续？", "Run on the server:\n{cmd}\n\nThis needs disk space and network. Continue?"),
@@ -284,6 +289,8 @@ STR = {
     "lib.fit.tight": ("△ 勉强", "△ Tight"),
     "lib.fit.no": ("✗ 不可行", "✗ Too big"),
     "lib.fit.unknown": ("未知", "Unknown"),
+    # 「体积」列缺数时用同一个词，不要一列写杠、一列写字。
+    "lib.unknown": ("未知", "Unknown"),
     "lib.fit.detail": ("显存 {v} GB · 内存 {r} GB · 专家可驻留 {p}% · 预计 {s} tok/s",
                        "VRAM {v} GB · RAM {r} GB · {p}% experts resident · ~{s} tok/s"),
     "lib.local.yes": ("已安装", "Installed"),
@@ -348,8 +355,11 @@ STR = {
     "eng.startCmd": ("启动命令", "Start command"),
     "eng.autoCmd": ("（自动：basalt serve --config 配置文件）", "(auto: basalt serve --config <file>)"),
     "eng.watchdog": ("守护脚本", "Watchdog"),
-    "eng.watchdogHint": ("外部自动拉起引擎的脚本 {p}（本机未启用，不影响这里的启停）",
-                         "{p} — an external script that restarts the engine; not enabled here"),
+    # 这行报的是"停掉守护"的命令（watchdog_stop_cmd）。原来写成"外部自动拉起
+    # 引擎的脚本"，把 stop 命令描述成启动命令，语义正好反了 —— 用户看到
+    # 一个叫 stop-watchdog.bat 的文件配着"自动拉起"的说明，只会更糊涂。
+    "eng.watchdogHint": ("停掉守护脚本用 {p}（本机未启用，不影响这里的启停）",
+                         "{p} stops the watchdog (not enabled here)"),
     "eng.watchdogStop": ("停守护脚本", "Stopping watchdog"),
     "eng.watchdogStart": ("恢复守护脚本", "Resuming watchdog"),
     "eng.killPid": ("结束进程 PID {pid} ({name})", "Killing PID {pid} ({name})"),
@@ -397,14 +407,22 @@ STR = {
                       "The engine runs on a remote server: the launcher can only start/stop a local engine."),
     "svc.noCmd": ("未配置 engine_cmd，顶栏不会出现启停按钮。", "engine_cmd is not configured."),
     "svc.k.conc": ("并发", "Concurrency"),
+    "svc.concOnly": ("{n} 个在处理", "{n} running"),
     # 这一项报的是各槽位 KV 缓存里占着的上下文长度 / 每槽容量。
     # 空闲时不清零（缓存还在），所以要写明是缓存，否则会被读成"正在处理 X"。
     "svc.k.ctx": ("上下文占用（KV 缓存）", "Context in use (KV cache)"),
+    # 引擎没上报容量时只报占用，不写成分数 —— 写 "109k / 0" 是个分母为零的分数
+    "svc.ctxNoCap": ("{n}（引擎未上报容量）", "{n} (capacity not reported)"),
     "svc.k.elastic": ("弹性 KV 上限", "Elastic KV"),
     "svc.k.vision": ("图像输入", "Vision"),
     "svc.k.struct": ("结构化输出", "Structured output"),
     "svc.k.dialects": ("协议", "Dialects"),
-    "svc.k.cache": ("缓存上限", "Cache max"),
+    # 「缓存上限」报的是引擎可缓存的 KV 总量上限（cache_max_tokens），
+    # 与上面「上下文占用（KV 缓存）」和「弹性 KV 上限」说的都是 KV，
+    # 但三者不是同一件事：占用是**现在用了多少**，弹性上限是**单槽能涨到多少**，
+    # 这个数是**所有槽加起来最多能缓存多少**。原来只写「缓存上限」，
+    # 三个数值并排都带 256k，读者以为它们是重复显示的同一个参数。
+    "svc.k.cache": ("KV 缓存总量上限", "KV cache total"),
     "svc.k.last": ("上次计时", "Last timings"),
     "svc.k.draft": ("草稿接受率", "Draft accept"),
     "svc.queued": ("排队", "queued"),
@@ -462,13 +480,21 @@ STR = {
     # 否则用户会以为是两个不同的模型。
     "models.rawId": ("id：{v}", "id: {v}"),
     "models.none": ("引擎没有返回模型列表", "The engine returned no models"),
-    "models.hint": ("同一引擎同时只加载一个模型。切换时引擎自己换权重（约 19 秒，配置里有两个模型时"
-                    "实测稳定）；若换不动，启动器会重启引擎只加载目标模型（约 25 秒）。"
-                    "开机加载哪个模型，由引擎配置里 models 的第一条决定 —— 点行右边的「设为启动模型」即可改。",
+    # "19 秒" / "25 秒" 用不换行空格（\u00a0）把数字和单位绑住：
+    # 这行在 920px 处硬换行，普通空格会被当成断点，实测断成了"（约 19" +
+    # "秒，配置里…"—— 数字和单位分到两行，读起来像两个数。
+    # 换行用 \n 手动控制，不靠 wraplength 自动折。
+    # 自动折行会在任意空格处断开，实测断成"（约" + "19 秒" —— 数字被推到
+    # 行首、括号留在行尾，读起来像两个不相干的片段。
+    "models.hint": ("同一引擎同时只加载一个模型。切换时引擎自己换权重（约\u00a019\u00a0秒，"
+                    "配置里有两个模型时实测稳定）；\n"
+                    "若换不动，启动器会重启引擎只加载目标模型（约\u00a025\u00a0秒）。"
+                    "开机加载哪个模型，由引擎配置里 models 的第一条决定 ——\n"
+                    "点行右边的「设为启动模型」即可改。",
                     "One model is loaded at a time. A switch swaps the weights in place (~19s, stable with two "
-                    "models configured); if that fails the launcher restarts the engine on the target model "
-                    "(~25s). The model listed first in the engine config is the one loaded at startup — use "
-                    "「boot」 on a row to change that order."),
+                    "models configured);\nif that fails the launcher restarts the engine on the target model "
+                    "(~25s). The model listed first in the engine config is the one loaded at startup —\n"
+                    "use 「boot」 on a row to change that order."),
     "models.boot": ("设为启动模型", "Set as startup"),
     "models.bootTag": ("启动时加载", "Loads at startup"),
     "models.bootAsk": ("把 {m} 设为开机加载的模型？\n\n"
@@ -514,7 +540,7 @@ STR = {
     "models.vision": ("图像", "Vision"),
     "models.ctx": ("上下文 {n}", "Context {n}"),
     "models.reasoning": ("推理 {n} 档", "{n} reasoning levels"),
-    "models.status.loaded": ("已加载", "Loaded"),
+    "models.status.loaded": ("已加载 · 当前", "Loaded · current"),
     "models.status.loading": ("加载中", "Loading"),
     "models.status.starting": ("启动中", "Starting"),
     "models.status.failed": ("加载失败", "Load failed"),
@@ -541,11 +567,19 @@ STR = {
                      "{s} s, {n} new tok"),
     # 超长 prompt（>32k）的单次预填吞吐远高于日常，必须标出来源，
     # 否则用户会拿这个极限值去估"发一句话要等多久"。
-    "ov.preLong": ("{n} tok 一次灌入，用 {s} s · 单次值", "{n} tok in one batch, {s} s · single shot"),
-    "ov.preLongS": ("{n} tok 一次灌入 · 单次值", "{n} tok in one batch · single shot"),
-    "ov.bulk": ("{n} tok 一次灌入 · 单次值", "{n} tok one batch · single shot"),
+    "ov.preLong": ("{n} tok 一次读完用 {s} s · 单次值", "{n} tok in one pass, {s} s · single shot"),
+    "ov.preLongS": ("{n} tok 一次读完 · 单次值", "{n} tok in one pass · single shot"),
+    "ov.bulk": ("{n} tok 一次读完 · 单次值", "{n} tok one pass · single shot"),
     "ov.bulkLong": ("{n} tok / {s} s，单次值", "{n} tok in {s} s, one-shot"),
-    "ov.preNoFresh": ("上次 {s} s 灌 {n} tok，首字 {t} s", "last: {n} tok / {s} s, first token {t} s"),
+    # "灌"字在小字号下和"漫"几乎分不清（实测截图里被读成"上次 3 s 漫 11k tok"，
+    # 语义完全走偏）。改成不用生僻字的说法：直接讲"读了 N tok 用了 S 秒"。
+    #
+    # 措辞必须压在格子宽度内：这一格可用宽度只有 cw-14 ≈ 175px（13 号字），
+    # 原来写"上次读了 11k tok 用 3 s · 首字 1.2 s"共 198px，被 fit_text 截成
+    # 「上次读了 11k tok 用 3 s · 首…」—— 砍掉的正好是"首字几秒"这个唯一
+    # 还能提供新信息的数（tok 数和总秒数在主值/趋势卡里都有）。
+    # 现在把冗余的"上次"和"读了…用…s"压到最短，只保住首字。
+    "ov.preNoFresh": ("{n} tok，首字 {t} s", "{n} tok, first {t} s"),
     "ov.win60": ("近 60 秒", "last 60 s"),
     "ov.win60t": ("60 s 前", "60 s ago"),
     "ov.wait": ("等待数据", "Waiting for data"),
@@ -588,8 +622,12 @@ STR = {
     "ov.mapHeat": ("实心 = 最近 1 秒被路由，越深越热", "filled = routed in the last second"),
     "ov.mapLegend": ("共 {n} 格",
                      "{n} cells"),
-    "ov.mapScanned": ("{t} 个专家 · 共 {n} 格",
-                      "{t} experts · {n} cells"),
+    # 「10240 专家 · 共 576 格」两个数字并排却没有说明它们的关系，
+    # 读者会去数图上的点，发现只有 400 多个，以为图画漏了。
+    # 必须把「专家被聚合成格」这层讲出来：上亿参数量级的 MoE 有上万个专家，
+    # 一个屏幕画不下，所以按层序把每 17.8 个专家合成一格。
+    "ov.mapScanned": ("{t} 个专家聚合在 {n} 格里（每格约 {per} 个）",
+                      "{t} experts aggregated into {n} cells (~{per} each)"),
     "ov.mapLess": ("少", "less"),
     "ov.mapMore": ("多", "more"),
     "ov.splitHint": ("发送一次请求后显示分流构成", "Send one request to see the split"),
@@ -627,11 +665,22 @@ STR = {
     "slots.slot": ("槽位 {n}", "Slot {n}"),
     "slots.busy": ("运行中", "Busy"),
     "slots.idle": ("空闲", "Idle"),
+    # 空闲但上下文/草稿还有数：那是上一轮留下的，必须说清来源，
+    # 否则"空闲"配"上下文 15k"读起来像自相矛盾。
+    "slots.kept": ("空闲 · 保留下轮", "Idle · kept"),
     "slots.context": ("上下文", "Context"),
     "slots.lookups": ("专家查找", "Expert lookups"),
+    # 空闲槽位没有 hit 数据时不能印「显存 0% · 对卡 0% · 内存 0%」：
+    # 三个 0 并排会被读成"每次查找全部落空"，真相是"这个槽位还没查过"。
+    "slots.noLookup": ("这个槽位还没有查找记录", "No lookups on this slot yet"),
     "slots.drafts": ("草稿", "Drafts"),
+    # 同理，草稿 0 / 0 是分母为零的分数，读起来像算错了。
+    "slots.noDraft": ("还没起草稿", "No drafts yet"),
     "slots.output": ("生成", "Output"),
-    "slots.accept": ("按草稿位置的接受率", "Acceptance by draft position"),
+    # 柱高是"在这几个值里谁高谁低"，不是"从 0 开始的百分比"——
+    # 图注必须把读数依据（柱上数字）说出来，否则会被误读成绝对刻度。
+    "slots.accept": ("按草稿位置的接受率（数字为准，柱高只示高低）",
+                     "Acceptance by draft position (numbers are exact; bar height shows rank)"),
     "slots.accepted": ("接受 {p}%", "accept {p}%"),
     "slots.avgWindow": ("平均窗口 {n}", "avg window {n}"),
     "slots.ttft": ("首字 {n}s", "TTFT {n}s"),
@@ -697,7 +746,14 @@ STR = {
     "hw.cpuRam": ("处理器与内存", "CPU and memory"),
     "hw.cpu": ("处理器占用", "CPU load"),
     "hw.ram": ("内存 ", "RAM "),
-    "hw.disk": ("磁盘读取 {v} MB/s · 空闲显存 {f}", "Disk read {v} MB/s · free VRAM {f}"),
+    # 磁盘读取与空闲显存拆成两条：两项各自都可能缺失，拼成一句就会出现
+    # "磁盘读取 12.3 MB/s · 空闲显存 –" 这种半截话。缺哪项就不写哪项。
+    # 标"当前"：右边紧跟着一张 60 秒历史柱状图，两者时间尺度不同。
+    # 原来只写"磁盘读取 0.0 MB/s"配一张有起伏的图，读者会以为
+    # "明明是 0，图上怎么有柱子"—— 0.0 是这一刻的瞬时值，
+    # 柱子是过去 60 秒的取速率，不标清楚就成了一处自相矛盾。
+    "hw.diskRead": ("磁盘读取 {v} MB/s（当前）", "Disk read {v} MB/s (now)"),
+    "hw.vramFree": ("空闲显存 {f}", "Free VRAM {f}"),
     "hw.disk60": ("最近 60 秒读取速率", "Read rate, last 60 s"),
     "hw.util60": ("利用率 · 最近 60 秒", "Utilization · last 60 s"),
     # 纵轴自适应时必须把上限写出来，否则"曲线突然变陡"会被误读成负载升高。
@@ -727,6 +783,18 @@ STR = {
     "req.th.state": ("状态", "State"),
     "req.th.prompt": ("提示", "Prompt"),
     "req.th.cached": ("缓存", "Cached"),
+    # 记录表的状态列。引擎发来的是英文枚举，必须翻过来 —— 列宽 78px，
+    # 直接印 completed 还会被截成 "complete"。
+    "req.st.done": ("已完成", "Done"),
+    "req.st.running": ("生成中", "Running"),
+    "req.st.queued": ("排队中", "Queued"),
+    "req.st.reading": ("读取中", "Reading"),
+    "req.st.error": ("失败", "Failed"),
+    "req.st.cancelled": ("已取消", "Cancelled"),
+    # 引擎把「没走完生成就结束」的请求也标成 completed（实测 16 条
+    # usage 为空、时长 0.01–0.02 s、predicted_n=0）。界面上直接写
+    # 「已完成」会与右侧空白的回答面板打架，改用这个更准确的词。
+    "req.st.aborted": ("未产出", "No output"),
     "req.th.out": ("输出", "Output"),
     "req.th.rate": ("速率", "Rate"),
     "req.th.ttft": ("首字", "TTFT"),
@@ -743,11 +811,18 @@ STR = {
     "req.cutShort": ("请求主体被截断，无法作为对话阅读；原文见「请求」页。",
                      "The request body was cut short, so it can't be read as a conversation; see Request."),
     "req.noTools": ("此请求未提供工具。", "This request offered no tools."),
+    "req.toolsN": ("已提供 {n} 个工具（详见「工具」栏）",
+                   "{n} tools offered (see the Tools tab)"),
     "req.noToolCalls": ("没有工具调用。", "No tool calls."),
     "req.prompt": ("提示词", "Prompt"),
     "req.thinking": ("思考", "Thinking"),
     "req.answer": ("回答", "Answer"),
     "req.foot": ("{n} / {cap} 条记录保留在服务器内存中", "{n} of {cap} records kept on the server"),
+    "req.noStats": ("上游未上报这批请求的耗时与 token 统计，故各列为空。"
+                    "请求本身已正常完成，详细内容可在右侧查看。",
+                    "The upstream did not report timings or token counts for these "
+                    "requests, so those columns are blank. The requests themselves "
+                    "completed; open one on the right to read its content."),
 
     "logs.live": ("实时 · {n} 行", "Live · {n} lines"),
     # 权重分配逐块日志折叠后的替代行（一次加载几百条，全显示等于刷屏）
@@ -755,6 +830,7 @@ STR = {
                        "Per-block weight allocation collapsed · {n} lines"),
     "logs.empty": ("（暂无日志：已清空，或引擎刚启动还没有输出）",
                    "(No log lines yet: cleared, or the engine just started)"),
+    "logs.repeat": (" ×{n}", " ×{n}"),
     "logs.connecting": ("连接中", "Connecting"),
     "logs.all": ("全部", "All"),
     "logs.warn": ("警告及以上", "Warnings"),
@@ -774,6 +850,7 @@ STR = {
     "chat.stop": ("停止", "Stop"),
     "chat.new": ("新对话", "New chat"),
     "chat.hint": ("Ctrl+Enter", "Ctrl+Enter"),
+    "chat.ph": ("输入消息，Ctrl+Enter 发送", "Type a message, Ctrl+Enter to send"),
     "chat.attach": ("附件", "Attach"),
     "chat.clearAttach": ("清空附件", "Clear files"),
     "chat.export": ("导出", "Export"),
@@ -797,8 +874,11 @@ STR = {
     "chat.stat": ("{rate} tok/s · {n} tok · TTFT {ttft} ms", "{rate} tok/s · {n} tok · TTFT {ttft} ms"),
 
     "bench.title": ("基准测试", "Benchmark"),
-    "bench.intro": ("对已加载的模型运行一次四个固定提示。已关闭思考。顺序固定，不可只跑其中一项。",
-                    "Runs four fixed prompts against the loaded model, once. Thinking is off. The order is fixed."),
+    "bench.intro": ("对已加载的模型运行一次四个固定提示。已关闭思考。顺序固定，不可只跑其中一项。"
+                    "整轮约 1–3 分钟（含预填充 16K），期间模型不能应答其它请求。",
+                    "Runs four fixed prompts against the loaded model, once. Thinking is off. "
+                    "The order is fixed. About 1–3 min including the 16K prefill; "
+                    "the model can't answer other requests meanwhile."),
     "bench.model": ("模型", "Model"),
     "bench.gpu": ("GPU", "GPU"),
     "bench.run": ("运行", "Run"),
@@ -888,7 +968,13 @@ STR = {
 def tr(key, **kw):
     pair = STR.get(key)
     if not pair:
-        return key
+        # 找不到 key 绝不能把 key 本身印到界面上 —— 实测踩过：
+        # 模型库读文档失败时页面印出了那个键名本身（点号分隔的标识符），
+        # 还被当成模型名填进表格、详情标题、右上角一共四处，像程序崩了。
+        # 这里退回一个中性占位；开发期用 STRICT_I18N 环境变量把漏 key 暴露出来。
+        if os.environ.get("STRICT_I18N"):
+            raise KeyError(f"missing i18n key: {key}")
+        return "–"
     s = pair[0] if LANG == "zh" else pair[1]
     if kw:
         try:
@@ -1253,6 +1339,20 @@ def num(v, d=0):
     return "–" if not isinstance(v, (int, float)) else f"{v:.{d}f}"
 
 
+def sv(v, d="–"):
+    """安全取值：字段缺失时给破折号，绝不把 Python 的 None 拼进界面。
+
+    引擎不同版本上报的字段不一样（本机实测就缺 sm_clock / power_limit /
+    cores / cuda / pcie_gen 等），直接 f"{g.get('sm_clock')}" 会在界面上
+    印出 "SM None MHz"、"None / None · None · CUDA None"、
+    "PCIe None/Nnone xNone" —— 那是实现细节泄漏给用户，读起来像程序坏了。
+    凡是"字段 → 直接拼进字符串"的地方一律走这里。
+    """
+    if v is None or v == "":
+        return d
+    return str(v)
+
+
 def kt(n):
     if n is None:
         return "–"
@@ -1276,6 +1376,31 @@ def mib(m):
 def hms(t):
     d = time.localtime(t)
     return f"{d.tm_hour:02d}:{d.tm_min:02d}:{d.tm_sec:02d}"
+
+
+# 引擎的状态枚举 → i18n key。中文界面里直接印 completed / running，
+# 用户第一反应是"这是不是没翻译完"；而且列宽只有 78px，completed 会被
+# 截成 "complete" —— 连英文都不是个词。
+_MON_STATE = {
+    "completed": "req.st.done",
+    "done": "req.st.done",
+    "finished": "req.st.done",
+    "running": "req.st.running",
+    "queued": "req.st.queued",
+    "reading": "req.st.reading",
+    "error": "req.st.error",
+    "cancelled": "req.st.cancelled",
+    "canceled": "req.st.cancelled",
+}
+
+
+def _mon_state_txt(state):
+    """把引擎的状态枚举翻成界面用词；未知状态原样给出，不吞掉。"""
+    s = (state or "").strip().lower()
+    if not s:
+        return "–"
+    key = _MON_STATE.get(s)
+    return tr(key) if key else state
 
 
 def dur(seconds):
@@ -1538,8 +1663,15 @@ def round_outline(cv, x1, y1, x2, y2, r, color, width=1):
                       style="arc", outline=color, width=width)
 
 
-def seg_bar(cv, x, y, w, h, segs, track=C.FILL2):
-    """多段横向条：整体是胶囊，只有最外两端收圆角。segs = [(占比, 颜色), ...]"""
+def seg_bar(cv, x, y, w, h, segs, track=C.SEP2):
+    """多段横向条：整体是胶囊，只有最外两端收圆角。segs = [(占比, 颜色), ...]
+
+    轨道色用 SEP2 而不是 FILL2：FILL2 与分隔线同灰度（1.27 vs 1.26），
+    槽位页「专家查找 显存 89% · 对卡 0% · 内存 11%」这条里"对卡 0%"
+    根本画不出蓝段，剩下的橙段又极短，整根的末端与上方分隔线糊在一起。
+    换成 SEP2 后，未被任何段覆盖的部分会显出一截浅灰凹槽，
+    读者才看得出"这条没占满"。
+    """
     pill(cv, x, y, w, h, track)
     vis = [(min(f, 1.0), c) for f, c in segs if f > 0]
     if not vis:
@@ -1664,10 +1796,23 @@ def bars(cv, x, y, w, h, data, color):
     mx = max(max(vals), 1e-9)
     n = len(vals)
     bw = max(1.0, w / n)
+    # 长尾分布要压缩量程，否则一根尖峰把其余全按成 1px。
+    # 实测磁盘读取的 60 秒历史：一根 5 MB/s 的峰，其余 50 多根都在
+    # 0.01 MB/s 量级 —— 线性映射下它们全都只有 1.5px，排成一条虚线，
+    # 看着像"数据采集中断了"。平方根映射能保留相对高低
+    # （0.01 与 0.1 仍差 3 倍高度），又不让尖峰独占整个纵轴。
+    # 只在动态范围真的很大时才启用（>50 倍），正常数据仍走线性，
+    # 避免无谓地改变已有图形的读数习惯。
+    _pos = [v for v in vals if v > 0]
+    _dyn = (mx / min(_pos)) if _pos else 1.0
+    _sq = _dyn > 50
     for i, v in enumerate(vals):
-        bh = h * min(max(v / mx, 0), 1)
-        if bh < 1:
+        # 零值不画（本来就该是空的），非零值必须有可见高度。
+        if v <= 0:
             continue
+        _rel = min(max(v / mx, 0), 1)
+        bh = h * (_rel ** 0.5 if _sq else _rel)
+        bh = max(bh, 1.5)
         if bw >= 6:
             round_rect(cv, x + i * bw, y + h - bh, x + (i + 1) * bw - 2, y + h, min(bw / 2 - 1, 3), color)
         else:
@@ -1680,7 +1825,18 @@ def hbar(cv, x, y, w, h, segs):
 
 
 def meter(cv, x, y, w, pct, color=C.BLUE, h=6):
-    pill(cv, x, y, w, h, C.FILL2)
+    """进度条：浅色轨道 + 实色填充。
+
+    轨道必须用 SEP2 而不是 FILL2。实测两色与白卡片的对比度：
+        FILL2 #E4E4E8 → 1.27:1
+        SEP  （分隔线） #E5E5EA → 1.26:1
+    两者几乎同一个灰度 —— 于是"6px 高的进度条轨道"和"1px 的分隔线"在
+    界面上分不出来。槽位页「上下文 15k/256k · 6%」的那条只剩一小段蓝线时，
+    整根轨道连同分隔线糊成一片，读者以为那是分隔线的左端加粗了。
+    SEP2（#C6C6C8，1.71:1）能在白底上画出明确的凹槽感，同时仍比任何
+    数据色浅，不会跟填充抢注意力。
+    """
+    pill(cv, x, y, w, h, C.SEP2)
     ww = w * min(max(pct, 0), 1)
     if ww > 0:
         pill(cv, x, y, max(ww, h), h, color)
@@ -1726,6 +1882,31 @@ def fit_text(text, maxw, size=12):
     while s and tw(s + "…", size) > maxw:
         s = s[:-1]
     return s + "…"
+
+
+# 引擎每秒打一遍的"心跳"行，对判断故障没有价值，却会把真正的日志冲走。
+# 实测一次视觉预处理会让引擎连续输出 16 行以上
+#   images=14 videos=0 image_tokens=924 vision_mode=dynamic media_ms=16.0
+# 几十秒内「日志」页就只剩这一种噪音，用户想找的加载/报错信息全被挤出去了。
+# 只按**整行特征**匹配，不用"包含"以免误伤真正带这些字段的错误行。
+_LOG_NOISE = re.compile(
+    r"^\s*(?:\d\d-\d\d \d\d:\d\d:\d\d\s+)?"
+    r"(?:srv\s+)?images=\d+\s+videos=\d+\s+image_tokens=\d+"
+    r"|^\s*(?:srv\s+)?live\s*\|",
+    re.I)
+
+
+def _drop_noise(lines):
+    """滤掉高频心跳行；其余原样返回。空列表时返回空，不制造额外开销。"""
+    if not lines:
+        return lines
+    out = []
+    for ln in lines:
+        msg = ln.get("msg") if isinstance(ln, dict) else str(ln)
+        if msg and _LOG_NOISE.match(msg):
+            continue
+        out.append(ln)
+    return out
 
 
 def _bulk_sub(n, ms):
@@ -2924,11 +3105,13 @@ class App:
     def btn(self, parent, text, cmd, kind="secondary"):
         return Btn(parent, text, cmd, kind=kind)
 
-    def field(self, parent, placeholder=None, width=None, pad=10):
+    def field(self, parent, placeholder=None, width=None, pad=10, h=30):
         """圆角输入框：白底 + 发丝描边 + 原生 Entry。
 
         pad 可调小，用于表格里需要精确控制列宽的场合（RCard 默认 pad=16 会把
         Entry 撑到自然宽度，导致设了 width 也不生效）。
+        h 默认 30（表格/表单里的标准行高，与 btn 的实际渲染高度一致）。
+        需要与更高的按钮并排时才传更大的值。
         """
         box = RCard(parent, pad=pad, fill=C.CARD, radius=8, outline=C.SEP2)
         e = tk.Entry(box.inner, bg=C.CARD, fg=C.TEXT, font=F(13), relief="flat", bd=0,
@@ -2941,11 +3124,11 @@ class App:
             # 高度不能再写死 30 再减去 2*pad：调用方传 pad=10 时内腔只剩 10px，
             # 13 号字（约 20px）会被垂直裁掉一半 —— 实测「反分词」输入框里的
             # 占位文字只露出上半截。
-            # 正确做法：卡片总高固定 30（与其它控件同一行高），**压缩 pad**
-            # 让内腔至少 22px；不能反过来加高卡片，否则表格行高会被顶开。
-            _pad = min(pad, max(0, (30 - 22) // 2))
-            inner_h = 30 - 2 * _pad
-            box.configure(width=P(width), height=P(30))
+            # 正确做法：卡片总高固定为 h，**压缩 pad** 让内腔至少 22px；
+            # 不能反过来加高卡片，否则表格行高会被顶开。
+            _pad = min(pad, max(0, (h - 22) // 2))
+            inner_h = h - 2 * _pad
+            box.configure(width=P(width), height=P(h))
             box.grid_propagate(False)
             box.grid_rowconfigure(0, minsize=P(inner_h))
             box.grid_columnconfigure(0, minsize=P(width - 2 * _pad))
@@ -3216,7 +3399,9 @@ class App:
         # 模型 ID 最长也就四十几字符，输入框拉满整行既难看、也让"添加"按钮
         # 离得老远。用 field 自带的固定宽度（内部会关掉几何传播），
         # 不能在 pack 之后改 width —— RCard 的 grid 会把 Entry 重新压成 1 字符。
-        self.models_in = self.field(row, placeholder=tr("models.addHint"), width=320)
+        # 400 是实测"qwen4-35b-a3b-abliterated"（26 字符）加余量的宽度，
+        # 320 时占位提示会被截成"填模型 ID，如 qwen4-35b-a…"。
+        self.models_in = self.field(row, placeholder=tr("models.addHint"), width=400)
         self.models_in.pack(side="left", padx=(P(G.S3), P(G.S2)))
         self.models_in.entry.bind("<Return>", lambda _e: self.model_add_manual())
         self.btn(row, tr("models.addBtn"), self.model_add_manual, "primary").pack(side="left")
@@ -3371,6 +3556,11 @@ class App:
         elif m and m.get("asleep"):
             st_txt, st_col = tr("models.status.asleep"), C.INDIGO
         elif st == "loaded":
+            # 「已加载」= 此刻正在跑的模型。同一行右侧还有个「● 启动时加载」，
+            # 两者读起来像同一个意思，实测容易被当成"已经设过了"。
+            # 这里补一个"当前"限定，把两者分开：
+            #   已加载·当前  →  现在跑的就是它
+            #   ● 启动时加载  →  下次开机自动跑它
             st_txt, st_col = tr("models.status.loaded"), C.GREEN_T
         elif st == "starting":
             st_txt, st_col = tr("models.status.starting"), C.ORANGE_T
@@ -3906,23 +4096,37 @@ class App:
         split.grid_columnconfigure(1, minsize=P(right_w), weight=0)
 
         wrap = RCard(split, pad=8)
-        wrap.grid(row=0, column=0, sticky="nsew", padx=(0, P(G.S3)))
+        # sticky="n"，不是 "nsew"：左右两栏内容高度本来就不一样（表格 11 行、
+        # 详情面板七八个字段），nsew 会让两栏互相拉齐到较高者的高度，
+        # 矮的那栏就把差额摊成自己的空白 —— 实测表格被拉到 499px，
+        # 多出的 125px 全在最后一行下面，看着像没加载完。
+        # 顶对齐后各栏按自己的内容高度画，短的那栏下方直接是页面背景。
+        wrap.grid(row=0, column=0, sticky="n", padx=(0, P(G.S3)))
         cols = ("model", "local", "size", "fit", "speed")
         self.lib_tv = ttk.Treeview(wrap.inner, columns=cols, show="headings", height=11,
                                    selectmode="browse")
         # 列宽：模型列弹性填充剩余空间，其余固定。不要用 <Configure> 回调去重算——
         # 那个回调在控件尚未完成布局时会拿到错误宽度，把表格压塌。
-        for c, k, w, anchor, stretch in (("model", "lib.col.model", 246, "w", True),
+        # 「预计解码」给 96 而不是 82：内容是 "~45-65 t/s" 这种十来个字符，
+        # 82 时实测被切成了 "~45-65 t/"，末尾的 s 掉到格子外面 ——
+        # 一个单位被切掉半边比整列省略号更难看，也更难猜。
+        # 「适配」给 74：中文表头"适配"两个字加上对勾图标正好到边。
+        for c, k, w, anchor, stretch in (("model", "lib.col.model", 226, "w", True),
                                          ("local", "lib.col.local", 72, "center", False),
                                          ("size", "lib.col.size", 96, "e", False),
-                                         ("fit", "lib.col.fit", 66, "center", False),
-                                         ("speed", "lib.col.speed", 82, "center", False)):
+                                         ("fit", "lib.col.fit", 74, "center", False),
+                                         ("speed", "lib.col.speed", 98, "center", False)):
             self.lib_tv.heading(c, text=tr(k), anchor=anchor)
             self.lib_tv.column(c, width=P(w), anchor=anchor, stretch=stretch)
         sb = ttk.Scrollbar(wrap.inner, orient="vertical", command=self.lib_tv.yview)
         self.lib_tv.configure(yscrollcommand=sb.set)
-        # 不 expand：表格高度由 height 决定，让它自己撑开而不是分配剩余空间
-        self.lib_tv.pack(side="left", fill="both")
+        # 表格高度由 height（行数）决定，不要 fill="both"。
+        # 实测：请求高度 374px（11 行×30 + 表头 44），但父容器（wrap.inner 的
+        # grid + RCard 的 Canvas）比它高，fill="both" 就把表格硬拉到 499px ——
+        # 多出的 125px 是表格自己的空白底色，看起来像"内容没加载完"。
+        # 只 fill="x" 时表格保持请求高度，但 grid 默认会把它居中，
+        # 于是白边从下面跑到上面 —— 所以还要 anchor="n" 钉在上沿。
+        self.lib_tv.pack(side="left", fill="x", anchor="n")
         sb.pack(side="right", fill="y")
         self.lib_tv.bind("<<TreeviewSelect>>", self._lib_select)
         # Treeview 会吃掉滚轮事件，这页本身已是滚动容器，转发给外层画布更符合预期
@@ -3936,9 +4140,9 @@ class App:
         # 已安装只做极浅底色区分，不用 FILL（比卡片深，会压掉前景色的可读性）
         self.lib_tv.tag_configure("installed", background="#F7F7FA")
 
-        # ---- 右侧详情面板
+        # ---- 右侧详情面板（同样顶对齐，理由见左栏 wrap.grid 处的注释）
         self.lib_panel = RCard(split)
-        self.lib_panel.grid(row=0, column=1, sticky="nsew")
+        self.lib_panel.grid(row=0, column=1, sticky="n")
         pi = self.lib_panel.inner
         self.lib_p_name = tk.Label(pi, text=tr("lib.pickHint"), bg=C.CARD, fg=C.TEXT3,
                                    font=F(15, "bold"), anchor="w", justify="left",
@@ -3982,11 +4186,17 @@ class App:
         bl = tk.Frame(bar, bg=C.BG)
         bl.pack(fill="x", pady=(P(G.S1), 0))
         self.lib_brow = bl
+        # 三个按钮是同一组并列操作（复制命令 / 在服务器下载 / 查看文档），
+        # 视觉权重必须一致。原来分别是 secondary / primary / plain ——
+        # 三种样式并排，读者会以为只有蓝色那个"是该点的"，而另外两个
+        # 一个像普通按钮、一个像纯文字链接，语义完全乱掉。
+        # 统一成 secondary：这一页的主操作是上面的「刷新」与列表本身，
+        # 底部这行只是选中某个模型后可以做的事，不该抢焦点。
         self.lib_b_copy = self.btn(bl, tr("lib.copy"), self.lib_copy, "secondary")
         self.lib_b_copy.pack(side="left")
-        self.lib_b_run = self.btn(bl, tr("lib.run"), self.lib_run, "primary")
+        self.lib_b_run = self.btn(bl, tr("lib.run"), self.lib_run, "secondary")
         self.lib_b_run.pack(side="left", padx=(P(G.S2), 0))
-        self.lib_b_doc = self.btn(bl, tr("lib.openDoc"), self.lib_open_doc, "plain")
+        self.lib_b_doc = self.btn(bl, tr("lib.openDoc"), self.lib_open_doc, "secondary")
         self.lib_b_doc.pack(side="left", padx=(P(G.S2), 0))
 
         # ---- 精确拉取：只做"我知道要下哪个"，不做列表浏览
@@ -4164,8 +4374,8 @@ class App:
                                  "ctx": ctx_row.get(i, "").split(";")[0][:28],
                                  "cmd": cmd, "doc": page})
         except Exception as e:
-            rows = [{"model": tr("models.failed", e=str(e)), "arch": "", "ctx": "",
-                     "cmd": "", "doc": ""}]
+            rows = [{"model": tr("lib.failed", e=str(e)), "arch": "", "ctx": "",
+                     "cmd": "", "doc": "", "_err": True}]
         self.lbq.put(("rows", rows))
 
     def _lib_done(self, rows):
@@ -4198,7 +4408,9 @@ class App:
             # 免得同一列里"2-"（缺数）与"~21.7 GB"（猜的）混在一起分不清。
             # 单位写 GiB：文件里是 34,384,266,513 字节，按 1024³ 除得 32.0，
             # 按 1000³ 除得 34.4 —— 只写 "GB" 会让人以为数字算错了。
-            sz = "–"
+            # 缺数写"未知"而不是破折号：同一行里「适配」已经写的是"未知"，
+            # 两列一个写杠一个写字，读起来像两种不同性质的缺失。
+            sz = tr("lib.unknown")
             if r.get("size"):
                 sz = ("~" if r.get("est") else "") + f"{r['size']:.1f} GiB"
             self.lib_tv.insert("", "end", iid=str(i), tags=tuple(tags), values=(
@@ -4208,6 +4420,15 @@ class App:
                 fit_txt.get(r.get("fit"), tr("lib.fit.unknown")),
                 speed_txt))
         self.lib_stat.configure(text=tr("lib.updated", t=hms(self.lib_at)) if self.lib_at else "")
+        # 表格高度按行数收：写死 height=11 时只有 9 个模型就空出两行白，
+        # 卡片底下像被截断了一块。上下限控制在 3…14 行，太少显得空、
+        # 太多会把下面的命令与按钮挤出可视区。
+        try:
+            _n = max(3, min(14, len(self.lib_merged)))
+            if int(self.lib_tv.cget("height")) != _n:
+                self.lib_tv.configure(height=_n)
+        except Exception:
+            pass
         # 默认选中第一行。之前不选，右侧面板就整片显示"—"，用户看到的
         # 是"一大片空白"—— 明明有内容，只是没被触发。
         if self.lib_merged and not self.lib_tv.selection():
@@ -4565,15 +4786,19 @@ class App:
         # 1) 服务状态
         s1 = section(tr("svc.status"))
         row = tk.Frame(s1, bg=C.CARD)
-        row.pack(fill="x", pady=(0, P(G.S2)))
+        row.pack(fill="x")
         self.svc_chip_box = tk.Frame(row, bg=C.CARD)
         self.svc_chip_box.pack(side="left")
         self.svc_head = tk.Label(row, text="–", bg=C.CARD, fg=C.TEXT, font=F(20, "bold"), anchor="w")
         self.svc_head.pack(side="left", padx=(P(G.S2), 0))
         self.svc_up = tk.Label(row, text="", bg=C.CARD, fg=C.TEXT2, font=F(13), anchor="w")
         self.svc_up.pack(side="left", padx=(P(G.S3), 0))
+        # 进度行只在**有内容时**才 pack。
+        # 这一行平时是空的（服务就绪、没有加载进度），但仍占着 pady 与行高，
+        # 于是「服务状态」这张只有一行字的卡片底部空出约 55px ——
+        # 看着像内容没加载完。与基准页两张卡片之间那处空档同一个成因。
         self.svc_prog = tk.Label(s1, text="", bg=C.CARD, fg=C.TEXT2, font=F(13), anchor="w")
-        self.svc_prog.pack(fill="x")
+        self.svc_prog_packed = False
 
         # 2) 运行时
         s2 = section(tr("svc.runtime"))
@@ -4728,27 +4953,38 @@ class App:
         up_s = st.get("uptime_s")
         self.svc_up.configure(text=tr("svc.uptime", t=dur(up_s)) if up_s else "")
 
-        # 进度：加载百分比，或读取提示词的实时进度
+        # 进度：加载百分比，或读取提示词的实时进度。
+        # 空字符串时把这一行拆掉（pack_forget），不要留一条空高度 ——
+        # 详见 _page_svc 里 svc_prog_packed 的说明。
+        _prog_txt = ""
         if loading and pct is not None:
-            self.svc_prog.configure(text=tr("svc.loading", p=round(pct)))
+            _prog_txt = tr("svc.loading", p=round(pct))
         elif live.get("state") == "reading" or live.get("phase") == "prefill":
             pt = live.get("prompt_tokens") or 0
             ctx = st.get("cache_max_tokens") or hl.get("max_context") or 0
             pct2 = (pt / ctx * 100) if ctx else 0
-            self.svc_prog.configure(
-                text=f"{tr('svc.reading')}  {kt(pt)}" + (f" / {kt(ctx)}  ({pct2:.0f}%)" if ctx else ""))
+            _prog_txt = (f"{tr('svc.reading')}  {kt(pt)}"
+                         + (f" / {kt(ctx)}  ({pct2:.0f}%)" if ctx else ""))
         elif live.get("state") == "generating":
-            self.svc_prog.configure(
-                text=f"{tr('top.generating')}  {num(live.get('tok_s'), 1)} tok/s  ·  "
-                     f"{kt(live.get('generated') or 0)} tok  ·  {num(live.get('elapsed_s'), 1)} s")
-        else:
-            self.svc_prog.configure(text="")
+            _prog_txt = (f"{tr('top.generating')}  {num(live.get('tok_s'), 1)} tok/s  ·  "
+                         f"{kt(live.get('generated') or 0)} tok  ·  {num(live.get('elapsed_s'), 1)} s")
+        self.svc_prog.configure(text=_prog_txt)
+        if _prog_txt and not self.svc_prog_packed:
+            self.svc_prog.pack(fill="x", pady=(P(G.S2), 0))
+            self.svc_prog_packed = True
+        elif not _prog_txt and self.svc_prog_packed:
+            self.svc_prog.pack_forget()
+            self.svc_prog_packed = False
 
         con = st.get("concurrency") or {}
+        # serving 缺失时原本会印出 "0 / –" —— 一个带破折号的分母。
+        # 分母未知就只报"在跑几个"，不硬凑成分数形式。
+        _srv = con.get("serving")
         self.svc_kv["conc"].configure(
-            text=f"{con.get('running', 0)} / {con.get('serving', '–')}  ·  "
-                 f"{tr('svc.queued')} {con.get('queued', 0)}  ·  "
-                 f"{tr('svc.preempted')} {con.get('preempted', 0)}")
+            text=((f"{con.get('running', 0)} / {_srv}" if _srv
+                   else tr("svc.concOnly", n=con.get("running", 0)))
+                  + f"  ·  {tr('svc.queued')} {con.get('queued', 0)}"
+                  + f"  ·  {tr('svc.preempted')} {con.get('preempted', 0)}"))
         # "运行时"这一组的语义是"此刻引擎在怎么跑"，所以必须先有引擎在跑。
         # 之前直接取 /health 的 context/last_timings —— 那两个字段在卸载后
         # 依旧是配置值（256k、3250 tok/s），于是页面上同时出现
@@ -4766,12 +5002,27 @@ class App:
         _used = sum((s.get("ctx_used") or 0) for s in _slots) if _slots else None
         if _used is None:
             _used = ((self.M or {}).get("live") or {}).get("prompt_tokens")
-        self.svc_kv["ctx"].configure(
-            text=((f"{kt(_used)} / {kt(ctx.get('native') or 0)}")
-                  if (loaded and _used) else
-                  (f"— / {kt(ctx.get('native') or 0)}" if loaded else ND)))
+        # 分母必须能兜住"引擎没上报容量"：之前直接取 st["context"]["native"]，
+        # 引擎这一版没有 st.context 时它等于 0，页面就印出 "109k / 0" ——
+        # 一个分母为零的分数，读起来像程序算错了。
+        # 取不到容量时只报占用、不写分数（"109k（容量未上报）"）。
+        _cap = ctx.get("native") or st.get("cache_max_tokens") or hl.get("max_context") or 0
+        if not loaded:
+            _ctx_txt = ND
+        elif _used and _cap:
+            _ctx_txt = f"{kt(_used)} / {kt(_cap)} · {round(_used / _cap * 100)}%"
+        elif _used:
+            _ctx_txt = tr("svc.ctxNoCap", n=kt(_used))
+        elif _cap:
+            _ctx_txt = f"— / {kt(_cap)}"
+        else:
+            _ctx_txt = "–"
+        self.svc_kv["ctx"].configure(text=_ctx_txt)
+        # 这两项同理：字段缺失时报 "–"，不报 0 —— 0 是一个具体的数值，
+        # 会让人以为"上限被设成了 0"，而实际只是引擎没给这一项。
+        _el = ctx.get("elastic_kv_ceiling")
         self.svc_kv["elastic"].configure(
-            text=(kt(ctx.get("elastic_kv_ceiling") or 0) if loaded else ND))
+            text=(kt(_el) if (loaded and _el) else ("–" if loaded else ND)))
         vis = st.get("vision") or {}
         self.svc_kv["vision"].configure(
             text=(tr("svc.enabled") if vis.get("enabled") else tr("svc.disabled")) +
@@ -4781,8 +5032,9 @@ class App:
             text=f"{so.get('method') or '–'}" +
                  (f"  ·  {tr('svc.constrained')}" if so.get("constrained_decoding") else ""))
         self.svc_kv["dialects"].configure(text="  ".join(st.get("dialects") or []) or "–")
+        _cm = st.get("cache_max_tokens")
         self.svc_kv["cache"].configure(
-            text=(kt(st.get("cache_max_tokens") or 0) if loaded else ND))
+            text=(kt(_cm) if (loaded and _cm) else ("–" if loaded else ND)))
         lt = st.get("last_timings") or {}
         self.svc_kv["last"].configure(
             text=(f"{tr('svc.read')} {num(lt.get('prompt_per_second'), 0)} tok/s  ·  "
@@ -5717,12 +5969,17 @@ class App:
         # 原来两组表头连着渲染在表格顶部，视觉上会被读成同一行
         # （"别名  max-running max-context kv vision"），而 model 标签飘在
         # 右上角，看起来像列头与输入框完全错位。
-        def hdr_row(keys):
-            hdr = tk.Frame(self.eng_models_box, bg=C.CARD)
-            hdr.pack(fill="x", pady=(0, P(4)))
-            for key, label_key, px in (c for c in cols if c[0] in keys):
+        # 表头行与数据行共用同一套 grid 列，列宽由 COLW 统一指定 —— 见
+        # 第二段参数区的注释，pack 各自排布会让两者错开十几像素。
+        def hdr_row(keys, parent=None):
+            hdr = tk.Frame(parent or self.eng_models_box, bg=C.CARD)
+            if parent is None:
+                hdr.pack(fill="x", pady=(0, P(4)))
+            for j, (key, label_key, px) in enumerate(c for c in cols if c[0] in keys):
+                hdr.grid_columnconfigure(j, minsize=P(px), weight=0)
                 text = tr(label_key) if label_key.startswith("eng.") else label_key
-                cell(hdr, px, text)
+                tk.Label(hdr, text=text, bg=C.CARD, fg=C.TEXT3, font=F(12),
+                         anchor="w").grid(row=0, column=j, sticky="w", padx=(0, P(6)))
             return hdr
 
         self.eng_model_rows = []
@@ -5733,21 +5990,24 @@ class App:
                 tk.Frame(self.eng_models_box, bg=C.CARD, height=P(12)).pack(fill="x")
             # ---- 第一段：别名 + 文件（身份信息），右侧挂删除按钮
             hdr1 = hdr_row(self.ENG_MODEL_ROW1)
-            # 删除列的表头留空，但占位，保证与数据行对齐
+            # 删除列的表头留空，但占位，保证与数据行对齐（同样走 grid，
+            # 一个容器里不能既 grid 又 pack）
             tk.Frame(hdr1, bg=C.CARD, width=P(self.ENG_DEL_COL_W),
-                     height=P(20)).pack(side="left")
+                     height=P(20)).grid(row=0, column=len(self.ENG_MODEL_ROW1))
 
             r1 = tk.Frame(self.eng_models_box, bg=C.CARD)
             r1.pack(fill="x", pady=(0, P(2)))
-            for key, _lk, px in (c for c in cols if c[0] in self.ENG_MODEL_ROW1):
+            for j, (key, _lk, px) in enumerate(c for c in cols
+                                               if c[0] in self.ENG_MODEL_ROW1):
+                r1.grid_columnconfigure(j, minsize=P(px), weight=0)
                 box = self.field(r1, width=px, pad=4)
-                box.pack(side="left", padx=(0, P(6)))
+                box.grid(row=0, column=j, sticky="w", padx=(0, P(6)))
                 v = m.get(key)
                 if v is not None:
                     box.entry.insert(0, str(v))
                 entries[key] = box.entry
             del_cell = tk.Frame(r1, bg=C.CARD, width=P(self.ENG_DEL_COL_W), height=P(30))
-            del_cell.pack(side="left")
+            del_cell.grid(row=0, column=len(self.ENG_MODEL_ROW1))
             del_cell.pack_propagate(False)
             self.btn(del_cell, "×", lambda idx=i: self.eng_del_model(idx),
                      "plain").pack(side="left")
@@ -5763,17 +6023,26 @@ class App:
             # 参数表头每条模型都给。原来只在 i==0 渲染一次，结果是第二条模型的
             # 四个参数框没有列名，用户根本看不出"3 / 262144 / int8 / dynamic"
             # 分别是什么 —— 少一行表头省下的空间，远不值得这份歧义。
+            #
+            # 表头与输入行**必须共用同一套列**：原来两者各自用 pack 独立排布，
+            # 表头 Label 的自然宽度和 Entry 的固定宽度不同，pack 按各自内容
+            # 分配位置，于是「max-context」表头在 x≈327、它的输入框在 x≈340，
+            # 每组都错开十几像素，四个子列看起来横七竖八。
+            # 改用 grid：列宽由 COLW 统一指定，表头与输入框必然同列。
+            _pkeys = [c for c in cols if c[0] not in self.ENG_MODEL_ROW1]
             hdr2 = tk.Frame(r2col, bg=C.CARD)
             hdr2.pack(fill="x", pady=(0, P(3)))
-            for key, label_key, px in (c for c in cols
-                                       if c[0] not in self.ENG_MODEL_ROW1):
-                cell(hdr2, px, tr(label_key) if label_key.startswith("eng.")
-                     else label_key)
             r2 = tk.Frame(r2col, bg=C.CARD)
             r2.pack(side="left", fill="x")
-            for key, _lk, px in (c for c in cols if c[0] not in self.ENG_MODEL_ROW1):
+            for j, (key, label_key, px) in enumerate(_pkeys):
+                hdr2.grid_columnconfigure(j, minsize=P(px), weight=0)
+                r2.grid_columnconfigure(j, minsize=P(px), weight=0)
+                lbl = tk.Label(hdr2, text=(tr(label_key) if label_key.startswith("eng.")
+                                           else label_key),
+                               bg=C.CARD, fg=C.TEXT3, font=F(12), anchor="w")
+                lbl.grid(row=0, column=j, sticky="w", padx=(0, P(6)))
                 box = self.field(r2, width=px, pad=4)
-                box.pack(side="left", padx=(0, P(6)))
+                box.grid(row=0, column=j, sticky="w", padx=(0, P(6)))
                 v = m.get(key)
                 if v is not None:
                     box.entry.insert(0, str(v))
@@ -5998,23 +6267,70 @@ class App:
         # 窗口再大也只到 470px，下面整片空着 —— 表格反而是最该跟着窗口长的东西。
         # 光 fill="y" 不够：纵向伸不伸由**父容器的空间分配**决定，右侧卡片
         # 带 expand=True 会把剩余高度全吃掉，左侧仍停在自然高度。
-        # 必须自己也 expand=True，两侧按比例分摊。
-        left.pack(side="left", fill="both", expand=True)
+        #
+        # 宽度用 place 按比例给，**不用 pack(expand=True)**。
+        # pack 的 expand 是"把剩余空间平均分给所有 expand 的兄弟"，
+        # 但它先要满足每个兄弟的**自然宽度**：左边表格 9 列合计 730px、
+        # 它就先拿走 730，右栏只剩 990-730-pack 间距 ≈ 200px。
+        # 实测右栏 195px 宽，一句中文五六个字就折，模型名照样被劈开。
+        # 现在左 60% / 右 40%（990 宽下约 594 / 396）。
+        # 表格列合计 730，差的 130px 靠横向滚动条补 ——
+        # 表格允许横向滚动是它的正常形态，把九列各削两个字反而全都读不成。
+        # 右栏给 396：实测 396 宽下正文每行约 22 个汉字，读得动；
+        # 再窄（314 时）一句话要折三行，右侧面板就没法看了。
+        left.place(x=0, y=0, relwidth=0.60, relheight=1.0)
         cols = ("t", "path", "state", "prompt", "cached", "out", "rate", "ttft", "dur")
         heads = (tr("req.th.time"), tr("req.th.path"), tr("req.th.state"), tr("req.th.prompt"),
                  tr("req.th.cached"), tr("req.th.out"), tr("req.th.rate"), tr("req.th.ttft"),
                  tr("req.th.dur"))
-        self.mon_tv = ttk.Treeview(left.inner, columns=cols, show="headings", height=16)
-        widths = (78, 148, 78, 70, 70, 62, 66, 62, 66)
+        # 表格与两条滚动条都建在 left.inner 里（父控件必须一次定死：
+        # tk 控件的 master 建完就改不了，`pack(in_=...)` 只能换**管理器**
+        # 不能换父控件 —— 一旦把子控件 pack 到别的 Frame 里，
+        # Tk 会弃用原来的几何信息，整个控件不再绘制，
+        # 表现为"左栏一片空白，连表头都没有"，而 winfo_width 仍返回旧值。
+        _twrap = tk.Frame(left.inner, bg=C.CARD)
+        self.mon_tv = ttk.Treeview(_twrap, columns=cols, show="headings", height=16)
+        # 列宽按**实测像素**给，不是估的。12 号微软雅黑下实测：
+        #   04:07:05 → 62   chat/completions → 133   已完成 → 48
+        #   表头「提示」等两字 → 32   113.4 → 40   4.11s → 38
+        # Treeview 每列有 8px 左右的内缩，所以列宽 = max(表头宽, 内容宽) + 16。
+        #
+        # 六列曾按"内容只有两三个字符"压到 46，结果**表头被裁**：
+        # 「提示」显示成「提」、「缓存」显示成「缓」—— 表头是固定文本、
+        # 内容才是变长的，列宽该由表头兜底。
+        # 合计 674px：左栏 594px 装不下，配横向滚动条（已在下面接好）。
+        widths = (76, 148, 64, 54, 54, 54, 56, 54, 52)
         for c, h, w_ in zip(cols, heads, widths):
             self.mon_tv.heading(c, text=h, anchor="w")
             self.mon_tv.column(c, width=P(w_), anchor="w", stretch=False)
         self._stripe(self.mon_tv)
-        sb = ttk.Scrollbar(left.inner, orient="vertical", command=self.mon_tv.yview)
-        self.mon_tv.configure(yscrollcommand=sb.set)
-        self.mon_tv.pack(side="left", fill="both", expand=True)
+        sb = ttk.Scrollbar(_twrap, orient="vertical", command=self.mon_tv.yview)
+        # 列宽合计 730 > 左栏可用宽度，必须配横向滚动条，否则末两列
+        # （首字/时长）永远看不到。Treeview 没有 xview 联动就会
+        # 悄悄把超宽内容裁掉，且不会有任何提示。
+        hsb = ttk.Scrollbar(_twrap, orient="horizontal", command=self.mon_tv.xview)
+        self.mon_tv.configure(yscrollcommand=sb.set, xscrollcommand=hsb.set)
+        # 横向条先 pack 到 bottom：后 pack 的只能拿剩下的空间，
+        # 它若最后 pack 就会被表格挤没。这一行是固定高度，先占住底边。
+        hsb.pack(side="bottom", fill="x")
         sb.pack(side="right", fill="y")
+        self.mon_tv.pack(side="left", fill="both", expand=True)
         self.mon_tv.bind("<<TreeviewSelect>>", self._mon_select)
+        # 记录数脚注先 pack，且带 side="bottom"：
+        # 后 pack 的 widget 只能分到先 pack 的剩下的空间，所以它必须
+        # 先占住底部那条，表格再 fill="both" 占中间 —— 顺序反过来
+        # 脚注会被挤出卡片。
+        self.mon_foot = tk.Label(left.inner, text="", bg=C.CARD, fg=C.TEXT3, font=F(12),
+                                 anchor="w")
+        self.mon_foot.pack(side="bottom", fill="x", pady=(P(G.S2), 0))
+        # 上游把统计字段全给成 null 时，表里会有五个破折号并排 ——
+        # 读者分不清是"没数据"还是"界面坏了"。这行说明默认不显示，
+        # 只有整张表**每一条**都没统计时才出现。
+        self.mon_note = tk.Label(left.inner, text=tr("req.noStats"), bg=C.CARD,
+                                 fg=C.TEXT3, font=F(12), anchor="w", justify="left",
+                                 wraplength=P(560))
+        self.mon_note_shown = False
+        _twrap.pack(side="top", fill="both", expand=True)
         # 空状态：表头下面是一大片空白时，用户不知道是"坏了"还是"还没请求"。
         # 叠一层居中提示，有数据就藏起来。
         self.mon_empty = tk.Frame(left.inner, bg=C.CARD)
@@ -6025,7 +6341,8 @@ class App:
         self.mon_empty_shown = False
 
         right = RCard(body)
-        right.pack(side="left", fill="both", expand=True, padx=(P(G.S3), 0))
+        # 与 left.place 同一套比例：从 60% 起，接到右边缘。
+        right.place(x=P(G.S3), y=0, relx=0.60, relwidth=0.40, relheight=1.0)
         vbar = tk.Frame(right.inner, bg=C.CARD)
         vbar.pack(fill="x", pady=(0, P(G.S1)))
         self.mon_vseg = Seg(vbar, [("read", tr("req.read")), ("tools", tr("req.tools")),
@@ -6033,16 +6350,64 @@ class App:
                             value=self.mon_view, cmd=self.set_mon_view, h=28, padx=10,
                             font=F(12))
         self.mon_vseg.pack(side="left")
-        self.mon_foot = tk.Label(right.inner, text="", bg=C.CARD, fg=C.TEXT3, font=F(12),
-                                 anchor="e")
-        self.mon_foot.pack(fill="x", pady=(0, P(G.S2)))
         self.mon_text = tk.Text(right.inner, bg=C.CARD, fg=C.TEXT, font=F(13), relief="flat",
-                                height=10, padx=P(4), pady=P(4), wrap="word", state="disabled",
-                                spacing3=P(4))
+                                # width=1 是必须的，不是随手写的。
+                                # tk.Text 默认 width=80 字符，会向父容器申报
+                                # 80×字宽 ≈ 730px 的**自然宽度**；RCard.inner
+                                # 用 grid + sticky="nsew"，会把子控件的自然宽度
+                                # 一路往上传，于是右栏 RCard 的 reqwidth 涨到 792。
+                                # 而 body 里两张卡都 pack(expand=True) 平分宽度，
+                                # 左栏按自己的需求宽 751 先拿走，右栏只剩 227 ——
+                                # 实测 panel 只有 195px 宽，长句每行五六个字就折，
+                                # 模型名照样被劈开，横向滚动条也一直挂着。
+                                # width=1 让申报宽度贴近 0，右栏就能和左栏平分。
+                                width=1, height=10, padx=P(4), pady=P(4), wrap="word",
+                                state="disabled", spacing3=P(4))
         sb2 = ttk.Scrollbar(right.inner, orient="vertical", command=self.mon_text.yview)
-        self.mon_text.configure(yscrollcommand=sb2.set)
+        # 报文里出现超宽长串时（见下面 "nw" tag 的说明），折不了的部分
+        # 只能靠横向滚动看到。横向条平时藏起来，真有内容超出才出现 ——
+        # 一进这一页就先摆一根横条，读者会以为"右边还有东西"。
+        hb2 = ttk.Scrollbar(right.inner, orient="horizontal", command=self.mon_text.xview)
         self.mon_text.pack(side="left", fill="both", expand=True)
         sb2.pack(side="right", fill="y")
+        self.mon_hb = hb2
+        self.mon_hb_shown = False
+
+        def _mon_sb(first, last):
+            """纵向条：内容满屏时藏掉，别让人以为下面还有。"""
+            sb2.set(first, last)
+            try:
+                full = float(first) <= 0.0 and float(last) >= 1.0
+            except (TypeError, ValueError):
+                full = False
+            if full:
+                sb2.pack_forget()
+            elif not sb2.winfo_ismapped():
+                sb2.pack(side="right", fill="y")
+
+        def _mon_xsb(first, last):
+            """横向条：只有真的有行超出宽度时才出现。"""
+            try:
+                over = float(first) > 0.0 or float(last) < 1.0
+            except (TypeError, ValueError):
+                over = False
+            if over and not self.mon_hb_shown:
+                hb2.pack(side="bottom", fill="x")
+                self.mon_hb_shown = True
+            elif not over and self.mon_hb_shown:
+                hb2.pack_forget()
+                self.mon_hb_shown = False
+
+        self.mon_text.configure(yscrollcommand=_mon_sb, xscrollcommand=_mon_xsb)
+        # 模型名、路径、Base64 图片块这类不加空格的长串，在 word 模式下
+        # 若比整行还宽，Tk 会从中间切断（实测提示词 JSON 里
+        # `"model": "qwen4-35b-a3b-abliterated"` 被拆成
+        # `qwen4-35b-a3b-abl` + 换行 + `iterated`）。
+        # 这一页显示的是**原始报文**，缩进与换行都是数据本身的一部分，
+        # 不能用"重新排版"去修 —— 那样报文就与真实内容不一致了。
+        # 所以给长串单独配一个不折行的 tag（超宽时横向滚动），
+        # 其余正文仍按 word 折。
+        self.mon_text.tag_configure("nw", wrap="none")
         self.mon_text.tag_configure("h", foreground=C.TEXT2, font=F(12, "bold"))
         self.mon_text.tag_configure("role", foreground=C.BLUE, font=F(13, "bold"))
         self.mon_text.tag_configure("think", foreground=C.TEXT2, font=F(12))
@@ -6173,11 +6538,46 @@ class App:
         else:
             self.mon_empty.place_forget()
 
+    def _mon_no_stats(self, rows):
+        """整张表里是不是**每一条**都拿不到任何统计数字。
+
+        引擎实测（/api/monitor 返回 17 条全部 state=completed）会把
+        duration_s / prompt_tokens / generated / first_token_s 全给成 None。
+        此时九列里有六列并排印着五个破折号，看上去像"这一页坏了"或者
+        "启动器没解析出来"，实际是上游没上报。
+        判据要**看全体**：只要有一条带数字，破折号就是正常的缺值表达，
+        不该把它换成一句全局提示（那会盖掉真实的逐行差异）。
+        """
+        if not rows:
+            return False
+        for r in rows:
+            u = r.get("usage") or {}
+            t = r.get("timings") or {}
+            if any(isinstance(x, (int, float)) for x in (
+                    u.get("prompt_tokens"), u.get("input_tokens"),
+                    u.get("completion_tokens"), u.get("output_tokens"),
+                    t.get("predicted_per_second"), r.get("first_token_s"),
+                    r.get("wallclock_s"))):
+                return False
+        return True
+
+    def _mon_sync_note(self, on):
+        """「上游未上报统计」这行说明，只在真的全缺时出现。"""
+        if not hasattr(self, "mon_note"):
+            return
+        if on and not self.mon_note_shown:
+            self.mon_note.pack(fill="x", pady=(0, P(G.S2)))
+            self.mon_note_shown = True
+        elif not on and self.mon_note_shown:
+            self.mon_note.pack_forget()
+            self.mon_note_shown = False
+
     def _mon_draw_list(self):
         if not hasattr(self, "mon_tv"):
             return
         rows = self._mon_rows()
         self._mon_sync_empty(rows)
+        self._mon_sync_note(self._mon_no_stats(rows))
         sig = json.dumps([(r.get("id"), r.get("state"), r.get("finished_at")) for r in rows])
         if sig == self.mon_sig:
             return
@@ -6188,19 +6588,49 @@ class App:
         for i, r in enumerate(rows):
             u = r.get("usage") or {}
             t = r.get("timings") or {}
-            prompt = u.get("prompt_tokens") or u.get("input_tokens")
-            cached = t.get("cache_n") or (u.get("prompt_tokens_details") or {}).get("cached_tokens") or 0
-            out_tok = u.get("completion_tokens") or u.get("output_tokens")
+            # 统计字段有三个来源，优先级从高到低：
+            #   1. usage.*        —— 引擎回给客户端的用量（最权威）
+            #   2. timings.*      —— 引擎自己的计时（**常常比 usage 更全**）
+            #   3. wallclock_s / first_token_s —— 请求壳上的墙钟
+            # 实测引擎：`usage` 只对**真正走完生成**的请求填充，
+            # 其余（比如被用户中途取消的）给 `{}`，但 `timings` 里
+            # prompt_n / predicted_n / predicted_per_second 照样齐全 ——
+            # 于是只看 usage 的话这些行整片破折号，明明有数却不显示。
+            prompt = (u.get("prompt_tokens") or u.get("input_tokens")
+                      or t.get("prompt_n"))
+            cached = (t.get("cache_n")
+                      or (u.get("prompt_tokens_details") or {}).get("cached_tokens"))
+            out_tok = (u.get("completion_tokens") or u.get("output_tokens")
+                       or t.get("predicted_n"))
             rate = t.get("predicted_per_second")
             ttft = r.get("first_token_s")
             wall = r.get("wallclock_s")
+            # 状态列：引擎把「没走完生成」的请求也报成 completed。
+            # 判据是 **usage 与 timings 两个都给不出 token 数** + 时长极短。
+            # 只看 usage 会误伤：实测那 16 条 usage 虽然是 {}，但 timings
+            # 里 prompt_n=11404 / predicted_n=3885 / 速率 113.4 全都齐 ——
+            # 那是**同一个请求重复记账**（同一起止时间反复入库），数字本身
+            # 是真实的，只是时长被记成 0.01 s。那种情况保持「已完成」。
+            # 只有两个来源都空，才是真的没产出任何 token。
+            wall = r.get("wallclock_s")
+            _has_tok = bool(u) or bool(t.get("predicted_n") or t.get("prompt_n"))
+            state_txt = _mon_state_txt(r.get("state"))
+            if (r.get("state") == "completed" and not _has_tok
+                    and isinstance(wall, (int, float)) and wall < 0.5):
+                state_txt = tr("req.st.aborted")
             self.mon_tv.insert("", "end", iid=str(r.get("id")),
                                tags=("odd" if i % 2 else "even",), values=(
                 hms(r.get("started_at", 0)),
                 (r.get("path") or "").replace("/v1/", ""),
-                r.get("state") or "",
+                # 状态必须本地化：引擎报的是 completed / running 这类英文枚举，
+                # 直接印出来在中文界面里就是一个陌生的英文单词（还被列宽截成
+                # "complete"，连词都不是了）。
+                state_txt,
                 kt(prompt),
-                kt(cached) if cached else "–",
+                # 缓存 0 也要显示 0，不能显示破折号：这一条确实命中了 0 个
+                # 缓存 token，那是个**确定的数**，不是"没有数据"。
+                # 破折号只留给真的取不到（prompt 缺失）的情形。
+                (kt(cached) if isinstance(cached, (int, float)) and prompt else "–"),
                 kt(out_tok),
                 num(rate, 1) if isinstance(rate, (int, float)) else "–",
                 f"{num(ttft, 2)}s" if isinstance(ttft, (int, float)) else "–",
@@ -6238,15 +6668,45 @@ class App:
         elif view == "input":
             t.insert("end", tr("req.request") + "\n", "h")
             body = d.get("input") or ""
-            t.insert("end", body + ("\n" + tr("req.trunc") if d.get("input_truncated") else ""), "")
+            self._mon_insert_long(t, body)
+            if d.get("input_truncated"):
+                t.insert("end", "\n" + tr("req.trunc"), "dim")
         else:
             t.insert("end", tr("req.response") + "\n", "h")
             if d.get("stream") and not d.get("response"):
                 t.insert("end", tr("req.streamed"), "dim")
             else:
-                t.insert("end", (d.get("response") or "") +
-                         ("\n" + tr("req.trunc") if d.get("response_truncated") else ""), "")
+                self._mon_insert_long(t, d.get("response") or "")
+                if d.get("response_truncated"):
+                    t.insert("end", "\n" + tr("req.trunc"), "dim")
         t.configure(state="disabled")
+
+    _MON_LONGTOK = re.compile(r"\S{18,}")
+
+    def _mon_insert_long(self, t, body):
+        """插入原始报文，把其中的长 token（模型名、路径、Base64）打上
+        不折行的 "nw" tag。
+
+        为什么要单独处理模型名这类**并不算特别长**的串：
+        报文是带缩进的 JSON，`"model": "qwen4-35b-a3b-abliterated"` 这一行
+        在缩进之后只剩约 30 个半角字符的可用宽度，而模型名本身有 26 个。
+        word 模式下 Tk 找不到可折的空格，就从中间切 —— 实测被切成
+        `qwen4-35b-a3b-abl` + `iterated`，第二行还带着原缩进，
+        读起来像 JSON 结构坏了。
+        阈值取 18 而不是 28：上面这串模型名只有 26 个字符，
+        用 28 会漏掉它（这一条就是实测漏网的那次）。18 个字符的普通英文
+        单词极少见，不会把正常散文误标成不折行。
+        """
+        if body is None:
+            return
+        pos = 0
+        for m in self._MON_LONGTOK.finditer(body):
+            if m.start() > pos:
+                t.insert("end", body[pos:m.start()])
+            t.insert("end", m.group(0), "nw")
+            pos = m.end()
+        if pos < len(body):
+            t.insert("end", body[pos:])
 
     def _mon_read_view(self, t, d):
         raw = d.get("input") or ""
@@ -6255,8 +6715,62 @@ class App:
             body = json.loads(raw)
         except Exception:
             body = None
-        if isinstance(body, dict) and isinstance(body.get("messages"), list):
-            for m in body["messages"]:
+        if isinstance(body, dict):
+            # 报文本身是完整 JSON 时，逐条列出每条消息，比摊开一整块
+            # 带缩进和转义换行的原始字符串好读得多。
+            #
+            # 原来的条件是 body.get("messages") 必须是 list —— 但引擎实测
+            # 收的就是 `{"model": ..., "messages": [...]}`，能解析；真正
+            # 让它掉进原始报文分支的是**报文被截断**（input_truncated=True，
+            # 输入被切到 128 KB，JSON 尾巴没了）而解析失败。
+            # 截断时 d["input"] 仍是头 128 KB 的合法前缀，json.loads 抛异常，
+            # 于是把整块原文连缩进带 \n 转义铺出来 —— 模型名就会被
+            # word 折行从中间劈开，长行也难读。
+            self._mon_render_messages(t, body, raw, d)
+            return
+        t.insert("end", tr("req.prompt") + "\n", "h")
+        self._mon_insert_long(t, raw + "\n\n")
+        if d.get("input_truncated"):
+            t.insert("end", tr("req.cutShort") + "\n\n", "dim")
+        if d.get("input_truncated"):
+            t.insert("end", tr("req.trunc") + "\n\n", "dim")
+        if d.get("reasoning"):
+            t.insert("end", tr("req.thinking") + "\n", "h")
+            t.insert("end", d["reasoning"] + "\n\n", "think")
+        if d.get("output"):
+            t.insert("end", tr("req.answer") + "\n", "h")
+            t.insert("end", d["output"] + "\n", "")
+        if d.get("error"):
+            t.insert("end", "\n" + str(d["error"]), "err")
+        if d.get("tool_calls"):
+            t.insert("end", "\n" + tr("req.tools") + "\n", "h")
+            t.insert("end", json.dumps(d["tool_calls"], ensure_ascii=False, indent=1), "tool")
+
+    def _mon_render_messages(self, t, body, raw, d):
+        """把解析成功的报文按「role → 内容」逐条铺开。"""
+        msgs = body.get("messages")
+        if isinstance(msgs, list) and msgs:
+            # 参数（模型名、温度等）放在最前面，一行一个，用弱化色 ——
+            # 它们是这份请求的"抬头"，不是对话内容，不该与消息混在一起。
+            #
+            # `tools` 要单独处理：它的值是一整个函数定义数组（实测这条
+            # 请求的 tools 有 4 个函数、合计数千字符），原样铺开会在
+            # 提示词之前先糊一大段 JSON，把真正的对话正文挤到屏幕外，
+            # 读者以为"这个面板显示的是 JSON 不是消息"。
+            # 这是「工具」那一栏的职责，这里只报个数并指向那一栏。
+            tools = body.get("tools")
+            for k, v in body.items():
+                if k in ("messages", "tools"):
+                    continue
+                vs = v if isinstance(v, str) else json.dumps(v, ensure_ascii=False)
+                t.insert("end", f"{k}\n", "dim")
+                self._mon_insert_long(t, "  " + vs + "\n")
+            if isinstance(tools, list) and tools:
+                t.insert("end", tr("req.toolsN", n=len(tools)) + "\n", "dim")
+            t.insert("end", "\n")
+            for m in msgs:
+                if not isinstance(m, dict):
+                    continue
                 role = m.get("role") or "?"
                 content = m.get("content")
                 if isinstance(content, list):
@@ -6266,20 +6780,20 @@ class App:
                             parts.append(str(c.get("text") or c.get("type") or ""))
                     content = " ".join(p for p in parts if p)
                 t.insert("end", f"{role}\n", "role")
-                t.insert("end", (str(content) if content is not None else "") + "\n\n", "")
+                self._mon_insert_long(t, (str(content) if content is not None else "") + "\n\n")
         else:
+            # 解析成功但不是对话格式（比如 /v1/completions 的 prompt 字段），
+            # 原样铺开也比丢掉好。
             t.insert("end", tr("req.prompt") + "\n", "h")
-            t.insert("end", raw + "\n\n", "")
-            if d.get("input_truncated"):
-                t.insert("end", tr("req.cutShort") + "\n\n", "dim")
+            self._mon_insert_long(t, raw + "\n\n")
         if d.get("input_truncated"):
             t.insert("end", tr("req.trunc") + "\n\n", "dim")
         if d.get("reasoning"):
             t.insert("end", tr("req.thinking") + "\n", "h")
-            t.insert("end", d["reasoning"] + "\n\n", "think")
+            self._mon_insert_long(t, d["reasoning"] + "\n\n")
         if d.get("output"):
             t.insert("end", tr("req.answer") + "\n", "h")
-            t.insert("end", d["output"] + "\n", "")
+            self._mon_insert_long(t, d["output"] + "\n")
         if d.get("error"):
             t.insert("end", "\n" + str(d["error"]), "err")
         if d.get("tool_calls"):
@@ -6374,6 +6888,9 @@ class App:
         self.logtext.tag_configure("src", foreground=C.INDIGO)
         self.logtext.tag_configure("msg", foreground=C.TEXT)
         self.logtext.tag_configure("warn", foreground=C.ORANGE_T)
+        # ×N 重复计数用的弱化色。不配这个 tag 的话 insert(..., "dim") 会
+        # 抛 TclError（未知 tag 名在 Text 上不会自动创建）。
+        self.logtext.tag_configure("dim", foreground=C.TEXT3)
         self.logtext.tag_configure("ok", foreground=C.GREEN_T)
         self.logtext.tag_configure("error", foreground=C.RED)
         # 所有控件都建好之后按默认（折行）配一次，避免首帧按 wrap="none" 排版。
@@ -6386,14 +6903,18 @@ class App:
     def _apply_log_wrap(self):
         """按 self.log_wrap 设置 Text 的折行方式，并同步按钮与提示。
 
-        wrap="char" 而不是 "word"：日志里有大量不含空格的长串（路径、
-        sha256、`--config D:/Basalt/...`），"word" 对它们等于不折行，
-        还是会被裁。按字符折能保证任何一行都读得到尾。
+        wrap 用 "word" 而不是 "char"。
+        之前担心"路径、sha256、--config D:/... 这些不含空格的长串在 word
+        下不折行会被裁"，所以用了 char —— 但实测 char 会把普通单词从中间
+        劈开：`bytes` 变成 `byte` + 换行 + `s`、`pinned` 变成 `pinne` + `d`，
+        日志里出现一整行只有 "s" 的残片，比原文还难读。
+        而 word 模式对"单个词超过整行宽"的情况，Tk 会自己把它切断
+        （不会溢出边界），这已经是两种方案里更可读的一种。
         """
         if not hasattr(self, "logtext"):
             return
         on = bool(self.log_wrap.get())
-        self.logtext.configure(wrap="char" if on else "none")
+        self.logtext.configure(wrap="word" if on else "none")
         try:
             self.b_log_wrap.configure(
                 text=tr("logs.wrapOn") + (" ✓" if on else ""))
@@ -6449,6 +6970,31 @@ class App:
             i += 1
         return out
 
+    def _fold_repeats(self, lines):
+        """把**紧邻的完全相同**的消息折叠成一条，末尾标 ×N。
+
+        引擎会重复输出同一行（实测 `basalt verify: captured the 1-token
+        window` 一口气写 4 遍、`prompt 11404 tokens = ...` 写 2 遍），
+        这不是启动器的问题，但原样铺在界面上会让"到底发生了什么"变得
+        极难筛读 —— 4 条一字不差的行并排，读者会先去怀疑界面渲染坏了。
+        折叠时保留第一条的时间戳与等级，只在末尾加 ×N，
+        不隐藏"发生过几次"这个事实。
+        只折叠**紧邻**的：同样的行隔了几十条再出现，那是另一件事。
+        """
+        out = []
+        for l in lines:
+            key = _strip_dup_ts(l.get("msg", ""))
+            if out and key:
+                prev = out[-1]
+                if prev.get("_repkey") == key:
+                    prev["_rep"] = prev.get("_rep", 1) + 1
+                    continue
+            item = dict(l)
+            item["_repkey"] = key
+            item["_rep"] = 1
+            out.append(item)
+        return out
+
     def draw_logs(self):
         lines = self.logs
         f = self.log_filter
@@ -6457,6 +7003,7 @@ class App:
         elif f != "all":
             lines = [l for l in lines if l.get("src") == f]
         lines = self._squash_load_noise(lines)
+        lines = self._fold_repeats(lines)
         self.logstat.configure(text=tr("logs.live", n=len(lines)))
         self.logtext.configure(state="normal")
         near = self.logtext.yview()[1] > 0.98
@@ -6468,9 +7015,17 @@ class App:
         hang = 0
         if bool(self.log_wrap.get()):
             try:
-                hang = tkfont.Font(font=F(12, mono=True)).measure("0" * 18)
+                _f = tkfont.Font(font=F(12, mono=True))
+                # 悬挂缩进必须等于**真实前缀宽度**（"MM-DD HH:MM:SS" + 两空格
+                # + 来源 4 字符），续行才会正好落在正文左缘。
+                # 原来按 "0"*18 估：等宽字体下量得 162px，而实际前缀是 180px，
+                # 差 18px —— 续行比正文左缘更靠左，读者会把它当成新的一条日志。
+                # 直接用同样格式的样本文本量，不靠字符数推算。
+                hang = _f.measure("00-00 00:00:00" + "  " + "M" * 4)
             except Exception:
                 hang = 0
+        else:
+            hang = 0
         # 段落级属性必须**先配好 tag 再插文字**。lmargin1/lmargin2 作用于
         # "整段"（一个 \n 结尾的区间），事后 tag_add 只在插入时算过一次的
         # 段落缩进不会重排 —— 实测先插后加，续行仍然顶格。
@@ -6482,8 +7037,15 @@ class App:
             start = self.logtext.index("end-1c")
             self.logtext.insert("end", ts + "  ", "t")
             self.logtext.insert("end", f"{l.get('src', ''):<4}", "src" if lvl == "info" else lvl)
-            self.logtext.insert("end", _strip_dup_ts(l.get("msg", "")) + "\n",
+            _rep = l.get("_rep") or 1
+            self.logtext.insert("end", _strip_dup_ts(l.get("msg", "")),
                                 "msg" if lvl == "info" else lvl)
+            if _rep > 1:
+                # ×N 用弱化色单独打，紧跟在消息末尾、换行之前。
+                # 拼进 msg 会让它跟随正文等级色，重复次数看起来像正文的
+                # 一部分；单独一个 tag 才像"注释"。
+                self.logtext.insert("end", tr("logs.repeat", n=_rep), "dim")
+            self.logtext.insert("end", "\n")
             if hang:
                 self.logtext.tag_add("hang", start, self.logtext.index("end-1c"))
         if not lines:
@@ -6554,8 +7116,12 @@ class App:
         tk.Label(self.params_frame, text=tr("chat.sampling"), bg=C.CARD, fg=C.TEXT3,
                  font=F(12), anchor="w").pack(fill="x", padx=P(G.S3), pady=(0, P(G.S3)))
 
+        # 聊天记录区：**必须在 foot 之前 pack**（见上面 foot 处的说明）。
+        # 用 side="top" + expand=True 让它吃掉 foot 之外的全部高度；
+        # foot 是 side="bottom"，Tk 会先给它分配固定高度，剩下的才归这里。
+        # 顺序颠倒（先 bottom 后 top 也一样成立，但 top 先 pack 更直观）。
         wrap = RCard(f)
-        wrap.pack(fill="both", expand=True)
+        wrap.pack(side="top", fill="both", expand=True)
         self.chat_wrap = wrap
         self.chattext = tk.Text(wrap.inner, bg=C.CARD, fg=C.TEXT, font=F(15), relief="flat",
                                 height=10, padx=P(4), pady=P(4), wrap="word", state="disabled",
@@ -6564,6 +7130,27 @@ class App:
         self.chattext.configure(yscrollcommand=sb.set)
         self.chattext.pack(side="left", fill="both", expand=True)
         sb.pack(side="right", fill="y")
+        self.chat_sb = sb
+
+        def _chat_sb_sync(first, last):
+            """内容不足一屏时把滚动条藏掉。
+
+            ttk 的垂直滚动条在 (0.0, 1.0) 时滑块会占满整条轨道 —— 一条
+            从头到尾的灰色竖条。用户看到它第一反应是"下面还有很多内容"，
+            实际一句「发送一条消息」就到底了。空对话里那根条纯属误导，
+            有内容超出时才该出现。
+            """
+            sb.set(first, last)
+            try:
+                full = float(first) <= 0.0 and float(last) >= 1.0
+            except (TypeError, ValueError):
+                full = False
+            if full:
+                sb.pack_forget()
+            elif not sb.winfo_ismapped():
+                sb.pack(side="right", fill="y")
+
+        self.chattext.configure(yscrollcommand=_chat_sb_sync)
         self.chattext.tag_configure("u", foreground=C.BLUE, font=F(15, "bold"))
         self.chattext.tag_configure("a", foreground=C.TEXT)
         self.chattext.tag_configure("think", foreground=C.TEXT2, font=F(13))
@@ -6576,35 +7163,93 @@ class App:
             self.chattext.insert("end", tr("chat.empty"), "dim")
             self.chattext.configure(state="disabled")
 
-        self.chat_stat = tk.Label(f, text="", bg=C.BG, fg=C.TEXT3, font=F(12), anchor="w")
-        self.chat_stat.pack(fill="x", pady=(P(G.S2), 0))
+        # ---------------- 底部输入区 ----------------
+        # 这里原来有四个兄弟元素各自 pack(fill="x")：状态行、输入条(bar)、
+        # 附件行(att)、再一个框 —— 而 att 是在 bar 之后才 pack 的，Tk 会把它
+        # 排在 bar **下面**。窗口高度不够时，最后打的包先被裁：实测
+        # 「Ctrl+Enter」提示和「附件 / 清空附件」两个按钮只剩上半截露在窗口底边外。
+        #
+        # 按 HIG 的正确结构：底部输入区是**一个整体**，先给它留出确定的高度，
+        # 再让上面的聊天记录区吃掉剩余空间。所以这里：
+        #   1. 先建容器 foot，用 pack(side="bottom") 把它钉在底部（Tk 会先分配底部空间）；
+        #   2. 容器内部从上到下 = 状态行 → 附件行 → 输入条；
+        #   3. 聊天记录区最后 pack，expand=True 吃剩下的高度。
+        # 这样无论窗口多矮，输入区都不会被裁。
+        foot = tk.Frame(f, bg=C.BG)
+        foot.pack(side="bottom", fill="x", pady=(0, P(12)))
 
-        bar = tk.Frame(f, bg=C.BG)
+        # 输入条：多行输入框 + 右侧操作列（发送 / Ctrl+Enter / 附件 / 清空附件）
+        # 右列把"发出去"和"贴东西"放在一起，都是对这条输入的立即动作；
+        # 之前附件行单独占一整行横条，右侧一大段空白，和输入框也对不齐。
+        bar = tk.Frame(foot, bg=C.BG)
         bar.pack(fill="x", pady=(P(G.S2), 0))
-        att = tk.Frame(f, bg=C.BG)
-        att.pack(fill="x")
-        self.attach_lbl = tk.Label(att, text="", bg=C.BG, fg=C.TEXT2, font=F(12), anchor="w")
-        self.attach_lbl.pack(side="left", fill="x", expand=True)
-        self.btn(att, tr("chat.clearAttach"), self.chat_clear_attach, "plain").pack(side="right")
-        self.btn(att, tr("chat.attach"), self.chat_attach_files, "secondary").pack(
-            side="right", padx=(0, P(G.S2)))
+        col = tk.Frame(bar, bg=C.BG)
+        col.pack(side="right", padx=(P(G.S3), 0), fill="y")
+        self.b_send = Btn(col, tr("chat.send"), self.chat_send, kind="primary", h=38, padx=20,
+                          font=F(15, "bold"))
+        self.b_send.pack(side="top", fill="x")
+        tk.Label(col, text=tr("chat.hint"), bg=C.BG, fg=C.TEXT3, font=F(12)).pack(
+            side="top", pady=(P(2), P(6)))
+        attrow = tk.Frame(col, bg=C.BG)
+        attrow.pack(side="top")
+        self.btn(attrow, tr("chat.attach"), self.chat_attach_files, "secondary").pack(side="left")
+        # 没有附件时「清空附件」要禁用：它原来一直是亮着的蓝色文字，
+        # 点下去什么也不发生 —— 用户会以为界面没响应，而不是"本来就没有东西可清"。
+        self.b_clearAtt = self.btn(attrow, tr("chat.clearAttach"),
+                                   self.chat_clear_attach, "plain")
+        self.b_clearAtt.pack(side="left", padx=(P(G.S2), 0))
+        try:
+            self.b_clearAtt.set_enabled(False)
+        except Exception:
+            pass
         box = RCard(bar, pad=12, fill=C.CARD, radius=14, outline=C.SEP2)
-        box.pack(side="left", fill="x", expand=True, padx=(0, P(G.S3)))
+        box.pack(side="left", fill="both", expand=True)
         self.chat_in = tk.Text(box.inner, height=3, bg=C.CARD, fg=C.TEXT, font=F(15),
                                relief="flat", padx=0, pady=0, wrap="word")
         self.chat_in.pack(fill="both", expand=True)
         self.chat_in.bind("<Control-Return>", lambda e: self.chat_send())
-        col = tk.Frame(bar, bg=C.BG)
-        col.pack(side="right")
-        self.b_send = Btn(col, tr("chat.send"), self.chat_send, kind="primary", h=38, padx=20,
-                          font=F(15, "bold"))
-        self.b_send.pack()
-        tk.Label(col, text=tr("chat.hint"), bg=C.BG, fg=C.TEXT3, font=F(12)).pack(pady=(P(4), 0))
+        # 输入区给占位提示。空状态那句「发送一条消息，试用已加载的模型。」
+        # 在上方的对话区里，而用户视线落在这个输入框上时那里是**一片空白**——
+        # 不知道能输入什么、也不知道 Ctrl+Enter 能发。占位语放在框里，
+        # 与「提示这条输入框干什么」就近对应，符合 HIG 的「操作与对象邻近」。
+        self._chat_ph = True
+        self.chat_in.insert("end", tr("chat.ph"))
+        self.chat_in.configure(fg=C.TEXT3)
+
+        def _chat_focus(_e=None):
+            if self._chat_ph:
+                self._chat_ph = False
+                self.chat_in.delete("1.0", "end")
+                self.chat_in.configure(fg=C.TEXT)
+
+        def _chat_blur(_e=None):
+            if not self.chat_in.get("1.0", "end").strip():
+                self._chat_ph = True
+                self.chat_in.delete("1.0", "end")
+                self.chat_in.insert("end", tr("chat.ph"))
+                self.chat_in.configure(fg=C.TEXT3)
+
+        self.chat_in.bind("<FocusIn>", _chat_focus)
+        self.chat_in.bind("<FocusOut>", _chat_blur)
+        self._chat_focus = _chat_focus
+        self._chat_blur = _chat_blur
+
+        # 附件清单单独一行，只在真有附件时才占高（空时 pack_forget）——
+        # 永远占位会在空态多出一条横线，看着像少了一块内容。
+        self.att = tk.Frame(foot, bg=C.BG)
+        self.attach_lbl = tk.Label(self.att, text="", bg=C.BG, fg=C.TEXT2, font=F(12), anchor="w")
+        self.attach_lbl.pack(side="left", fill="x", expand=True)
+
+        # 状态行钉在最底（一行 12 号字，空时不占高）
+        self.chat_stat = tk.Label(foot, text="", bg=C.BG, fg=C.TEXT3, font=F(12), anchor="w")
+        self.chat_stat.pack(fill="x", pady=(P(4), 0))
 
     def chat_toggle_params(self):
         if self.params_frame.winfo_ismapped():
             self.params_frame.pack_forget()
         else:
+            # before=self.chat_wrap：抽屉插在记录区**上方**（记录区是 side="top"，
+            # 排在它之前的兄弟会出现在它上面）。不能省 —— 省了会插到 foot 下面去。
             self.params_frame.pack(fill="x", pady=(0, P(G.S2)), before=self.chat_wrap)
 
     def chat_export(self):
@@ -6658,8 +7303,23 @@ class App:
     def _chat_attach_label(self):
         if not hasattr(self, "attach_lbl"):
             return
-        self.attach_lbl.configure(text=(" · ".join(a["name"] for a in self.chat_attach)
-                                        if self.chat_attach else ""))
+        names = " · ".join(a["name"] for a in self.chat_attach)
+        self.attach_lbl.configure(text=names)
+        # 「清空附件」跟着有没有附件一起启用/禁用，否则它一直亮着却点了没反应
+        if hasattr(self, "b_clearAtt"):
+            try:
+                self.b_clearAtt.set_enabled(bool(names))
+            except Exception:
+                pass
+        # 没有附件时把整行收起来：常驻空行会在输入框下方多出一条横白，
+        # 看着像"这里本该有内容却没加载出来"。
+        try:
+            if names:
+                self.att.pack(fill="x", pady=(P(G.S2), 0))
+            else:
+                self.att.pack_forget()
+        except Exception:
+            pass
 
     def _chat_content(self, text):
         """把文本与附件合成 OpenAI 的 content（纯文本或 content 数组）。"""
@@ -6711,6 +7371,12 @@ class App:
     def chat_send(self):
         if self.chat_busy:
             return
+        # 占位语不是用户输入，不能当消息发出去。
+        # 输入框里的 "输入消息，Ctrl+Enter 发送" 只是提示，用户点「发送」
+        # 时若没打字，这一整句会被当成 prompt 送给模型 —— 模型会一本正经地
+        # 回答"我该怎么发送消息"，看起来像答非所问。
+        if getattr(self, "_chat_ph", False):
+            return
         text = self.chat_in.get("1.0", "end").strip()
         if not text and not self.chat_attach:
             return
@@ -6718,6 +7384,11 @@ class App:
             text = tr("chat.attachOnly")
         content = self._chat_content(text)
         self.chat_in.delete("1.0", "end")
+        # 发完把占位语放回去（输入框又空了，它该重新提示能输入什么）。
+        # 不能只删不填：删完之后框里一片白，与第一次进来时的样子不一致。
+        self._chat_ph = True
+        self.chat_in.insert("end", tr("chat.ph"))
+        self.chat_in.configure(fg=C.TEXT3)
         self._chat_append("u", tr("chat.you") + "\n")
         self._chat_append("a", text + (f"  [{len(self.chat_attach)} 附件]" if self.chat_attach else "") + "\n\n")
         self._chat_append("u", tr("chat.model") + "\n")
@@ -7123,7 +7794,14 @@ class App:
         body = tk.Frame(f, bg=C.BG)
         body.pack(fill="both", expand=True)
         left = RCard(body)
+        # 左栏宽度必须**显式钉住**：pack(side="left", fill="y") 不含横向拉伸，
+        # 卡片会按内部 Treeview 的请求宽度走，而 Treeview 的列宽又是固定值，
+        # 两者一凑，表格右侧就留出一条对不齐的空白（截图里表头框只到 587、
+        # 卡片却到 600）。给卡片固定宽度，再让表格 fill="both" 铺满内腔。
+        # 不关 grid/pack 传播 —— 关了内部 Treeview 会塌成 1px。
+        left.configure(width=P(460), height=P(420))
         left.pack(side="left", fill="y")
+        left.grid_propagate(False)
         # 左侧列表：文档路径 + 命中章节。
         # 宽度要按**最长的真实路径**给。实测 docs/architecture/adding-a-model.md
         # 这类路径在 13 号字下需要 ~245px，原来只给 210，右边界把文件名切成
@@ -7131,28 +7809,42 @@ class App:
         # 注意：只把列宽改大没用 —— 卡片宽度是由 pack 的 fill 决定的，
         # fill="y" 不含横向，卡片按内容宽度走，多出来的空间给不到这一列。
         # 所以路径列给足 340，并让卡片有一个不小于它的小宽度。
-        self.docs_tv = ttk.Treeview(left.inner, columns=("doc", "head"), show="headings", height=16)
+        # 左侧列表：只有"文档路径"一列。
+        # 原来这里有第二列"命中章节"，但**全文浏览时它全是空值** —— 表格右侧
+        # 于是出现一长条只有表头、没有内容的空白列（截图里那个像坏掉的白框），
+        # 同时那一列还白占了 210px，把路径挤窄到必须横向滚动。
+        # 只有"搜索结果"才需要章节列，所以两列改为**按需切换**（见 _docs_fill）。
+        self.docs_tv = ttk.Treeview(left.inner, columns=("doc",), show="headings", height=16)
         self.docs_tv.heading("doc", text=tr("docs.th.doc"), anchor="w")
-        self.docs_tv.heading("head", text=tr("docs.th.head"), anchor="w")
-        self.docs_tv.column("doc", width=P(340), anchor="w", stretch=True)
-        self.docs_tv.column("head", width=P(210), anchor="w", stretch=True)
+        self.docs_tv.column("doc", width=P(430), anchor="w", stretch=True)
         self._stripe(self.docs_tv)
         # 文档路径最长会到 docs/architecture/platform-code-navigation.md 这种，
         # 任何固定列宽都放不下 —— 加宽只会把右侧正文挤窄。
         # 给表格配横、纵两条滚动条：路径完整可读，正文宽度不受影响。
         # pack 顺序很关键：先装右侧纵向条，再装底部横向条，最后表格填剩余区域，
         # 否则表格会把滚动条挤出去。
+        # 路径列按可用宽度自适应拉伸，因此**不需要横向滚动条**。
+        # 之前配了横条，实际从未需要过（列宽 430 已能放下最长路径），
+        # 却白占 15px 高度，还在表格下方露出一条空轨 —— 看着像"内容被截了"。
+        # 纵向条保留：81 篇文档一屏放不下。
         sb = ttk.Scrollbar(left.inner, orient="vertical", command=self.docs_tv.yview)
-        sbh = ttk.Scrollbar(left.inner, orient="horizontal", command=self.docs_tv.xview)
-        self.docs_tv.configure(yscrollcommand=sb.set, xscrollcommand=sbh.set)
+        self.docs_tv.configure(yscrollcommand=sb.set)
         sb.pack(side="right", fill="y")
-        sbh.pack(side="bottom", fill="x")
         self.docs_tv.pack(side="left", fill="both", expand=True)
         self.docs_tv.bind("<<TreeviewSelect>>", self._docs_select)
 
         right = RCard(body)
         right.pack(side="left", fill="both", expand=True, padx=(P(G.S3), 0))
         self.docs_text_widget = tk.Text(right.inner, bg=C.CARD, fg=C.TEXT, font=F(13), relief="flat",
+                                        # wrap="word"，不是 "char"。
+                                        # 一度以为"被切断"是 word 不折长串导致的，改成 char ——
+                                        # 实测（_wrap_probe.py，dlineinfo 读真实显示行）char 确实
+                                        # 不再越界，但代价是把词从中间劈开：Qwen3.8-27B/QUASAR-NVFP4
+                                        # 断成 "Qwen3.8-27B"+"QUASAR-NVFP4"，Hugging Face 断成
+                                        # "Hugging Face"+"uilt"，Tencent's 断成 "Tencent'"+"s"。
+                                        # word 模式下 Tk 只在"单个词本身就超过整行宽"时才切它，
+                                        # 那是所有方案里最不难看的一种；实测六行右缘 502/403/514/
+                                        # 490/500/484px，都落在 520px 内，没有真的丢字。
                                         height=10, padx=P(4), pady=P(4), wrap="word",
                                         state="disabled", spacing3=P(4))
         sb2 = ttk.Scrollbar(right.inner, orient="vertical", command=self.docs_text_widget.yview)
@@ -7306,13 +7998,24 @@ class App:
     def _docs_fill(self):
         for i in self.docs_tv.get_children():
             self.docs_tv.delete(i)
-        for k, r in enumerate(self.docs_results):
-            self.docs_tv.insert("", "end", iid=str(k), values=(r.get("path"), r.get("heading")))
-        # 「章节」列只有在**搜索命中**时才有值；目录浏览时整列为空，
-        # 却仍占着 210px，把真正要看的路径列挤窄。按当前结果集自适应：
-        # 一条 heading 都没有，就把这一列收成 0 并从 displaycolumns 里摘掉。
+        # 「章节」列只有在**搜索命中**时才有值；目录浏览时整列为空，却仍占着
+        # 210px，把真正要看的路径列挤窄到必须横向滚动，还会在表格右侧留下
+        # 一条只有表头、没有内容的空白列（看着像坏掉的白框）。
+        # 因此这一列**按需创建**：有 heading 才临时加进来，没有就干脆不存在。
         has_head = any((r.get("heading") or "").strip() for r in self.docs_results)
-        self.docs_tv.configure(displaycolumns=("doc", "head") if has_head else ("doc",))
+        cols = ("doc", "head") if has_head else ("doc",)
+        if tuple(self.docs_tv["columns"]) != cols:
+            self.docs_tv.configure(columns=cols, displaycolumns=cols)
+            self.docs_tv.heading("doc", text=tr("docs.th.doc"), anchor="w")
+            self.docs_tv.column("doc", width=P(430 if not has_head else 340),
+                                anchor="w", stretch=True)
+            if has_head:
+                self.docs_tv.heading("head", text=tr("docs.th.head"), anchor="w")
+                self.docs_tv.column("head", width=P(210), anchor="w", stretch=True)
+        for k, r in enumerate(self.docs_results):
+            vals = ((r.get("path"), r.get("heading")) if has_head
+                    else (r.get("path"),))
+            self.docs_tv.insert("", "end", iid=str(k), values=vals)
 
     def _docs_select(self, _e=None):
         sel = self.docs_tv.selection()
@@ -7352,9 +8055,16 @@ class App:
     #   Face](https://huggingface.co/...)
     # 比不渲染还糟。
     _MD_LINK = re.compile(r"\[([^\]]+)\]\(([^)]+)\)")
+    # 列表项：行首缩进 + (- + *) 或 1. / 1) 加一个空格。
+    # 列表项是独立的块，不能和相邻正文拼成一段 —— 拼接会把两条 bullet
+    # 粘成一句话（"- 甲乙 - 丙丁"），比原样保留还糟。
+    _MD_LIST = re.compile(r"^\s*(?:[-+*]|\d+[.)])\s+")
 
     def _docs_render(self, w, text):
         """把 markdown 文本按块写进 Text widget（w 已处于 normal 态）。"""
+        # 宽表表头缓存：每次渲染前清掉，否则切换文档后会把上一份的列名
+        # 带过来，把新文档的表格按错误的列数拆分。
+        self._md_tbl_hdr = None
         w.tag_configure("h1", font=F(20, "bold"), spacing1=P(10), spacing3=P(6))
         w.tag_configure("h2", font=F(17, "bold"), spacing1=P(9), spacing3=P(5))
         w.tag_configure("h3", font=F(15, "bold"), spacing1=P(7), spacing3=P(4))
@@ -7364,37 +8074,100 @@ class App:
         w.tag_configure("dim", foreground=C.TEXT3)
         w.tag_configure("tbl", font=F(12, mono=True), foreground=C.TEXT2)
 
+        # 正文段落先攒着，遇到块的边界再一次性输出。
+        # 引擎自带的 .md 里有大量**句子中间硬换行**（源文件按 80 列排版，
+        # 例如 "…reads the architecture from the\nfile and picks the chat
+        # format…"）。原样保留的话，短行参差不齐，读者会以为文档本身断句了。
+        # Markdown 语义上单个换行只是软换行，同一个段落要拼回一行再交给
+        # Text 的 wrap 去折 —— 这样折出来的行是满的，右缘也对齐。
+        para = []
+
+        def flush_para():
+            """把攒下的正文段落输出：拼成一行 + 行内代码着色。"""
+            if not para:
+                return
+            joined = " ".join(x.strip() for x in para if x.strip())
+            para.clear()
+            if not joined:
+                return
+            # 先处理链接（否则链接里的目标会被行内代码规则误伤）
+            joined = self._MD_LINK.sub(r"\1", joined)
+            pos = 0
+            for im in self._MD_INLINE.finditer(joined):
+                if im.start() > pos:
+                    w.insert("end", joined[pos:im.start()])
+                w.insert("end", im.group(1), "code")
+                pos = im.end()
+            w.insert("end", joined[pos:] + "\n")
+
         in_fence = False
         for line in text.split("\n"):
             if self._MD_FENCE.match(line):
+                flush_para()
                 in_fence = not in_fence
                 continue                       # 围栏本身不显示
             if in_fence:
+                # 代码块里的换行是有意义的，绝不能拼
                 w.insert("end", line + "\n", "pre")
                 continue
             if self._MD_TABLE_SEP.match(line):
+                flush_para()
                 continue                       # |---|---| 分隔行没有信息量
             m = self._MD_HEAD.match(line)
             if m:
+                flush_para()
                 lvl = min(len(m.group(1)), 3)
                 w.insert("end", m.group(2) + "\n", "h%d" % lvl)
                 continue
             if line.lstrip().startswith("|"):
-                # 表格行：把 | 收成两个空格，读起来是一张对齐的表，而不是一堵竖线
-                cells = [self._MD_LINK.sub(r"\1", c.strip())
+                flush_para()
+                # 表格行：把 | 收成两个空格，读起来是一张对齐的表，而不是一堵竖线。
+                # 单元格里的行内代码反引号必须先去掉：这一段走的是纯文本
+                # insert，不过 _MD_INLINE，反引号会原样留在界面上，
+                # 看上去像"渲染没做完"（实测 'qwen4exp' 就是这么来的）。
+                cells = [self._MD_INLINE.sub(r"\1", self._MD_LINK.sub(r"\1", c.strip()))
                          for c in line.strip().strip("|").split("|")]
+                # 宽表必须换成"每列一行"，不能整行平铺。
+                # 实测 docs/models/index.md 是一张 11 列的对比表，平铺成
+                # "  ".join 之后每行三四百个字符，换行后行列关系完全丢失 ——
+                # 读者看到的是一大坨模型名和参数名，根本对不上是哪个模型的。
+                # 超过 5 列时改成"列名：值1 · 值2 …"竖排：每一行都能读，
+
+                # 代价是变高，但总比读不出来强。
+                if len(cells) > 5:
+                    if self._md_tbl_hdr is None:
+                        # 第一行是表头：列名存起来，本身也印一遍（横着读一遍
+                        # 就知道这张表有哪几列）
+                        self._md_tbl_hdr = cells
+                        _hdr = "  ".join(c for c in cells if c)
+                        if _hdr:
+                            w.insert("end", _hdr + "\n", "tbl")
+                        continue
+                    _h = self._md_tbl_hdr
+                    name = cells[0] or ""
+                    vals = [c for c in cells[1:] if c]
+                    w.insert("end", ((name + "：") if name else ""), "tbl")
+                    w.insert("end", " · ".join(vals) + "\n", "tbl")
+                    continue
                 w.insert("end", "  ".join(cells) + "\n", "tbl")
                 continue
-            # 先处理链接（否则链接里的目标会被行内代码规则误伤）
-            line = self._MD_LINK.sub(r"\1", line)
-            # 正文：行内代码单独着色，其余原样
-            pos = 0
-            for im in self._MD_INLINE.finditer(line):
-                if im.start() > pos:
-                    w.insert("end", line[pos:im.start()])
-                w.insert("end", im.group(1), "code")
-                pos = im.end()
-            w.insert("end", line[pos:] + "\n")
+            # 空行 = 段落结束。这是唯一能让 flush 的地方：
+            # 相邻两个非空正文行属于同一段，必须拼起来。
+            if not line.strip():
+                flush_para()
+                w.insert("end", "\n")
+                continue
+            # 列表项（- + * 或 1.）也是独立的块，各自一行，不跟前后合并
+            if self._MD_LIST.match(line):
+                flush_para()
+                para.append(line)
+                flush_para()
+                continue
+            para.append(line)
+
+        # 文档末尾没有空行时，最后一段还在缓冲区里
+        flush_para()
+
 
     def _docs_show(self, text):
         self.docs_text = text
@@ -7428,6 +8201,12 @@ class App:
 
         # 分词 / 反分词
         s1 = section(tr("tools.tokenize") + " / " + tr("tools.detokenize"))
+        # 两个输入框的左边缘必须同一条竖线。
+        # 原来上面那个用 RCard(pad=10) 包、下面那个用 field()，
+        # 内腔左边分别缩进 10px 和 1px，实测 tok_in 在 x=915、
+        # detok_in 在 x=905 —— 差 10px，上下两个框看起来"不在一个表格里"。
+        # 统一成：外层 RCard(pad=10) 提供一致的 10px 内缩，
+        # 里面直接放控件，两边都不用再叠一层。
         tok_box = RCard(s1, pad=10, fill=C.CARD, radius=8, outline=C.SEP2)
         tok_box.pack(fill="x", pady=(0, P(G.S2)))
         self.tok_in = tk.Text(tok_box.inner, height=3, bg=C.CARD, fg=C.TEXT, font=F(13),
@@ -7454,23 +8233,40 @@ class App:
         self.tok_in.bind("<FocusIn>", tok_in)
         self.tok_in.bind("<FocusOut>", tok_out)
         self.tok_in.configure(fg=C.TEXT3)
+        # 两行的排法统一为：输入框占满一行，**按钮在输入框下方靠左**，
+        # 输出结果在按钮右侧。这样「分词」「反分词」两个按钮落在同一条竖线上，
+        # 一对互逆操作在同一个位置，不用来回找。
+        # 之前「分词」在输入框上方、「反分词」在输入框右边，两种布局混用。
         row = tk.Frame(s1, bg=C.CARD)
         row.pack(fill="x")
-        self.btn(row, tr("tools.tokenize"), self.tools_tokenize, "primary").pack(side="left")
+        # 「分词」与「反分词」是一对互逆操作，视觉权重必须一致。
+        # 原来前者 primary（蓝底白字）、后者 secondary（灰底黑字），
+        # 同一件事的两个方向被画成了"主操作 + 次要操作"——用户会以为
+        # 只有蓝色那个值得点。实测宽度也跟着不一致：64px vs 82px。
+        # 两个都用 secondary：这一页没有唯一的主操作（还有端点查看、
+        # 引擎操作两组），不该在第一步就立一个蓝色焦点。
+        self.btn(row, tr("tools.tokenize"), self.tools_tokenize).pack(side="left")
         self.tok_out = tk.Label(row, text="", bg=C.CARD, fg=C.TEXT2, font=F(12, mono=True),
-                                anchor="w", justify="left", wraplength=P(700))
+                                anchor="w", justify="left", wraplength=P(620))
         self.tok_out.pack(side="left", padx=(P(G.S3), 0), fill="x", expand=True)
         row2 = tk.Frame(s1, bg=C.CARD)
-        row2.pack(fill="x", pady=(P(G.S3), 0))
-        self.detok_in = self.field(row2, placeholder=tr("tools.detokHint"), width=520)
-        # 两个按钮要落在同一条竖线上。原来「分词」在左、「反分词」被 expand 的
-        # 输入框推到右边缘，一对互逆操作分居两端，眼睛要来回扫。
-        # 现在输入框给固定宽度、按钮紧贴其右，两行左边对齐。
-        self.detok_in.pack(side="left", padx=(0, P(G.S2)))
-        self.btn(row2, tr("tools.detokenize"), self.tools_detokenize).pack(side="left")
-        self.detok_out = tk.Label(s1, text="", bg=C.CARD, fg=C.TEXT2, font=F(13), anchor="w",
-                                  justify="left", wraplength=P(700))
-        self.detok_out.pack(fill="x", pady=(P(G.S2), 0))
+        row2.pack(fill="x", pady=(P(G.S2), 0))
+        # 外面套一层与 tok_box 相同的 10px 内缩壳，两个输入框的左边缘才会对齐。
+        # field() 自己带 1px 描边内缩，若直接放进 s1（无内缩），
+        # 它会比 tok_box 里的 Text 靠左 10px。
+        _fbox = RCard(row2, pad=10, fill=C.CARD, radius=8, outline=C.SEP2)
+        _fbox.pack(fill="x")
+        # 不传 width：field(width=) 内部是 grid + grid_propagate(False) 的固定尺寸盒，
+        # 外面再 pack(fill="x") 两者会打架（固定宽 vs 拉伸）。
+        # 这里要的是"随卡片宽度自适应"，所以交给 pack 决定宽度。
+        self.detok_in = self.field(_fbox.inner, placeholder=tr("tools.detokHint"))
+        self.detok_in.pack(fill="x")
+        row3 = tk.Frame(s1, bg=C.CARD)
+        row3.pack(fill="x")
+        self.btn(row3, tr("tools.detokenize"), self.tools_detokenize).pack(side="left")
+        self.detok_out = tk.Label(row3, text="", bg=C.CARD, fg=C.TEXT2, font=F(13), anchor="w",
+                                  justify="left", wraplength=P(620))
+        self.detok_out.pack(side="left", padx=(P(G.S3), 0), fill="x", expand=True)
 
         # 端点查看
         s2 = section(tr("tools.endpoints"))
@@ -7867,7 +8663,7 @@ class App:
                     self._switch_fail_at = time.time()
                     self._models_sig = None
                 else:
-                    self.logs.extend(val)
+                    self.logs.extend(_drop_noise(val))
                     if len(self.logs) > 4000:
                         self.logs = self.logs[-2500:]
         except queue.Empty:
@@ -8544,7 +9340,7 @@ class App:
                 # 只有全量灌入的样本：主值留空，副行讲清原因与真实落点。
                 pre = None
                 pre_short = pre_long = False
-                lsub = tr("ov.preNoFresh", s=num((zb.get("prompt_ms") or 0) / 1000, 0),
+                lsub = tr("ov.preNoFresh",
                           t=num((zb.get("ttft_s") or 0), 0),
                           n=kt(zb["prompt_tokens"] - (zb.get("reused") or 0)))
         if pre_long and serving:
@@ -8636,7 +9432,11 @@ class App:
             # 放右缘时第 4 格的线会正好压在卡片内边距上，而且"共 4 格就画 3 条线"
             # 需要额外判断 —— 用左缘就自然成立。
             if i:
-                cv.create_line(cx - G.GAP / 2, 70, cx - G.GAP / 2, 140, fill=C.SEP)
+                # 分隔线要覆盖**整格高度**（小标题 → 副行），不能只画数值那一段。
+                # 原来从 y=70 画到 y=140：标题基线在 68、行盒上缘约 60，于是线
+                # 从标题下方"半空插下来"，看着像一根悬空的短棍。
+                # 现在从标题区上沿(56)画到卡片内容底(144)，与卡片内边距对齐。
+                cv.create_line(cx - G.GAP / 2, 56, cx - G.GAP / 2, 144, fill=C.SEP)
         # 槽位占用条挂在**槽位格**（索引 4）下面。
         # 原来这里写 3 * cw，正好是「上下文」那一格 —— 注释说"槽位格"，
         # 坐标却落在上下文格，视觉上像上下文有个占用条。
@@ -8955,7 +9755,9 @@ class App:
                     cv.create_line(gx0 - 7, ly - 6, gx0 - 7, ly + 6, fill=C.SEP2)
                     gx0 += 4
             # 右侧：总数。放在同一行右端，不另占高度。
-            scanned = tr("ov.mapScanned", n=n, t=int(total or n * per))
+            # per 是"每格几个专家"，要一起报出来 —— 否则「10240 个专家」
+            # 与图上数得出来的格子数对不上，读者会以为图画漏了。
+            scanned = tr("ov.mapScanned", n=n, t=int(total or n * per), per=num(per, 1))
             cv.create_text(W - P_, ly, anchor="e", font=F(11), fill=C.TEXT3,
                            text=scanned)
             # 有热度时，图例最右再补一个"实心=热"的样本，与点阵里那几个实心格对应。
@@ -9058,11 +9860,22 @@ class App:
                 continue
             ap = s.get("accept_pos") or []
             busy = bool(s.get("is_processing"))
-            hh = 58 + 116 + (78 if ap else 0) + G.PAD
+            # 卡高必须跟着内部节奏走：上面四行 + 两根条相对上一版整体下移了 12，
+            # 柱状区也跟着下移，卡高同步 +12。写死一个数就会把末行顶到卡外。
+            # 柱状区再 +14（图注与柱顶数字之间要留空），有柱状图时共 +26。
+            hh = 58 + 128 + (92 if ap else 0) + G.PAD
             card(cv, 0, y, W, hh, tr("slots.slot", n=s.get("id")))
             y0 = y + 58
 
-            rx = chip(cv, W - P_, y + 10, tr("slots.busy") if busy else tr("slots.idle"),
+            # 槽位空着但上下文里还有 token、草稿还有统计 —— 那不是矛盾，
+            # 是上一轮请求留下的状态（引擎只在下次请求时才重置）。只标「空闲」
+            # 会让用户以为"上下文 15k 是这一轮正在用的"。空闲且留有数据时
+            # 把来源说出来。
+            _stale = (not busy) and bool(s.get("ctx_used") or s.get("drafts_offered")
+                                         or s.get("generated"))
+            _chip_txt = (tr("slots.busy") if busy
+                         else (tr("slots.kept") if _stale else tr("slots.idle")))
+            rx = chip(cv, W - P_, y + 10, _chip_txt,
                       C.GREEN_T if busy else C.TEXT3, anchor="e")
             if (s.get("tok_s") or 0) > 0:
                 t = f"{num(s['tok_s'], 1)} tok/s"
@@ -9076,44 +9889,71 @@ class App:
             used = s.get("ctx_used") or 0
             kv(cv, P_, y0 + 10, tr("slots.context"),
                f"{kt(used)} / {kt(nctx)} · {round(used / nctx * 100)}%", kw_=KW)
-            meter(cv, P_, y0 + 24, W - 2 * P_, used / nctx, C.BLUE)
+            # 条要离开字身：13 号字基线在 y0+10，下探约 6px，条放在 +30
+            # 时有 13px 空隙，不会再被读成"给文字加了下划线"。
+            # 高度 6 与下面两条一致：三条同为 6px 才像同一套控件；
+            # 原来这里是 4px、下面两条 6px，细的那条更容易被误认成分隔线。
+            meter(cv, P_, y0 + 30, W - 2 * P_, used / nctx, C.BLUE, 6)
 
             hgt = s.get("hit") or {}
             v, p, c = hgt.get("vram") or 0, hgt.get("peer") or 0, hgt.get("cpu") or 0
-            kv(cv, P_, y0 + 48, tr("slots.lookups"),
-               f"{tr('ov.tier.vram')} {num(v * 100, 0)}% · {tr('ov.tier.peer')} {num(p * 100, 0)}%"
-               f" · {tr('ov.tier.ram')} {num(c * 100, 0)}%"
-               + (f" · {hgt['lookups_s']}/s" if hgt.get("lookups_s") else ""), kw_=KW)
-            # 条与上一行的间距要够：13 号字基线在 y0+48，字身下探 ~7，
-            # 条放在 +62 时只剩 7px 空隙，视觉上和文字黏在一起。
-            seg_bar(cv, P_, y0 + 68, W - 2 * P_, 6, [(v, C.GREEN), (p, C.BLUE), (c, C.ORANGE)])
+            # 引擎只给**用过的**槽位填 hit，其余槽位是 null。原来一律 `or 0`，
+            # 于是空闲槽位印出「显存 0% · 对卡 0% · 内存 0%」—— 三根 0 摆在
+            # 一起，读起来像"每次查找全部落空"，而真相是"还没查过"。
+            if hgt:
+                kv(cv, P_, y0 + 56, tr("slots.lookups"),
+                   f"{tr('ov.tier.vram')} {num(v * 100, 0)}% · {tr('ov.tier.peer')} {num(p * 100, 0)}%"
+                   f" · {tr('ov.tier.ram')} {num(c * 100, 0)}%"
+                   + (f" · {hgt['lookups_s']}/s" if hgt.get("lookups_s") else ""), kw_=KW)
+                # 条与上一行的间距要够：13 号字基线在 y0+56，字身下探 ~7，
+                # 条放在 +76 时有 13px 空隙，和上面上下文那根条的位置节奏一致。
+                seg_bar(cv, P_, y0 + 76, W - 2 * P_, 6, [(v, C.GREEN), (p, C.BLUE), (c, C.ORANGE)])
+            else:
+                kv(cv, P_, y0 + 56, tr("slots.lookups"), tr("slots.noLookup"), kw_=KW)
+                meter(cv, P_, y0 + 76, W - 2 * P_, 0, C.FILL2, 6)
 
             do, da = s.get("drafts_offered") or 0, s.get("drafts_accepted") or 0
-            kv(cv, P_, y0 + 86, tr("slots.drafts"),
-               f"{da} / {do}" + (f" · {tr('slots.accepted', p=round(da / do * 100))}" if do else "")
-               + (f" · {tr('slots.avgWindow', n=num(s['draft_len'], 1))}" if s.get("draft_len") else ""),
-               kw_=KW)
-            kv(cv, P_, y0 + 112, tr("slots.output"),
+            # 草稿 0/0 同样不能印：分母为零的分数在中文里读作"零比零"，
+            # 用户第一反应是算错了。没提过草稿就只说没提过。
+            kv(cv, P_, y0 + 98, tr("slots.drafts"),
+               (f"{da} / {do}"
+                + (f" · {tr('slots.accepted', p=round(da / do * 100))}" if do else "")
+                + (f" · {tr('slots.avgWindow', n=num(s['draft_len'], 1))}" if s.get("draft_len") else ""))
+               if do else tr("slots.noDraft"), kw_=KW)
+            kv(cv, P_, y0 + 124, tr("slots.output"),
                f"{kt(s.get('generated'))} tok"
                + (f" · {tr('slots.ttft', n=num(s['ttft_s'], 2))}" if s.get("ttft_s") is not None else "")
                + (f" · {tr('slots.read', n=num(s['prompt_ms'], 0))}" if s.get("prompt_ms") is not None else ""),
                kw_=KW)
 
             if ap:
-                cv.create_text(P_, y0 + 142, text=tr("slots.accept"), anchor="w", font=F(13),
+                cv.create_text(P_, y0 + 150, text=tr("slots.accept"), anchor="w", font=F(13),
                                fill=C.TEXT2)
-                bw, bgap, base_y = 40, 8, y0 + 196
+                # 柱顶数字在 base_y - bh - 9。base_y = y0+208、最高柱 bh=34，
+                # 数字顶边约到 y0+165；图注放 y0+150 时字身下探到 y0+165，
+                # 正好压在"70"上（实测截图里两个字叠在一起）。
+                # 卡高 +14 把这些空间让出来。
+                bw, bgap, base_y = 40, 8, y0 + 222
+                # 柱高用**截断区间**映射，不用 0 起算。
+                # 实测接受率落在 0.45–0.70：无论按 /1.0 还是按峰值归一，
+                # 七根柱子的高度差都只有 34px 里的十来像素，肉眼读成"一样高"，
+                # 而"第 1 位最高、往后递减"正是这张图要讲的事。
+                # 做法：把 [min, max] 线性铺满 34px。柱子绝对高度因此不再代表
+                # "从 0 开始的百分比"，所以**每根柱子上都必须有真实数字** ——
+                # 数字是读数依据，高度只负责让人一眼看出形状。图注也写明这点。
+                _av = [(a or 0) for a in ap]
+                _amax = max(_av) if _av else 0
+                _amin = min(_av) if _av else 0
+                _lo = max(0.0, _amin - 0.06)          # 留 6 个百分点余量，底柱不贴地
+                _hi = max(_lo + 0.02, _amax)
                 for j, a in enumerate(ap):
-                    bh = 34 * min(max(a, 0), 1)
+                    _f = 0.0 if a is None else min(max(((a - _lo) / (_hi - _lo)), 0), 1)
+                    bh = 12 + 22 * _f                  # 最矮也留 12px，看得出"有这根"
                     x = P_ + KW + j * (bw + bgap)
-                    if bh >= 6:
-                        round_rect(cv, x, base_y - bh, x + bw, base_y, 4, C.TEAL)
-                    else:
-                        cv.create_rectangle(x, base_y - max(bh, 1), x + bw, base_y,
-                                            fill=C.TEAL, outline="")
+                    round_rect(cv, x, base_y - bh, x + bw, base_y, 4, C.TEAL)
                     cv.create_text(x + bw / 2, base_y + 10, text=str(j + 1), font=F(12),
                                    fill=C.TEXT3)
-                    if a > 0:
+                    if a is not None and a > 0:
                         cv.create_text(x + bw / 2, base_y - bh - 9, text=f"{round(a * 100)}",
                                        font=F(12), fill=C.TEXT2)
             y += hh + G.GAP
@@ -9132,13 +9972,37 @@ class App:
         names = [g.get("name") for g in (st.get("gpus") or [])]
         ghist = (M.get("history") or {}).get("gpus") or []
         P_ = G.PAD
-        HG = 316
         y = 0
         for i, g in enumerate(gpus):
             used, tot = g.get("mem_used") or 0, g.get("mem_total") or 1
             title = names[i] if i < len(names) and names[i] else f"GPU {g.get('index')}"
-            right = (f"{g.get('temp')}°C · {num(g.get('power'), 0)}/{num(g.get('power_limit'), 0)} W"
-                     f" · SM {g.get('sm_clock')} MHz")
+            # 右上角这行是**拼出来的**，每个字段都可能缺失。缺了就整段省掉，
+            # 不能印 "SM None MHz" —— 那等于把 Python 的 None 摆给用户看。
+            # 用列表拼再 join，缺失项自然消失，也不会留下多余的 "·"。
+            _bits = []
+            if g.get("temp") is not None:
+                _bits.append(f"{g['temp']}°C")
+            if g.get("power") is not None:
+                # 只有上限缺失时只报实测功率：原来写死 num(..., 0) 会把缺的上限
+                # 填成 0，印出 "180/– W" —— 分子有、分母是破折号，等于把 None
+                # 换了个样子继续留在界面上。
+                _pl = g.get("power_limit")
+                _bits.append(f"{num(g.get('power'), 0)}/{num(_pl, 0)} W" if _pl
+                             else f"{num(g.get('power'), 0)} W")
+            if g.get("sm_clock") is not None:
+                _bits.append(f"SM {g['sm_clock']} MHz")
+            right = " · ".join(_bits) or None
+            # 卡高按**实际画了什么**推：固定 316 时，没有利用率曲线的那一版
+            # 下面是直到底边的一片空白（实测空出约 90px），看着像没加载完。
+            #   有曲线：标签在 y0+172，曲线底 y0+184+42 = y0+226，
+            #           加 16 内边距 → y0+242
+            #   无曲线：右侧 PCIe 最后一行约在 y0+90，加 16 内边距 → y0+110
+            # y0 = y + 58，故卡高 = 58 + 上面那个数。
+            # 原来有曲线时写 242、实际内容底在 226 —— 白白多出 16px，
+            # 叠上卡内边距就是 32px 的空带。改成 226 恰好贴着内容收边。
+            hist = next((x for x in ghist if x.get("index") == g.get("index")), None)
+            _drew_spark = bool(hist and hist.get("util"))
+            HG = 58 + (226 if _drew_spark else 110) + G.PAD
             card(cv, 0, y, W, HG, title, right=right)
             y0 = y + 58
 
@@ -9157,44 +10021,77 @@ class App:
             rx = P_ + 50 + 3 * span + 28
             rw = W - P_ - rx
             vp = g.get("vram_parts") or {}
-            cv.create_text(rx, y0 + 10, text=tr("hw.vramParts"), anchor="w", font=F(13, "bold"),
-                           fill=C.TEXT)
-            seg_bar(cv, rx, y0 + 26, rw, 10,
-                    [((vp.get("experts") or 0) / tot, C.GREEN), ((vp.get("kv") or 0) / tot, C.BLUE),
-                     ((vp.get("other") or 0) / tot, C.GRAY)])
-            avail_w = W - 2 * P_
-            # 一行放不下就退到第二行：宁可占两行，也不能把末项（固态盘 / 其他）裁掉
-            # —— 图例少一项，读图的人会把剩下的当全部。
-            lx, ly = rx, y0 + 52
-            for txt, col in [(f"{name} {gib(val)}", col)
-                             for name, val, col in ((tr("hw.experts"), vp.get("experts"), C.GREEN),
-                                                    (tr("hw.kv"), vp.get("kv"), C.BLUE),
-                                                    (tr("hw.unaccounted") if (vp.get("other") or 0) > (vp.get("experts") or 0) * 0.5
-                                                     else tr("hw.other"), vp.get("other"), C.GRAY))]:
-                need = 8 + 6 + tw(txt, 12) + 22
-                if lx > rx and lx + need > rx + avail_w:
-                    lx, ly = rx, ly + 20
-                legend(cv, lx, ly, [(txt, col)])
-                lx += need
-            if vp:
+            # 三段占用全为 0（引擎没上报，或模型还没加载、显存里确实没东西）时
+            # 整块省掉：否则会留下一个灰色空槽 + 三段全是破折号的图例，看着
+            # 像"这一块加载失败了"。有数据时才画标题、色带、图例、合计。
+            _vp_sum = sum(vp.get(k) or 0 for k in ("experts", "kv", "other"))
+            if _vp_sum > 0:
+                # 标题、色带、图例、合计行四者共用 rx 作为左基线。
+                # legend() 里圆点的**左缘**正好落在传入的 x 上
+                # （aa_dot 圆心在 x + dot/2，半径 dot/2），所以直接传 rx 就对齐了。
+                cv.create_text(rx, y0 + 10, text=tr("hw.vramParts"), anchor="w", font=F(13, "bold"),
+                               fill=C.TEXT)
+                # 分母必须是**三段之和**，不是显存总量。
+                # 这块叫「显存构成」，回答的是"已用的那些是怎么分的"，
+                # 所以三段应当铺满整条 100%。原来除以 mem_total（11.94 GiB），
+                # 而三段合计只有 10.49 GiB，于是整条只画到 88% ——
+                # 右端空出约 60px 一截灰色轨道，看不出是"没用满"还是"没画完"，
+                # 灰色（其他 59.4%）也被压成 52.4%，与旁边图例写的比例对不上。
+                _vp_tot = _vp_sum
+                seg_bar(cv, rx, y0 + 26, rw, 10,
+                        [((vp.get("experts") or 0) / _vp_tot, C.GREEN),
+                         ((vp.get("kv") or 0) / _vp_tot, C.BLUE),
+                         ((vp.get("other") or 0) / _vp_tot, C.GRAY)])
+                avail_w = W - 2 * P_
+                # 一行放不下就退到第二行：宁可占两行，也不能把末项（固态盘 / 其他）裁掉
+                # —— 图例少一项，读图的人会把剩下的当全部。
+                # 起始 y 用 54 而不是 52：色带底在 26+10=36，图例文字行高约 16，
+                # 52 时圆点中心离色带只有 16px，读起来像贴在色带上。
+                lx, ly = rx, y0 + 54
+                for txt, col in [(f"{name} {gib(val)}", col)
+                                 for name, val, col in ((tr("hw.experts"), vp.get("experts"), C.GREEN),
+                                                        (tr("hw.kv"), vp.get("kv"), C.BLUE),
+                                                        (tr("hw.unaccounted") if (vp.get("other") or 0) > (vp.get("experts") or 0) * 0.5
+                                                         else tr("hw.other"), vp.get("other"), C.GRAY))]:
+                    need = 8 + 6 + tw(txt, 12) + 22
+                    if lx > rx and lx + need > rx + avail_w:
+                        lx, ly = rx, ly + 22
+                    legend(cv, lx, ly, [(txt, col)])
+                    lx += need
                 # 三段必须能加回"已用"，否则用户会怀疑数字是编的：
                 # 4.2 + 0.1 + 6.1 = 10.4 GiB = 上面那个 87%。
                 # "其他"这一档里主要就是权重与 CUDA 工作区 —— 需要写清楚，
                 # 否则一个 6.1 GiB 的"其他"看着像内存泄漏。
-                parts_sum = sum(vp.get(k) or 0 for k in ("experts", "kv", "other"))
-                cv.create_text(rx, y0 + 72, anchor="w", font=F(12), fill=C.TEXT2,
+                # 合计行必须跟着图例走：图例被挤到第二行时还写死 y0+72，
+                # 两行文字会压在同一条基线上（实测糊成一团）。
+                cv.create_text(rx, ly + 20, anchor="w", font=F(12), fill=C.TEXT2,
                                text=tr("hw.vramSum", u=gib(used), a=gib(vp.get("experts")),
-                                       k=gib(vp.get("kv")), o=gib(parts_sum - (vp.get("experts") or 0)
+                                       k=gib(vp.get("kv")), o=gib(_vp_sum - (vp.get("experts") or 0)
                                                                   - (vp.get("kv") or 0))))
-            cv.create_text(rx, y0 + 94, anchor="w", font=F(12), fill=C.TEXT2,
-                           text=tr("hw.pcie", g=g.get("pcie_gen"), gm=g.get("pcie_gen_max"),
-                                   w=g.get("pcie_width"), r=num(g.get("pcie_rx_mb"), 0),
-                                   t=num(g.get("pcie_tx_mb"), 0)))
+                _right_y = ly + 40      # 右侧下一行的起点：跟着图例走，不写死
+            else:
+                _right_y = y0 + 10
+            # PCIe 这一行同样是拼出来的。gen/max/width 任意一个缺失就印
+            # "PCIe None/Nnone xNone"，所以整行只在 gen 与 width 都有时才画；
+            # 收发速率各自缺就各自省，不印 "收 – MB"。
+            # y 位置由 _right_y 递推：显存构成整块省掉时 PCIe 也不会被推到底部
+            # 留一大片空；图例挤成两行时也不会压到合计行上。
+            if g.get("pcie_gen") is not None and g.get("pcie_width") is not None:
+                _gen = f"{g['pcie_gen']}/{g.get('pcie_gen_max') or g['pcie_gen']}"
+                _pbits = [f"PCIe {_gen} x{g['pcie_width']}"]
+                if g.get("pcie_rx_mb") is not None:
+                    _pbits.append(f"收 {num(g.get('pcie_rx_mb'), 0)} MB/s")
+                if g.get("pcie_tx_mb") is not None:
+                    _pbits.append(f"发 {num(g.get('pcie_tx_mb'), 0)} MB/s")
+                cv.create_text(rx, _right_y, anchor="w", font=F(12), fill=C.TEXT2,
+                               text=" · ".join(_pbits))
+                _right_y += 20
             if g.get("throttle"):
-                cv.create_text(rx, y0 + 114, text=tr("hw.throttle", v=g["throttle"]), anchor="w",
+                cv.create_text(rx, _right_y, text=tr("hw.throttle", v=g["throttle"]), anchor="w",
                                font=F(12, "bold"), fill=C.ORANGE_T)
+                _right_y += 20
             if g.get("h2d_gbps"):
-                cv.create_text(rx, y0 + 134, text=tr("hw.h2d", v=num(g.get("h2d_gbps"), 1)),
+                cv.create_text(rx, _right_y, text=tr("hw.h2d", v=num(g.get("h2d_gbps"), 1)),
                                anchor="w", font=F(12), fill=C.TEXT2)
 
             hist = next((x for x in ghist if x.get("index") == g.get("index")), None)
@@ -9217,10 +10114,22 @@ class App:
             cv.create_text(W / 2, 100, text=tr("hw.noGpu"), font=F(15), fill=C.TEXT3)
             y = 140
 
-        H2 = 76 + 136 + G.PAD
+        # 第二张卡：CPU/内存圆环 + 磁盘柱状图。
+        # 内容底由最下面那个元素决定：柱状图说明文字在 y0+100，
+        # 13 号字下探到 y0+110；圆环表下缘 y0+52+42+… 约 y0+112。
+        # 取 116 再叠 16 内边距 → 卡高 76+116+16。
+        H2 = 76 + 116 + G.PAD
+        # 副标题同样是拼的：cpu_name / cores / threads / driver / cuda 缺哪个省哪个。
+        # 之前缺字段时整行变成 "· None / None · None · CUDA None"，全是洞。
+        _cbits = [x for x in (
+            st.get("cpu_name"),
+            (f"{st.get('cores')} 核 / {st.get('threads')} 线程"
+             if (st.get("cores") or st.get("threads")) else None),
+            st.get("driver"),
+            (f"CUDA {st.get('cuda')}" if st.get("cuda") else None),
+        ) if x]
         card(cv, 0, y, W, H2, tr("hw.cpuRam"),
-             f"{st.get('cpu_name') or ''} · {st.get('cores')} / {st.get('threads')}"
-             f" · {st.get('driver')} · CUDA {st.get('cuda')}")
+             " · ".join(_cbits) if _cbits else None)
         y0 = y + 76
         ring(cv, P_ + 50, y0 + 52, 40, (hw.get("cpu") or 0) / 100, C.PURPLE)
         cv.create_text(P_ + 50, y0 + 52, text=num(hw.get("cpu"), 0) + "%", font=F(17, "bold"),
@@ -9236,11 +10145,30 @@ class App:
 
         dx = cx + 110
         dw = W - P_ - dx
-        cv.create_text(dx, y0 + 10, anchor="w", font=F(13, "bold"), fill=C.TEXT,
-                       text=tr("hw.disk", v=num(hw.get("disk_read_mb"), 1),
-                               f=mib(eng.get("vram_free_mib"))))
-        bars(cv, dx, y0 + 30, dw, 70, hw.get("disk_hist") or [], C.ORANGE)
-        cv.create_text(dx, y0 + 112, text=tr("hw.disk60"), anchor="w", font=F(12), fill=C.TEXT3)
+        # 磁盘读取与空闲显存都可能取不到（引擎不报 disk_read_mb / 模型未加载时
+        # vram_free_mib 也没有）。两个都缺就整块不画 —— 否则标题是
+        # "磁盘读取 – MB/s · 空闲显存 –"，下面还挂一排空柱子，等于占着地方
+        # 说"我没有数据"。
+        _dr = hw.get("disk_read_mb")
+        _vf = eng.get("vram_free_mib")
+        if _dr is not None or _vf is not None:
+            _dbits = []
+            if _dr is not None:
+                _dbits.append(tr("hw.diskRead", v=num(_dr, 1)))
+            if _vf is not None:
+                _dbits.append(tr("hw.vramFree", f=mib(_vf)))
+            cv.create_text(dx, y0 + 10, anchor="w", font=F(13, "bold"), fill=C.TEXT,
+                           text=" · ".join(_dbits))
+            if hw.get("disk_hist"):
+                # 柱子底（基线）必须落在说明文字**上方**，不能与它同高。
+                # 原来看数据是：标题在 y0+10，柱子从 y0+30 画到 y0+100，
+                # 说明文字在 y0+112 —— 列上看没错，但柱状图 70px 高、
+                # 圆环表 84px 高，两者并排时卡片显得下重上轻。
+                # 现在把柱区收到 62px 并从 y0+26 起，说明文字跟到 y0+100，
+                # 基线（y0+88）与文字顶（约 y0+94）之间留出 6px。
+                bars(cv, dx, y0 + 26, dw, 62, hw.get("disk_hist") or [], C.ORANGE)
+                cv.create_text(dx, y0 + 100, text=tr("hw.disk60"), anchor="w", font=F(12),
+                               fill=C.TEXT3)
         cv.configure(scrollregion=(0, 0, W, y + H2 + 4))
 
     def on_close(self):

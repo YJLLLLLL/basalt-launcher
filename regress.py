@@ -96,6 +96,23 @@ def main():
     except Exception as e:
         checks.append(("URL 前导斜杠", False, str(e)))
 
+    # i18n 完整性：代码里 tr("...") 引用的每个 key 都必须在 STR 里存在。
+    # 踩过：tr() 找不到 key 时直接 return key，模型库读文档失败时界面就印出
+    # 字面量 "models.failed"，还被当成模型名填进表格和详情标题。
+    try:
+        import re as _re
+        _src = open(os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                 "gui.py"), encoding="utf-8").read()
+        # 动态前缀（tr("tab." + key) 之类）在源码里只到点号结尾，不算缺失
+        _keys = {k for k in _re.findall(r'tr\("([a-zA-Z0-9_.]+)"', _src)
+                 if not k.endswith(".")}
+        _miss = sorted(k for k in _keys if k not in gui.STR)
+        checks.append(("i18n key 齐全", not _miss,
+                       f"{len(_keys)} 引用 / {len(gui.STR)} 定义"
+                       + (f"　缺: {', '.join(_miss)}" if _miss else "")))
+    except Exception as e:
+        checks.append(("i18n key 齐全", False, str(e)))
+
     print("\n静态检查:")
     for name, ok, extra in checks:
         print(f"  {'✓' if ok else '✗'} {name:<18s} {extra}")
