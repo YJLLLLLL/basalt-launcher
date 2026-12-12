@@ -554,9 +554,7 @@ STR = {
     "tab.tools": ("工具", "Tools"),
 
     "ov.decode": ("解码", "Decode"),
-    "ov.decodeSub": ("每秒生成 token 数", "Tokens generated per second"),
     "ov.prefill": ("预填充", "Prefill"),
-    "ov.prefillSub": ("每秒读取提示 token 数", "Prompt tokens read per second"),
     "ov.best": ("最佳 {v} tok/s · {n} tok", "Best {v} tok/s · {n} tok"),
     "ov.last": ("上次 {n} tok / {s} s · {p}% 缓存", "Last {n} tok / {s} s · {p}% cached"),
     # 缓存命中很高时，真正送进模型算的只有**新增**那几个 token。
@@ -580,8 +578,12 @@ STR = {
     # 还能提供新信息的数（tok 数和总秒数在主值/趋势卡里都有）。
     # 现在把冗余的"上次"和"读了…用…s"压到最短，只保住首字。
     "ov.preNoFresh": ("{n} tok，首字 {t} s", "{n} tok, first {t} s"),
-    "ov.win60": ("近 60 秒", "last 60 s"),
-    "ov.win60t": ("60 s 前", "60 s ago"),
+    "ov.win60": ("近 60 秒采样", "last 60 s"),
+    # 趋势面板的空态：面板只有 62px 高，一行说明就够了，不要再叠基线。
+    "ov.trendIdle": ("尚无请求 · 发送后显示 60 秒速度曲线",
+                     "No requests yet · the 60 s curve appears after one"),
+    "ov.trendNeedLoad": ("加载模型后开始记录速度",
+                         "Speed is recorded once a model is loaded"),
     "ov.wait": ("等待数据", "Waiting for data"),
     # 引擎已加载但这一段时间没生成 token：曲线是一串真实的 0，
     # 不解释的话读起来像"图坏了"。
@@ -590,7 +592,7 @@ STR = {
     "ov.idleNoReq": ("尚无请求 · 发送后显示", "No requests yet · send one to see it"),
     "ov.needLoad": ("{w} · 无实测数据", "{w} · no live data"),
     "ov.experts": ("专家", "Experts"),
-    "ov.expertsSub": ("上次请求的专家查找去向", "Where the last request's expert lookups were served"),
+    "ov.expertsSub": ("权重当前分布在各存储层", "How the weights are distributed across storage tiers"),
     "ov.tier.vram": ("显存", "VRAM"),
     "ov.tier.peer": ("对卡", "Peer card"),
     "ov.tier.ram": ("内存", "RAM"),
@@ -605,42 +607,15 @@ STR = {
                        "{c} on SSD ({g})"),
     "ov.lastAgo": ("上次请求 {t}前", "last request {t} ago"),
     "ov.heroHint": ("本机接入点 · 端口 8080", "local endpoint · port 8080"),
-    "ov.mapTitle": ("每格约 {per} 个专家，按层序排列；颜色越深表示最近被路由得越多",
-                    "About {per} experts per cell in layer order; darker = routed more recently"),
-    # 有数据时：这里颜色表达的是"层"，不是热度。写清楚，否则读者会把
-    # 棕色格读成"很热"，而它其实只表示"这格在固态盘上"。
-    "ov.mapLive": ("每格约 {per} 个专家，按层序排列",
-                   "About {per} experts per cell, in layer order"),
-    # 引擎给的路由热度是**按窗口**统计的（实测 window_s=1）。窗口内没有请求时
-    # routed 全为 0，但那张图上明明有彩色格（那是"权重在哪一层"），
-    # 写成"还没收到过请求"会让用户以为图和文案打架。
-    "ov.mapWeights": ("每格约 {per} 个专家，按层序排列；颜色是权重这时所在的层",
-                      "About {per} experts per cell, in layer order; colour = where the weights sit now"),
-    "ov.mapIdle": ("每格约 {per} 个专家，按层序排列；这是权重装起来后会落在哪一层",
-                   "About {per} experts per cell, in layer order; this is where the weights will sit"),
-    # 已加载版本：只报"粒度 + 排列"这一件事。原来这句还带一个分号尾巴
-    # 「颜色是权重这时所在的层」，整句 30 个字压在卡片标题发丝线正下方 8px 处，
-    # 读起来就是"文字压着横线"。颜色与实心的含义移出去，改画两个小色板。
-    "ov.mapShort": ("每格约 {per} 个专家，按层序排列",
-                    "About {per} experts per cell, in layer order"),
-    "ov.mapKeyLayer": ("颜色 = 权重落在哪一层", "colour = which layer"),
-    "ov.mapKeyHot": ("实心 = 近期被路由", "filled = recently routed"),
-    "ov.mapTier": ("颜色 = 权重所在的层", "colour = the layer holding the weights"),
-    "ov.mapLegend": ("共 {n} 格",
-                     "{n} cells"),
-    # 「10240 专家 · 共 576 格」两个数字并排却没有说明它们的关系，
-    # 读者会去数图上的点，发现只有 400 多个，以为图画漏了。
-    # 必须把「专家被聚合成格」这层讲出来：上亿参数量级的 MoE 有上万个专家，
-    # 一个屏幕画不下，所以按层序把每 17.8 个专家合成一格。
-    "ov.mapScanned": ("{t} 个专家聚合在 {n} 格里（每格约 {per} 个）",
-                      "{t} experts aggregated into {n} cells (~{per} each)"),
-    "ov.mapLess": ("少", "less"),
-    "ov.mapMore": ("多", "more"),
+    # ---- 专家卡：六边形点阵（与原版控制台同一形态） ----
+    # 形态照原版保留，重点是**标注不能错**：
+    #   · 图例的数字与右上角同一口径（都数专家，不数格）；
+    #   · 说明行讲清"一格 = 多少专家"，读者才不会去数格子再对不上总数。
+    "ov.mapCell": ("每格约 {per} 个专家 · 颜色为权重所在层",
+                   "About {per} experts per cell · colour = the layer holding them"),
+    "ov.tierZero": ("0 个", "0"),
+    "ov.mapTop": ("{tier}占比最高，约 {p}%", "Most stay in {tier}, about {p}%"),
     "ov.splitHint": ("发送一次请求后显示分流构成", "Send one request to see the split"),
-    "ov.mapNone": ("暂无请求", "no request yet"),
-    "ov.engine": ("引擎", "Engine"),
-    "ov.totals": ("累计", "Totals"),
-    "ov.totalsSub": ("自引擎启动以来", "Since the engine started"),
     "ov.k.model": ("模型", "Model"),
     "ov.k.version": ("版本", "Version"),
     "ov.k.quant": ("量化", "Quant"),
@@ -650,7 +625,11 @@ STR = {
     "ov.k.kv": ("KV 格式", "KV format"),
     "ov.k.expertCache": ("专家缓存", "Expert cache"),
     "ov.k.ramExperts": ("内存专家", "RAM experts"),
-    "ov.k.spill": ("溢出", "Spill"),
+    # 这一行统计的是**真正落在盘上、且未被内存缓存**的专家数（引擎 spill.experts），
+    # 与上面专家卡里按「权重块分配层」数出来的固态盘数**不是同一个量**，
+    # 实测 5626 对 6880，差的是被页缓存住的那部分。标签必须说清是哪一种，
+    # 否则同一屏两处"固态盘/盘上"数字不等，读者只会认为界面算错了。
+    "ov.k.spill": ("盘上未缓存", "Uncached on SSD"),
     "ov.k.vramFree": ("空闲显存", "Free VRAM"),
     "ov.k.upstream": ("上游", "Upstream"),
     "ov.v.slots": ("{n} 槽 · 活跃 {a}", "{n} slots · {a} busy"),
@@ -712,7 +691,6 @@ STR = {
     # 上下文格：主值是每槽容量，副行给弹性上限（KV 能涨到的天花板）。
     "ov.ctxCeil": ("可弹性扩到 {v}", "expands to {v}"),
     # 概览信息层级：一级「运行状态」→ 二级「性能趋势 / 专家去向」→ 三级「引擎详情」
-    "ov.hero": ("运行状态", "At a glance"),
     "ov.trend": ("性能趋势", "Performance trend"),
     "ov.trendSub": ("最近请求的速度变化", "Speed across recent requests"),
     "ov.detail": ("引擎详情", "Engine details"),
@@ -734,7 +712,6 @@ STR = {
     "ov.v.engStopping": ("停止中", "Stopping"),
     "ov.v.engDown": ("未启动", "Stopped"),
     "ov.v.engDownSub": ("去「引擎」页启动", "Start it on the Engine page"),
-    "ov.m.queued": ("排队", "Queued"),
 
     "hw.vram": ("显存", "VRAM"),
     "hw.util": ("利用率", "Utilization"),
@@ -9477,15 +9454,22 @@ class App:
             # 会漏判；而 keep_zero=True 会在未加载的空图上写"这段时间没有生成"，
             # 与顶栏「未加载」和右上角「—」三处互相打架。
             has_now = bool(serving and now and now.strip() not in ("", "—"))
-            sparkline(cv, px + 12, y0 + 24, pw - 24, 30, dat, col, empty=(
-                None if (has_now or not serving) else tr("ov.needLoad", w=s_txt)),
-                keep_zero=has_now)
-            # 横轴：60 个采样点，每秒一个。不标时间的话，"峰值在中间偏左"
-            # 这种最该被读出来的信息（上一轮请求发生在什么时候）就读不到。
-            # 放在曲线右侧的空白处，不占用已经排满的纵向空间。
+            # 没有实测历史时**不画迷你图**。面板只有 62px 高，
+            # 里面已经有"解码 / 70.6"这一行了；再塞一条基线 + 一句居中的
+            # "这段时间没有生成"，三行小字挤在 62px 里，读起来像排版事故。
+            # 直接把空态合并成一行说明，紧贴在标签下方，宁可留白。
             if has_now:
+                sparkline(cv, px + 12, y0 + 24, pw - 24, 30, dat, col,
+                          keep_zero=True)
+                # 横轴：60 个采样点，每秒一个。不标时间的话，"峰值在中间偏左"
+                # 这种最该被读出来的信息（上一轮请求发生在什么时候）就读不到。
                 cv.create_text(px + pw - 12, y0 + 50, anchor="e", font=F(10),
                                fill=C.TEXT3, text=tr("ov.win60"))
+            else:
+                cv.create_text(px + 12, y0 + 40, anchor="w", font=F(12),
+                               fill=C.TEXT3,
+                               text=(tr("ov.trendIdle") if serving
+                                     else tr("ov.trendNeedLoad")))
 
         # ---------------- 二级：专家去向 ----------------
         y += trend_h + G.GAP
@@ -9505,57 +9489,25 @@ class App:
         has_map = serving and 0 < len(tier) <= cols_n * rows_n
         cell_h, cell_gap = 10, 2
 
-        # 几何只有一处定义：这里先按可用宽度解出 r 与板高，
-        # 卡片高度再由板高反推。谁先谁后不能颠倒 ——
-        # 之前是"先定卡片高、再在里面解 r"，预算一变 r 就塌成 6px，
-        # 整块点阵缩成左下角一小撮。现在只留这一份计算。
-        def _map_geom(width, rows_=None):
-            """由可用宽度解出六边形半径 r，并由 r 反推板高。
-
-            关键：**列数不变时，r 被宽度唯一确定**，所以点阵横向一定铺满，
-            不会出现"左侧整片空白"。之前多了一个 `min(..., 9.0)` 的上限，
-            在 975 宽的画布上解出需要 r≈10.4，被截到 9 之后总宽只剩 748，
-            148px 的余量全堆到一侧，看起来就是"点阵缩在右半边、左边一片空"。
-            上限改成"只在极端宽屏时兜底"的 11.5，同时把 48 列改成按宽度自适应
-            的列数 —— 宁可变列数也不留下大片空白。
-            """
-            rows_ = rows_ or rows_n
-            bw = width - 2 * G.PAD - 16 - 6      # 板面左右各留 8px，右侧再留 6px 光点位
-            r = max(3.0, min(bw / (math.sqrt(3) * (cols_n + 0.5)), 11.5))
-            sx_ = math.sqrt(3) * r
-            sy_ = 1.5 * r
-            span = sx_ * (cols_n - 1) + sx_ / 2 + math.sqrt(3) * r
-            return r, sx_, sy_, sy_ * (rows_ - 1) + 2 * r, span
-
-        _r, _sx, _sy, _bh, _span = _map_geom(W, rows_n)
-        # 卡片高度必须由内容**逐段累加**得出，不能估。
-        # card() 返回的 y0 是**内容区起点**，不是卡片顶。它等于
-        #   卡片顶 + PAD(16) + 4 + 标题行 22 + 副标题行 18 + 线 4 + S3(16) = 顶 + 80
+        # 几何只有一处定义，卡片高度由内容**逐段累加**得出，不能估。
         #
-        # 之前这里按 "说明行占 72" 做预算（说明行基线 y0+58、点阵起点 y0+72），
-        # 但说明行是 12 号字、基线在 y0+58，意味着 y0 到说明行之间空了 46px，
-        # 而说明行到点阵只隔 14px —— 标题/说明/点阵三段间距是 46 : 14，
-        # 视觉上整块内容被推到卡片下半部，上半部一片白。
-        # 现在三段统一取 14：段间距一律由 _GAPM 决定，布局不再各自为政。
-        # 下面四个值都是**相对 y0**（card() 已把标题/副标题/发丝线都算进 y0 了，
-        # 所以这里只需排布 y0 之后的内容）。数值由 _ov_measure.py 实测量出：
-        #   y0+0   说明行基线（12 号字，上探 10 → 视觉顶在 y0-10）
-        #   y0+22  板面顶（说明行下探 10，留 12 的段间距）
-        #   y0+22+_bh  板面底（+8 是板面自身的圆角内缩）
-        #   y0+_y_leg  图例基线（11 号字，上探 9；板面底到下探留 13）
-        # 之前写 _GAPM=14 递推，实测得到 45 / -4 / 11 —— 说明行贴着板面、
-        # 而标题下方空 45px，正是用户说的"上下留白太多"。现在改成绝对值。
-        # 说明行（原 `_y_desc = -10`）原来压在 y0 上方 10px，也就是紧贴卡片标题
-        # 发丝线。再加上句子本身有 30 个字，读起来就是"文字压着横线"。
-        # 现在把说明行放到 y0+26（12px 小字，上探 8 → 视觉顶在 y0+18，
-        # 距发丝线约 8px），句子也砍短了（见 ov.mapShort）。
+        # card() 返回的 y0 是**内容区起点**（卡片顶 + PAD16 + 4 + 标题22 + 副标题18 + 线4 + S3 16 = 顶 + 80）。
+        # 内容区偏移**绝不能写负数** —— 早期 `_y_desc = -10` 让 12px 字（上探 8）
+        # 的视觉顶落在 y0-2，而发丝线在 y0+4，于是文字被一条灰线穿过。
+        #
+        # 布局（全部相对 y0）：
+        #   y0+26      说明行（12px，视觉顶 y0+18，与发丝线净距 14px）
+        #   y0+46      板面顶（说明行下探到 y0+35，留 11px）
+        #   板面内：点阵在右、图例在左。板高由点阵行数决定 —— 48 列铺 576 格
+        #   是 12 行，行距 13px 时板高约 170；图例四行只占 96，两边都在板内。
         _y_desc = 26
-        _ymap = 54
-        _board_bot = _ymap + _bh + 8
-        _y_leg = _board_bot + 22
-        head = 80 if (tr("ov.experts") or tr("ov.expertsSub")) else 80
+        _board_top = 46
+        _board_h = 186
+        _board_bot = _board_top + _board_h
+        _y_foot = _board_bot + 10
+        head = 80
         if has_map:
-            expert_h = head + _y_leg + 12        # 12 = 图例 11 号字下探 + 底距
+            expert_h = head + _y_foot + 4
         else:
             expert_h = head + 46
         expert_h += G.S2      # 与下一张卡的间距（卡片自身不含间距）
@@ -9579,31 +9531,151 @@ class App:
             ssd = s
             cpu = max(0.0, (1 - r0["hit_rate"]) * (1 - p) - s)
             has_rate = True
+        # 专家总数与"每格代表多少"在这里先算好：右上角那句和点阵图例
+        # 必须用**同一份**统计，否则同一张卡会出现两个"显存"。
+        # 实测踩过：expert_slots 报 1821、tier[] 折算出 2382、spill.experts 报 5626，
+        # 三个数字来源不同，怎么拼都会自相矛盾。
+        # 唯一定义：以点阵的 tier[] 为准（那正是画在图上的东西）。
+        _n_tier = len(tier) if has_map else 0
+        _tot_e = em.get("total") or eng.get("expert_total") or 0
+        _each = (_tot_e / _n_tier) if (_tot_e and _n_tier) else 1.0
+        _cnt = {}
+        for _t in tier:
+            _cnt[_t] = _cnt.get(_t, 0) + 1
+
         if not serving:
             # 未加载：权重根本不在任何一层，任何"在固态盘 / 全在显存"的说法都是残留值。
             # 留空比写"未知"更干净 —— 标题已经说了"未加载"。
             note = None
         elif resident:
             note = tr("ov.allResident", n=eng.get("expert_total"))
+        elif has_map and _cnt:
+            # 用与点阵图例完全相同的统计：显存 = tier 0 的格数 × 每格专家数。
+            in_vram = int(round(_cnt.get(0, 0) * _each))
+            on_ssd = int(round(_cnt.get(3, 0) * _each))
+            sp = eng.get("spill") or {}
+            note = tr("ov.spill", a=in_vram, c=on_ssd, g=gib(sp.get("bytes")))
         elif eng.get("spill"):
             sp = eng["spill"]
             tot_e = sp.get("total") or eng.get("expert_total") or 0
             on_ssd = sp.get("experts") or 0
-            # 显存里的专家数 = 总数 - 溢出数；引擎若给了 expert_slots 就用它
-            # （那是实际缓存的槽位数，更准）。
-            in_vram = (eng.get("expert_slots") or 0) or max(0, tot_e - on_ssd)
+            in_vram = max(0, tot_e - on_ssd)
             note = (tr("ov.spill", a=in_vram, c=on_ssd, g=gib(sp.get("bytes")))
                     if in_vram else tr("ov.spillNoVram", c=on_ssd, g=gib(sp.get("bytes"))))
         else:
             note = tr("ov.noReq")
         y0 = card(cv, 0, y, W, expert_h, tr("ov.experts"), tr("ov.expertsSub"), right=note)
-        # 分流构成有两种表达，二选一，不能都画：
-        #   A. 有点阵（has_map）→ 点阵本身就是分流图，底部只留一行图例；
-        #   B. 没点阵 → 用一条分段比例条 + 图例顶上。
-        # 之前两套都无条件执行，B 的那条 10px 比例条正好压在 A 的点阵上，
-        # 屏幕上读到的"专家点阵"其实是一条粗绿条 —— 点阵整块被盖住了。
         if has_map:
-            pass                        # 点阵区自己画说明行与图例
+            # ---- 专家点阵（六边形密铺，与原版控制台同一形态） ----
+            #
+            # 数据：console.expert_map()
+            #   tier[i]   第 i 格代表的那批专家，权重落在哪一层
+            #             0 显存 / 1 对卡 / 2 内存 / 3 固态盘
+            #   total     专家总数（10240）
+            #   每格代表 total/len(tier) ≈ 17.8 个专家，按层序从 0 排到 9xxx
+            #
+            # 这张卡要回答的问题只有一个：**权重主要住在哪一层**。
+            # 点阵的使命不是让人数格子，是让人一眼看出哪种颜色铺满了整块板。
+            # 所以标注必须做到两件事：
+            #   1. 图例里的数字与右上角的数字**同口径**（都数专家，不数格）；
+            #   2. 说明行讲清"一格=多少专家"，否则读者会去数格子再对不上 10240。
+            #
+            # 历史教训：图例数"格"（显存 533）、右上角数"专家"（显存 1821），
+            # 同一张卡出现两个"显存"，读者必然以为其中一个写错了。
+            # 现在 `_cnt` / `_each` / `_tot_e` 在卡片创建前就算好，两处共用同一份。
+            n = _n_tier
+            total = _tot_e
+            expert_each = _each
+            cnt = _cnt
+
+            # 说明行：一格代表多少专家 + 颜色含义
+            cv.create_text(P_, y0 + _y_desc, anchor="w", font=F(12), fill=C.TEXT3,
+                           text=tr("ov.mapCell", per=num(expert_each, 1)))
+
+            # 板面：比卡片白底深一档，做出「凹陷仪表盘」的层次
+            bt = y0 + _board_top
+            bb = bt + _board_h
+            round_rect(cv, P_ - 10, bt, W - P_ + 10, bb, G.R_CARD - 4, MAP_BG)
+            round_rect(cv, P_ - 10, bt, W - P_ + 10, bb, G.R_CARD - 4,
+                       "", outline=MAP_BG_EDGE)
+
+            # 几何：由左图例 + 右点阵两块组成。
+            # 图例放左侧（层名 + 专家数 + 占比），点阵占右侧剩余宽度。
+            # 这样图例是**挨着**点阵的，读者不用来回扫视。
+            leg_w = 150
+            grid_x0 = P_ + leg_w + 14
+            grid_x1 = W - P_ - 12
+            grid_w = max(120, grid_x1 - grid_x0)
+            grid_yt = bt + 14
+            grid_yb = bb - 14
+            grid_h = max(60, grid_yb - grid_yt)
+
+            # 层数决定列数。48 列 × 12 行是原版比例，
+            # 但真正约束是「格子间距 ≥ 3.2px 才看得出间隙」，所以按高度反解：
+            # 行数 = ceil(n/cols)，间距 = 可用高 / 行数，间距太小就把列数调大。
+            cols = 48
+            while cols < n:
+                rows = int(math.ceil(n / float(cols)))
+                if grid_h / rows >= 7.5:
+                    break
+                cols += 4
+            rows = int(math.ceil(n / float(cols)))
+
+            # 水平方向：尖角朝上的六边形，行内水平间距 = √3·r，行间 1.5·r
+            sx = grid_w / float(cols)          # 每列水平步长
+            sy = grid_h / float(rows)          # 每行垂直步长
+            r = min(sx / math.sqrt(3.0), sy / 1.5) * 0.92
+            r = max(2.2, min(r, 11.0))
+
+            gx = grid_x0 + (grid_w - cols * sx) / 2 + sx / 2
+            gy = grid_yt + (grid_h - (rows - 0.5) * sy) / 2 + sy / 2
+
+            for i, t in enumerate(tier[:cols * rows]):
+                col_i = i % cols
+                row_i = i // cols
+                cx = gx + col_i * sx + (sx / 2 if row_i % 2 else 0)
+                cy = gy + row_i * sy
+                col = TIER_COLOR.get(t, C.GRAY)
+                cv.create_polygon(hex_points(cx, cy, r), fill=TIER_FILL.get(t, col),
+                                  outline=col, width=max(1.0, r * 0.16))
+
+            # ---- 图例：层名 + 专家数（个数与右上角同口径） ----
+            # 四层恒列（哪怕某层为 0），否则"对卡 0 个"这个结论读不到。
+            #
+            # 纵向排布：四行 × 24 + 结论行，整块在板内垂直居中。
+            # 之前结论行直接接在循环后（ly+2），而第四行文字视觉下探到 ly+9，
+            # 两者叠在一起 —— 量测里 6,880 个 的 bbox 下缘 570 与结论上缘 570 相撞。
+            # 现在显式算出图例总高，先居中再画，结论**另起一行**并留足 10px。
+            #
+            # 注意：bbox 相接（596 / 596）在数值上也"不重叠"，但 11sp 字视觉上探 7px，
+            # 实际顶到 589 仍会压进上一条。所以间距要按 **bbox 下缘 + 10** 留，
+            # 不能按 bbox 上缘去接。
+            row_gap = 24
+            leg_h = 4 * row_gap + 10 + 16      # 四行 + 间隙 + 结论行
+            ly = bt + (bb - bt - leg_h) / 2 + 2
+            for t in (0, 1, 2, 3):
+                c_ = cnt.get(t, 0)
+                ev = c_ * expert_each
+                col = TIER_COLOR.get(t, C.GRAY)
+                # 色块：14×14 圆角，与点阵同一个色
+                round_rect(cv, P_, ly + 1, P_ + 14, ly + 15, 4,
+                           TIER_FILL.get(t, col), outline=col)
+                cv.create_text(P_ + 22, ly + 8, anchor="w", font=F(12), fill=C.TEXT2,
+                               text=tr("ov.tier." + TIER_NAME[t]))
+                cv.create_text(P_ + leg_w - 6, ly + 8, anchor="e", font=F(12),
+                               fill=C.TEXT,
+                               text=("%s 个" % f"{int(round(ev)):,}") if c_
+                               else tr("ov.tierZero"))
+                ly += row_gap
+
+            # 结论行：占比最大的一层，一句话给结论，用户不必自己比四行数字
+            if cnt:
+                top_t = max(cnt, key=lambda k: cnt.get(k, 0))
+                top_frac = cnt[top_t] / float(n) * 100 if n else 0
+                cv.create_text(P_, ly + 10, anchor="w", font=F(11), fill=C.TEXT3,
+                               text=tr("ov.mapTop",
+                                       tier=tr("ov.tier." + TIER_NAME[top_t]),
+                                       p=num(top_frac, 0)))
         elif has_rate:
             seg_bar(cv, P_, y0, W - 2 * P_, 10,
                     [(v, C.GREEN), (peer, C.BLUE), (cpu, C.ORANGE), (ssd, C.RED)])
@@ -9623,192 +9695,6 @@ class App:
             # 右侧已有的"暂无请求"说的是同一件事，这里补一句说清"去哪儿能看到"。
             cv.create_text(W - P_, y0 + 32, anchor="e", font=F(12), fill=C.TEXT3,
                            text=tr("ov.splitHint"))
-        if has_map:
-            # ---- 专家地图（蜂窝点阵，照原版控制台的做法重做） ----
-            # 数据：console.expert_map()，每格是 total/576 ≈ 17.8 个专家的"家"
-            #   tier[i]   权重落在哪一层（0 显存 / 1 对卡 / 2 内存 / 3 固态盘）
-            #   recent[i] 最近被路由的次数，按 DECAY 每秒衰减（有请求才有值）
-            #
-            # 设计要点（这一轮修正的核心）：
-            #   原版不是"一张彩色表格"，而是一块深色碳板 + 尖角朝上的六边形密铺。
-            #   状态靠"格子形态"区分，不靠颜色：
-            #     休眠格（权重在显存）→ 实心深灰 #232528，无边
-            #     非显存格            → 空心格：近黑填充 + 2px 铜灰描边
-            #     被路由过            → 描边换成铜金，按热度加深
-            #   之前我用白底 + 彩色矩形，本质上还是表格，所以怎么调色都"太一般"。
-            recent = em.get("recent") or []
-            total = em.get("total") or 0
-            per = round(total / len(tier), 1) if total else 0
-            n = len(tier)
-            heat = recent if len(recent) == n else [0] * n
-            mxh = max(heat) if heat else 0
-            srt = sorted(heat)
-            # 归一化基准取 p90 而不是中位数：实测请求刚结束时 recent 里
-            # 绝大多数格还是 0.0x 的衰减余量，中位数正好落在 0，
-            # 用它当分母会让**所有**格子的热度算成 0，整块点阵退化成一片空心。
-            # p90 只看"真的被路由过"的那一成，分母恒为正。
-            med = srt[min(n - 1, int(n * 0.9))] if n else 0
-            if med <= 0:
-                med = mxh
-            # 低于千分之一的热度视为没有：这是衰减尾巴，不是"被用过"
-            live = bool(serving and mxh > 0 and mxh >= 1e-3)
-
-            # ---- 第一行说明：这一张图在讲什么 ----
-            # 只留"粒度 + 排列"这一件事。
-            #
-            # 原来这句是「…按层序排列；颜色是权重这时所在的层」共 30 个字，
-            # 而 `_y_desc` 当时是 -10 —— 文字视觉顶端落在 y0 上方 2px，
-            # **正好压在卡片标题的发丝线上**（用户截图里那条穿字的灰线）。
-            # 线上方的副标题 bbox 下缘到说明行上缘只有 7px，两行小字挤成一段。
-            #
-            # 现在：句子砍成 18 个字只讲粒度与排列；位置下移到 y0+26，
-            # 与发丝线的净距 18px、与板面的净距约 22px。
-            desc_txt = (tr("ov.mapIdle", per=per) if not serving
-                        else tr("ov.mapShort", per=per))
-            cv.create_text(P_, y0 + _y_desc, anchor="w", font=F(12), fill=C.TEXT3,
-                           text=desc_txt)
-            # 行尾接上两个色板：「颜色 = 权重落在哪一层」「实心 = 最近被路由」。
-            # 这两条原来是同一句长文字的一部分，接在分号后面（30 个字），
-            # 既把发丝线挤得没法呼吸，也不如一个小方块 + 几个字的对应关系直观。
-            # 现在直接用图上**同一个色系**画 12×12 的小方块，读者拿形状去对。
-            if serving:
-                # 间距按"12px 方块占 18、块与字留 8、文字与下一块留 24"排，
-                # 实测三段各留 42 / 38px 太散，读起来像三个独立标签而不是一条说明。
-                kx = P_ + tw(desc_txt, 12) + 24
-                for i, (k_key, k_col) in enumerate(
-                        (("ov.mapKeyLayer", TIER_COLOR.get(0, C.BLUE)),
-                         ("ov.mapKeyHot", C.ORANGE))):
-                    if i and not live:
-                        break
-                    round_rect(cv, kx, y0 + _y_desc - 11, kx + 12, y0 + _y_desc + 1,
-                               3, k_col if i else mix(TIER_COLOR.get(0, C.BLUE), C.CARD, 0.18),
-                               outline=k_col)
-                    cv.create_text(kx + 17, y0 + _y_desc, anchor="w", font=F(12),
-                                   fill=C.TEXT3, text=tr(k_key))
-                    kx += 17 + tw(tr(k_key), 12) + 20
-
-            # ---- 蜂窝几何（与上面定卡片高度时调用的是同一个函数）----
-            # 尖角朝上六边形：行内水平间距 √3·r、行间 1.5·r，奇数行错开半格。
-            ymap = y0 + _ymap
-            gap = 1.5                            # 格间留缝：密铺但能分开相邻格
-            r, sx, sy, board_h, board_span = _map_geom(W, rows_n)
-            board_w = W - 2 * P_ - 16
-            # ox 是第 0 列六边形的**中心** x。整块最左点是 ox - √3r/2，
-            # 最右点是 ox + sx·(cols-1) + sx/2 + √3r/2（末行错移 + 半格）。
-            # 所以要让最左到最右居中于板面：
-            #   ox = 板面左 + (板面宽 - 跨度)/2 + √3r/2
-            # 注意「居中」只有在跨度≈板宽时才是对的。r 被上限卡住时
-            # 跨度会比板宽小一大截，居中会把剩余宽度平均分到两侧 ——
-            # 视觉上就是左侧一整片空、点阵挤在右半边（本轮修掉的现象）。
-            ox = P_ + 8 + max(0.0, (board_w - board_span - 6) / 2) + math.sqrt(3) * r / 2 + 6
-            oy = ymap + r
-
-            # 板面：比卡片深一档的磨砂底 + 内侧细描边，做出"凹陷仪表盘"的层次。
-            # 不用暗色：这套界面是浅色的，一块黑底贴上去会显得像另一个程序。
-            round_rect(cv, P_ - 8, ymap - 8, W - P_ + 8, ymap + board_h + 8, 12, MAP_BG)
-            round_rect(cv, P_ - 8, ymap - 8, W - P_ + 8, ymap + board_h + 8, 12,
-                       "", outline=MAP_BG_EDGE)
-
-            # ---------------------------------------------------------------
-            # 一层的格子怎么画。**形态先于颜色**：
-            # 576 个格子里任何一种配色，只要同一层是同一个颜色，整体看就是一片
-            # 均匀花纹 —— 颜色只能回答"这是哪一层"，回答不了"这层有几个"。
-            # 数量对比必须靠**形态**（实心 / 空心 / 实心+光点），因为形态差异在
-            # 满屏噪声里仍然跳得出来（Gestalt：形状区分强于色彩区分）。
-            # 实测本机分布是 231 / 50 / 295（三层），而更极端时会是 3 格 vs 573 格 ——
-            # 那种情形下，"少的那几格"必须是全场唯一的**实心+光点**，
-            # 否则怎么数都是"一片空心网里几个深色格"，读不出稀缺性。
-            #
-            # 阈值取 6%，不是 2%：实跑分布是 533 / 13 / 30（93% / 2% / 5%）。
-            # 2% 的门槛（= 11.5 格）刚好把 13 格的"内存层"漏在外面 ——
-            # 那一层只剩色相与绿格不同、形态一模一样，满屏绿里要盯着找才看得见，
-            # 而"内存只占 2%"恰恰是这张图最该说的事。
-            # 6% 把 <35 格的层都收进"稀缺"画法，与"少数派要跳出来"的意图对齐。
-            # 上界 n/2 兜底：只剩一层时不能把它自己也标成稀缺层。
-            # ---------------------------------------------------------------
-            cnt = {}
-            for t in tier:
-                cnt[t] = cnt.get(t, 0) + 1
-            rare = {t for t, c in cnt.items() if c <= max(3, min(n * 0.06, n / 2))}
-
-            for i in range(n):
-                rr, cc = divmod(i, cols_n)
-                cx = ox + cc * sx + (sx / 2 if rr % 2 else 0)
-                cy = oy + rr * sy
-                pts = hex_points(cx, cy, r - gap / 2)
-                t = tier[i] if i < len(tier) else 0
-                base = TIER_COLOR.get(t, C.GRAY)
-                if live:
-                    v = heat[i] or 0
-                    f = 1.0 - math.exp(-(v / med) / 6.0) if med else 0.0
-                    f = max(0.0, min(1.0, f))
-                else:
-                    f = 0.0
-                if t in rare:
-                    # 稀缺层：饱和色实心，不加光点。
-                    # 光点原本是"全场唯一点状标记"，但实跑分布下稀缺层是**连续排布**
-                    # （内存格紧挨着 SSD 格），光点只会落在最左一颗旁边、压在相邻
-                    # 绿格的边上，读起来像"误入的一颗橙点"，是噪声不是信号。
-                    # 实心 vs 浅底描边本身已经足够区分，光点是重复信号，去掉。
-                    cv.create_polygon(pts, fill=base, outline=C.CARD, width=1)
-                    continue
-                if f > 0.02:
-                    # 被路由过：实心，越热越深。实心/空心一眼可辨。
-                    cv.create_polygon(pts, fill=_tier_fill(t, f), outline=base, width=1)
-                elif not serving:
-                    # 未加载：垫一层极淡的同色底，读起来是"这张图本身"，
-                    # 而不是"权重此刻正躺在盘上"。
-                    cv.create_polygon(pts, fill=mix(MAP_BG, base, 0.10), outline=base, width=1)
-                else:
-                    # 已加载：这一层的常态格子 = 浅同族底 + 深同色边（实心）。
-                    # 之前显存层画浅灰描边、其余层画空心，结果 40% 的格子几乎
-                    # 融进板面、其余层又都是同一种空壳，一屏读起来像两种东西。
-                    # 现在每层都是"实心"，层与层的差别只有色相，密度一致。
-                    cv.create_polygon(pts, fill=TIER_FILL.get(t, mix(MAP_BG, base, 0.12)),
-                                      outline=base, width=1)
-
-            # ---- 图例：按"形态 → 含义"组织，与上面的画法一一对应 ----
-            # 一行回答三件事：多少格、每层占比、整体是哪些层的构成。
-            #
-            # 图标走与板上**完全同一个** hex_points + 同一个 fill/outline 分支，
-            # 所以图例里那颗六边形和板上的格子长得一模一样 —— 用户能直接对上号。
-            #
-            # ly 是**基线**：F(11) 的 bbox 相对 anchor="w" 是上探 8、下探 9。
-            ly = y0 + _y_leg
-            gx0 = P_
-            order = [t for t in (0, 1, 2, 3) if cnt.get(t)]
-            for order_i, t in enumerate(order):
-                col = TIER_COLOR[t]
-                name = tr("ov.tier." + TIER_NAME[t])
-                txt = f"{name} {cnt[t]}（{cnt[t] / n * 100:.0f}%）"
-                lab_w = tw(txt, 11) + 30
-                hx, hy, hr = gx0 + 6.5, ly, 6.5
-                hpts = hex_points(hx, hy, hr)
-                if t in rare and serving:
-                    cv.create_polygon(hpts, fill=col, outline=C.CARD, width=1)
-                elif not serving:
-                    cv.create_polygon(hpts, fill=mix(MAP_BG, col, 0.10),
-                                      outline=col, width=1)
-                else:
-                    cv.create_polygon(hpts, fill=TIER_FILL.get(t, mix(MAP_BG, col, 0.12)),
-                                      outline=col, width=1)
-                cv.create_text(gx0 + 19, ly, text=txt, anchor="w", font=F(11),
-                               fill=C.TEXT2)
-                gx0 += lab_w
-                if t != order[-1]:
-                    cv.create_line(gx0 - 7, ly - 6, gx0 - 7, ly + 6, fill=C.SEP2)
-                    gx0 += 4
-            # 右侧：总数。放在同一行右端，不另占高度。
-            # per 是"每格几个专家"，要一起报出来 —— 否则「10240 个专家」
-            # 与图上数得出来的格子数对不上，读者会以为图画漏了。
-            scanned = tr("ov.mapScanned", n=n, t=int(total or n * per), per=num(per, 1))
-            cv.create_text(W - P_, ly, anchor="e", font=F(11), fill=C.TEXT3,
-                           text=scanned)
-            # 有热度时，图例最右再补一个"实心=热"的样本，与点阵里那几个实心格对应。
-            if live:
-                cv.create_text(W - P_ - tw(scanned, 11) - 16,
-                               ly, anchor="e", font=F(11), fill=C.TEXT3,
-                               text=tr("ov.mapTier"))
 
         # ---------------- 三级：引擎详情（参数 + 累计合并，弱化呈现） ----------------
         y += expert_h + G.GAP
