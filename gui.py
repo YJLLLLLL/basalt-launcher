@@ -283,6 +283,8 @@ STR = {
     "eng.alias": ("别名", "Alias"),
     "eng.host": ("监听地址", "Listen address"),
     "eng.port": ("端口", "Port"),
+    "eng.grpBind": ("服务绑定", "Service binding"),
+    "eng.grpRes": ("资源与缓存", "Resources and cache"),
     "eng.inCfg": ("已在配置", "In config"),
     "eng.loaded": ("当前加载", "Loaded"),
     "eng.use": ("加入配置", "Add to config"),
@@ -530,6 +532,9 @@ STR = {
     "req.clear": ("清除记录", "Clear all"),
     "req.clearAsk": ("清除服务器上保存的请求记录，确定吗？", "Clear the request records kept on the server?"),
     "req.none": ("暂无请求", "No requests yet"),
+    "req.emptyTitle": ("还没有请求", "No requests yet"),
+    "req.emptyHint": ("发起一次对话，或用任意客户端调用接口后，\n记录会出现在这里。",
+                      "Start a chat, or call the API from any client,\nand records will show up here."),
     "req.noMatch": ("无匹配请求", "No request matches"),
     "req.pick": ("选一条请求以阅读提示词、思考与回答", "Pick a request to read its prompt, thinking and answer"),
     "req.read": ("读取", "Read"),
@@ -681,6 +686,20 @@ def tr(key, **kw):
         except Exception:
             return s
     return s
+
+
+# 引擎的日志体里自带一行开头的时间戳（"12-12 20:25:53 " 或 "2026-12-12 20:25:53.123 "）。
+# 日志页左侧已经单独渲染了本地时间列，这里把消息体开头那份剥掉，
+# 否则每行会看到两个时间，而且两个时间不一定相等（一个是本机接收时间，
+# 一个是引擎打点时间），读起来容易误判。
+_RE_LEAD_TS = re.compile(
+    r"^\s*(?:\d{4}-)?\d{1,2}-\d{1,2}[ T]\d{1,2}:\d{2}:\d{2}(?:[.,]\d+)?\s*")
+
+
+def _strip_dup_ts(msg):
+    if not msg:
+        return msg
+    return _RE_LEAD_TS.sub("", msg, count=1)
 
 
 # ---------------------------------------------------------------- 设计令牌（Apple HIG 语义色，浅色）
@@ -1421,8 +1440,19 @@ def tw(text, size=13, weight="normal", mono=False):
     return _text_w(str(text), F(size, weight, mono)) / S
 
 
-def big(cv, x, y, val, unit=None, color=C.TEXT, size=34):
-    """大号数值 + 次要色单位，返回右边界 x。"""
+def big(cv, x, y, val, unit=None, color=C.TEXT, size=34, maxw=None):
+    """大号数值 + 次要色单位，返回右边界 x。
+
+    maxw：数值+单位的总可用宽度。超了就依次降字号、再截断，避免压到
+    右侧分隔线或相邻列（四列均分时最容易撞）。
+    """
+    val, unit = str(val), (unit or "")
+    if maxw:
+        while size > 18 and tw(val, size, "bold") + (6 + tw(unit, 13) if unit else 0) > maxw:
+            size -= 2
+        room = maxw - (6 + tw(unit, 13) if unit else 0)
+        if tw(val, size, "bold") > room > 0:
+            val = fit_text(val, room, size)
     cv.create_text(x, y, text=val, anchor="w", font=F(size, "bold"), fill=color)
     rx = x + tw(val, size, "bold")
     if unit:
@@ -1448,10 +1478,10 @@ def group_head(cv, x, y, label):
     return y + 26
 
 
-def metric_cell(cv, x, y, label, val, unit=None, sub=None, color=C.TEXT, size=28):
+def metric_cell(cv, x, y, label, val, unit=None, sub=None, color=C.TEXT, size=28, maxw=None):
     """概览一级指标：小标签 / 大数值 / 弱化副行。"""
     cv.create_text(x, y, text=label, anchor="w", font=F(12), fill=C.TEXT2)
-    big(cv, x, y + 26, str(val), unit, color=color, size=size)
+    big(cv, x, y + 26, str(val), unit, color=color, size=size, maxw=maxw)
     if sub:
         cv.create_text(x, y + 56, text=sub, anchor="w", font=F(11), fill=C.TEXT3)
 
@@ -2882,6 +2912,53 @@ class App:
             time.sleep(2.0)
         return False
 
+    def _engine_exe_from_cfg(self, cfg_path):
+        """找不到 basalt.exe 时的兜底探测：读 .bat 内容 + 按目录结构找。
+
+        顺序：
+          1. engine_cmd 是 .bat/.cmd 时，读它内容里出现的 basalt*.exe；
+          2. engine_cwd / 配置所在目录下的 bin\\basalt.exe；
+          3. 同级 basalt-v*-windows-x64\\bin\\basalt.exe（官方解压形态）。
+        """
+        cands = []
+
+        cmd_txt = self.engine_cmd or ""
+        low = cmd_txt.strip().strip('"').lower()
+        if low.endswith(".bat") or low.endswith(".cmd"):
+            bat = cmd_txt.strip().strip('"')
+            if not os.path.isabs(bat) and self.engine_cwd:
+                bat = os.path.join(self.engine_cwd, bat)
+            try:
+                with open(bat, "r", encoding="utf-8-sig", errors="replace") as fh:
+                    txt = fh.read()
+                for m in re.finditer(r'([A-Za-z]:[^"\r\n]*?basalt[^"\r\n]*?\.exe)', txt, re.I):
+                    cands.append(m.group(1).strip())
+            except Exception:
+                pass
+
+        roots = [self.engine_cwd,
+                 os.path.dirname(cfg_path or ""),
+                 os.path.dirname(os.path.dirname(cfg_path or ""))]
+        for r in roots:
+            if not r:
+                continue
+            cands.append(os.path.join(r, "bin", "basalt.exe"))
+            try:
+                # 同目录可能同时躺了 v0.7.2 和 v0.7.3 两版，必须取版本号最大的
+                # 那个（用户升级后旧目录通常不会删），否则会用旧引擎重启。
+                vers = [d for d in os.listdir(r) if d.lower().startswith("basalt-v")]
+                vers.sort(key=lambda s: [int(x) if x.isdigit() else 0
+                                         for x in re.findall(r"\d+", s)], reverse=True)
+                for d in vers:
+                    cands.append(os.path.join(r, d, "bin", "basalt.exe"))
+            except Exception:
+                pass
+
+        for c in cands:
+            if c and os.path.isfile(c):
+                return c
+        return ""
+
     def _restart_with_model(self, mid):
         """重启引擎，配置里只保留目标模型。
 
@@ -2897,13 +2974,21 @@ class App:
         if not cfg_path:
             cfg_path = os.path.join(os.path.dirname(os.path.dirname(
                 getattr(self, "eng_exe", "") or "")), "basalt_config.json")
-        # exe 可能来自配置的 engine_cmd（"D:\...\basalt.exe" serve ...），
-        # 也可能来自自动探测的 eng_exe。前者优先，因为那是用户实际在用的命令。
+        # exe 可能来自自动探测的 eng_exe，也可能只在 engine_cmd 里。
+        # engine_cmd 有三种常见写法，都要认：
+        #   1. "D:\Basalt\bin\basalt.exe" serve --config ...   （带引号）
+        #   2. D:\Basalt\bin\basalt.exe serve --config ...     （不带引号，路径无空格）
+        #   3. D:\Basalt\start-basalt.bat                      （包了一层 bat）
+        # 第 3 种最容易被漏掉：正则只找带引号的 .exe 时会直接判"没有 exe"，
+        # 于是切换永远在 0 秒内返回失败，用户看到的是"点了没反应"。
         exe = getattr(self, "eng_exe", "") or ""
         if not exe:
-            m = re.search(r'"([^"]*[\\/]basalt[^"]*\.exe)"', self.engine_cmd or "", re.I)
+            cmd_txt = self.engine_cmd or ""
+            m = re.search(r'"?([A-Za-z]:[^"]*?[\\/]basalt[^"]*?\.exe)"?', cmd_txt, re.I)
             if m:
-                exe = m.group(1)
+                exe = m.group(1).strip()
+        if not exe:
+            exe = self._engine_exe_from_cfg(cfg_path)
         if not (cfg_path and exe and os.path.isfile(cfg_path)):
             self.lq.put(("lines", [{"t": time.time(), "src": "gui", "lvl": "error",
                                     "msg": f"无法重启引擎：cfg={cfg_path} exe={exe} "
@@ -2951,27 +3036,44 @@ class App:
                                     "msg": "旧引擎未能停止，8080 端口仍被占用，已放弃切换"}]))
             return False
         time.sleep(1.0)
+        # 注意：不要动 engine_cwd。配置里 models/ 这类路径是相对 cwd 解析的，
+        # 用户把 engine_cwd 设成 D:\Basalt，就是因为模型文件在 D:\Basalt\models。
+        # 改成 exe 所在目录会让新进程找不到模型而秒退。
         prev_cmd = self.engine_cmd
         self.engine_cmd = " ".join(cmd)
         self.engine_start()
-        # 冷启动实测 17-22 秒；给到 90 秒，中间靠横幅的秒表反馈进度
-        for _ in range(90):
+        # 冷启动时间：引擎进程 ~1s 起来，权重 12 秒 loaded，之后还要内部
+        # 预热两次 3841/3969 token 的提示词（约 7 秒）才真正可服务。
+        # 实测从点到可用约 20-25 秒，机器忙时更久。给 180 秒，
+        # 中间靠横幅秒表反馈进度；同时一旦发现进程已经退出就立刻失败，
+        # 不必空等满 180 秒。
+        ok = False
+        for _ in range(180):
             time.sleep(1.0)
+            # 进程已退出 = 起不来（端口被占 / 配置错），立即收手
+            p = getattr(self, "engine_proc", None)
+            if p is not None and p.poll() is not None:
+                self.lq.put(("lines", [{"t": time.time(), "src": "gui", "lvl": "error",
+                                        "msg": f"引擎进程启动后立即退出（code={p.returncode}）"}]))
+                break
             try:
                 d = self.up.get_json("/v1/models", timeout=4)
                 lst = d.get("data") or d.get("models") or []
                 for x in lst:
                     if str(x.get("id")) == mid and \
                             (x.get("status") or {}).get("value") == "loaded":
-                        # 切换成功：把 engine_cmd 还原成用户原本的启动命令。
-                        # 不还原的话，下次在引擎页点"重启"会继续用这份只含一个模型的
-                        # 临时配置，另一个模型就永远回不来了。
-                        self.engine_cmd = prev_cmd
-                        self.lq.put(("swdone", model_display(mid) or mid))
-                        return True
+                        ok = True
+                        break
             except Exception:
                 continue
-        return False
+            if ok:
+                break
+        # 无论成败都要还原，否则下次在引擎页点"重启"会继续用只含一个模型的
+        # 临时配置，另一个模型就永远回不来了。
+        self.engine_cmd = prev_cmd
+        if ok:
+            self.lq.put(("swdone", model_display(mid) or mid))
+        return ok
 
     def model_unload(self, mid):
         if self.switching or not mid:
@@ -3683,10 +3785,14 @@ class App:
 
         def kv(parent, r, c, key):
             cell = tk.Frame(parent, bg=C.CARD)
-            cell.grid(row=r, column=c, sticky="w", padx=(0, P(G.S3)), pady=(0, P(G.S2)))
+            cell.grid(row=r, column=c, sticky="ew", padx=(0, P(G.S3)), pady=(0, P(G.S2)))
             tk.Label(cell, text=key, bg=C.CARD, fg=C.TEXT2, font=F(12), anchor="w").pack(anchor="w")
-            val = tk.Label(cell, text="–", bg=C.CARD, fg=C.TEXT, font=F(14), anchor="w")
-            val.pack(anchor="w")
+            # 值一律左对齐并允许换行：像"协议"这种 `/v1/chat/completions …`
+            # 的长串如果不给 wraplength，Tk 会按整串的请求宽度把这一列撑宽，
+            # 结果溢出卡片右边界被切掉（sticky="w" 时列宽仍会被子控件撑开）。
+            val = tk.Label(cell, text="–", bg=C.CARD, fg=C.TEXT, font=F(14),
+                           anchor="w", justify="left")
+            val.pack(anchor="w", fill="x")
             return val
 
         # 1) 服务状态
@@ -3716,6 +3822,25 @@ class App:
             "last": kv(g2, 2, 1, tr("svc.k.last")),
             "draft": kv(g2, 2, 2, tr("svc.k.draft")),
         }
+        # 三列等宽的格子，每格的可用宽度 = (卡片内宽 - 两处列间距) / 3。
+        # 值 Label 的 wraplength 跟着这个宽度走，长串换行而不是撑宽列。
+        # 注意：改 wraplength 会让 Label 重新计算请求尺寸，进而再触发一次
+        # <Configure>。必须记住上次的宽度，只有真变了才动手，否则死循环、
+        # 窗口永远出不来。
+        _svc_wrap_last = {"w": -1}
+
+        def _svc_wrap(_e=None):
+            try:
+                w = max(g2.winfo_width(), 240)
+            except Exception:
+                return
+            if w == _svc_wrap_last["w"]:
+                return
+            _svc_wrap_last["w"] = w
+            per = max(int((w - 2 * P(G.S3)) / 3) - 4, 90)
+            for lb in self.svc_kv.values():
+                lb.configure(wraplength=per)
+        g2.bind("<Configure>", _svc_wrap)
 
         # 3) 今日 API
         s3 = section(tr("svc.today"))
@@ -4045,12 +4170,86 @@ class App:
         return any(base == k.lower() or base.startswith(k.lower() + "-")
                    for k in cls._ENGINE_PROC_NAMES)
 
-    def eng_port_pid(self):
+    def _listen_pid_by_port(self, port):
+        """用 iphlpapi 的 GetExtendedTcpTable 直接查监听 PID，不调外部命令。
+
+        为什么不用 netstat：PyInstaller 的 windowed 包里，子进程的 stdout
+        管道偶尔拿不到内容（同一份代码在源码运行时正常、打包后就解析不到），
+        表现成"引擎明明在跑却说没检测到"。直接问 Windows 要 TCP 表最稳，
+        不依赖控制台、不依赖代码页、也不受 subprocess 环境影响。
+        """
+        try:
+            import socket as _s
+            AF_INET, AF_INET6 = 2, 23
+            TCP_TABLE_OWNER_PID_LISTENER = 3
+            rows = {}
+            for af in (AF_INET, AF_INET6):
+                size = ctypes.c_ulong(0)
+                # 先拿所需缓冲区大小
+                ctypes.windll.iphlpapi.GetExtendedTcpTable(
+                    None, ctypes.byref(size), False, af,
+                    TCP_TABLE_OWNER_PID_LISTENER, 0)
+                if size.value == 0:
+                    continue
+                buf = ctypes.create_string_buffer(size.value)
+                ret = ctypes.windll.iphlpapi.GetExtendedTcpTable(
+                    buf, ctypes.byref(size), False, af,
+                    TCP_TABLE_OWNER_PID_LISTENER, 0)
+                if ret != 0:
+                    continue
+                n = ctypes.cast(buf, ctypes.POINTER(ctypes.c_ulong))[0]
+                # 每个 MIB_TCPROW_OWNER_PID 是 6 个 DWORD（24 字节），
+                # IPv6 版本是 7 个 DWORD（28 字节）
+                stride = 24 if af == AF_INET else 28
+                base = ctypes.addressof(buf) + 4
+                for i in range(n):
+                    off = base + i * stride
+                    if af == AF_INET:
+                        # dwLocalAddr(4) dwLocalPort(4) dwRemoteAddr(4)
+                        # dwRemotePort(4) dwState(4) dwOwningPid(4)
+                        lport = ctypes.cast(off + 8, ctypes.POINTER(ctypes.c_ulong))[0]
+                        pid = ctypes.cast(off + 20, ctypes.POINTER(ctypes.c_ulong))[0]
+                    else:
+                        # dwLocalAddr(16) dwLocalScopeId(4) dwLocalPort(4) ...
+                        lport = ctypes.cast(off + 20, ctypes.POINTER(ctypes.c_ulong))[0]
+                        pid = ctypes.cast(off + 24, ctypes.POINTER(ctypes.c_ulong))[0]
+                    # 端口是网络字节序，取低 16 位后反字节序
+                    p = _s.ntohs(lport & 0xFFFF)
+                    if p == port and pid:
+                        rows[pid] = p
+            return next(iter(rows), None)
+        except Exception:
+            return None
+
+    def _proc_name_by_pid(self, pid):
+        """按 PID 取进程名（tasklist 失败时的兜底，用 Win32 API 直查）。"""
+        try:
+            PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+            h = ctypes.windll.kernel32.OpenProcess(
+                PROCESS_QUERY_LIMITED_INFORMATION, False, int(pid))
+            if not h:
+                return ""
+            try:
+                buf = ctypes.create_unicode_buffer(1024)
+                size = ctypes.c_ulong(1024)
+                if ctypes.windll.kernel32.QueryFullProcessImageNameW(
+                        h, 0, buf, ctypes.byref(size)):
+                    return os.path.basename(buf.value)
+            finally:
+                ctypes.windll.kernel32.CloseHandle(h)
+        except Exception:
+            pass
+        return ""
+
+    def eng_port_pid(self, fresh=False):
         """按监听端口找进程（Windows 用 netstat）。
 
         返回 dict 含 pid / name / port / is_engine。端口必须精确匹配，
         不用子串（":1" 会误匹配 ":18080"）。非引擎进程也会返回，但
         is_engine=False，界面只提示、不会结束它。
+
+        fresh=True：跳过缓存。界面刷新必须用，否则「停止引擎 → 立刻
+        重新探测」会读到停止前的旧结果，看起来像引擎还在。
         """
         if sys.platform != "win32":
             return None
@@ -4058,42 +4257,81 @@ class App:
             port = urllib.parse.urlparse(self.up.base).port or 8080
         except Exception:
             port = 8080
-        try:
-            out = subprocess.run(["netstat", "-ano"], capture_output=True, text=True,
-                                 errors="replace", timeout=10).stdout
-        except Exception:
-            return None
         now = time.time()
         cached = getattr(self, "_port_pid_cache", None)
-        if cached and cached[0] == port and now - cached[1] < 2.0:
+        if not fresh and cached and cached[0] == port and now - cached[1] < 2.0:
             return cached[2]
         needle = f":{port}"
+
+        # 首选：直接问 Windows 要监听 PID（不依赖 netstat 子进程）
+        api_pid = self._listen_pid_by_port(port)
+        if api_pid:
+            name = ""
+            try:
+                r = subprocess.run(["tasklist", "/FI", f"PID eq {api_pid}", "/FO", "CSV", "/NH"],
+                                   capture_output=True, timeout=8,
+                                   creationflags=(0x08000000 if sys.platform == "win32" else 0))
+                raw = r.stdout
+                txt = raw.decode("gbk", "replace") if isinstance(raw, bytes) else (raw or "")
+                name = txt.strip().split(",")[0].strip('"')
+            except Exception:
+                pass
+            if not name:
+                name = self._proc_name_by_pid(api_pid)
+            result = {"pid": api_pid, "name": name, "port": port,
+                      "is_engine": self._port_confirms_engine(port, name)}
+            self._port_pid_cache = (port, now, result)
+            return result
+
+        try:
+            # 兜底：netstat。显式给 encoding，避免 windowed 包下默认编码退化。
+            raw = subprocess.run(["netstat", "-ano"], capture_output=True, timeout=10,
+                                 creationflags=(0x08000000 if sys.platform == "win32" else 0)).stdout
+            out = raw.decode("gbk", "replace") if isinstance(raw, bytes) else (raw or "")
+        except Exception:
+            self._port_pid_cache = (port, now, None)
+            return None
+        # 探活是否给足超时：只有在后台线程里才等得起 3 秒。
+        # 界面线程上探活必须极短，否则切页面会卡（网络慢时尤其明显）。
+        sync_probe = threading.current_thread() is not threading.main_thread()
         for line in out.splitlines():
             parts = line.split()
-            if len(parts) < 5 or "LISTENING" not in line.upper():
+            up = line.upper()
+            if len(parts) < 5:
                 continue
-            # netstat -ano: Proto / Local Address / Foreign / State / PID
+            # netstat -ano: Proto / Local Address / Foreign Address / State / PID
             local = parts[1]
             if not local.endswith(needle):
                 continue
             if not parts[-1].isdigit():
                 continue
+            # 判断"在监听"：优先看 LISTENING 字样；若状态列被本地化/编码弄坏，
+            # 退而看对端地址是否为通配 0.0.0.0:0 / [::]:0 —— 只有监听态没有
+            # 对端，ESTABLISHED 一定带着具体对端端口。
+            foreign = parts[2]
+            is_listen = ("LISTENING" in up
+                         or foreign in ("0.0.0.0:0", "[::]:0", "*:*"))
+            if not is_listen:
+                continue
             pid = int(parts[-1])
             name = ""
             try:
                 r = subprocess.run(["tasklist", "/FI", f"PID eq {pid}", "/FO", "CSV", "/NH"],
-                                   capture_output=True, text=True, errors="replace", timeout=8)
-                name = (r.stdout or "").strip().split(",")[0].strip('"')
+                                   capture_output=True, timeout=8,
+                                   creationflags=(0x08000000 if sys.platform == "win32" else 0))
+                raw = r.stdout
+                txt = raw.decode("gbk", "replace") if isinstance(raw, bytes) else (raw or "")
+                name = txt.strip().split(",")[0].strip('"')
             except Exception:
                 pass
             result = {"pid": pid, "name": name, "port": port,
-                      "is_engine": self._port_confirms_engine(port, name)}
+                      "is_engine": self._port_confirms_engine(port, name, sync=sync_probe)}
             self._port_pid_cache = (port, now, result)
             return result
         self._port_pid_cache = (port, now, None)
         return None
 
-    def _port_confirms_engine(self, port, name):
+    def _port_confirms_engine(self, port, name, sync=True):
         """端口归属判定：进程名像引擎，或该端口确实在讲 basalt 的协议。
 
         为什么不能只看进程名：本机部署里 8080 实际由 .venv 的 python.exe 持有
@@ -4103,6 +4341,11 @@ class App:
         为什么也不能只看 python：把通用解释器一律当引擎，点「停止」就会杀掉
         用户自己的其他 Python 程序。所以 python 必须再过一道端口探活 ——
         只有该端口回出 basalt 的健康检查，才认定它是引擎。
+
+        sync=False：探活用较短超时。界面切换页面时会调这个方法，不能为了
+        判进程名把整个界面卡住 3 秒；但也不能太短——首次连接要建 TCP、
+        读 URL，0.6 秒在机器忙（加载模型时 CPU 全占）会直接超时，
+        结果就是"引擎明明在跑却说没检测到"。
         """
         if self._looks_like_engine(name):
             return True
@@ -4110,7 +4353,12 @@ class App:
         if base not in ("python", "python3", "pythonw"):
             return False
         try:
-            d = self.up.get_json("/health", timeout=3)
+            d = self.up.get_json("/health", timeout=(3 if sync else 1.5))
+        except urllib.error.HTTPError as e:
+            # 401/403：端口后面确实有个要鉴权的 HTTP 服务（引擎开了 --api-key
+            # 而这里 key 没配/配错时就是这样）。这也算"是引擎"，否则会误报
+            # "没有检测到引擎进程"，让用户去点「启动」撞端口。
+            return e.code in (401, 403)
         except Exception:
             return False
         # basalt 的 /health 回 {"status": ...}；别的 python 服务即使占了 8080
@@ -4119,6 +4367,49 @@ class App:
 
     def _eng_log(self, msg, lvl="info"):
         self.lq.put(("lines", [{"t": time.time(), "src": "proc", "lvl": lvl, "msg": msg}]))
+
+    def _engine_root_pid(self, pid, max_up=5):
+        """从监听 8080 的进程往上爬，返回最外层的引擎根进程 PID。
+
+        判断"还是引擎"用名字：basalt*.exe 与 python*.exe（venv 里的解释器）。
+        爬到一个不是引擎的进程（比如 explorer.exe、启动器自己）就停，
+        避免误把别人的父进程拖进 taskkill 的树里。
+        """
+        if sys.platform != "win32" or not pid:
+            return pid
+        try:
+            out = subprocess.run(
+                ["powershell", "-NoProfile", "-Command",
+                 "Get-CimInstance Win32_Process | "
+                 "Select-Object ProcessId,ParentProcessId,Name | "
+                 "ConvertTo-Csv -NoTypeInformation"],
+                capture_output=True, text=True, errors="replace", timeout=15).stdout
+        except Exception:
+            return pid
+        parent, name = {}, {}
+        for line in (out or "").splitlines()[1:]:
+            cols = [c.strip('"') for c in line.split(",")]
+            if len(cols) < 3 or not cols[0].isdigit():
+                continue
+            try:
+                name[int(cols[0])] = cols[2].lower()
+                parent[int(cols[0])] = int(cols[1]) if cols[1].isdigit() else 0
+            except ValueError:
+                continue
+
+        def is_engine_pid(p):
+            n = name.get(p, "")
+            b = os.path.splitext(n)[0]
+            return b.startswith("basalt") or b in ("python", "python3", "pythonw")
+
+        root = pid
+        cur = pid
+        for _ in range(max_up):
+            up = parent.get(cur, 0)
+            if not up or not is_engine_pid(up):
+                break
+            root, cur = up, up
+        return root
 
     def eng_kill_port_pid(self):
         info = self.eng_port_pid()
@@ -4132,8 +4423,18 @@ class App:
         self._eng_log(tr("eng.killPid", pid=info["pid"], name=info["name"] or "?"))
         try:
             if sys.platform == "win32":
-                subprocess.run(["taskkill", "/PID", str(info["pid"]), "/T", "/F"],
+                # taskkill /T 只往下杀子进程。basalt 的进程链是
+                #   basalt.exe → python(-m serve.server) → python(监听 8080) → basalt.exe
+                # 监听者通常是倒数第二个，它 parent 的上面还有两层。
+                # 只杀监听者会留下父进程，父进程仍持有显卡上下文与日志管道，
+                # 下次启动容易出现"端口已释放但显存被占"的怪状。
+                # 所以先向上找到祖先链，把最外层 basalt 进程连同子树一起收掉。
+                root = self._engine_root_pid(info["pid"])
+                subprocess.run(["taskkill", "/PID", str(root), "/T", "/F"],
                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                if root != info["pid"]:
+                    subprocess.run(["taskkill", "/PID", str(info["pid"]), "/T", "/F"],
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             else:
                 os.kill(info["pid"], 15)
         except Exception as e:
@@ -4308,7 +4609,8 @@ class App:
     def eng_refresh(self):
         if not hasattr(self, "eng_proc_lbl"):
             return
-        info = self.eng_port_pid()
+        # 必须 fresh：切到引擎页/停止引擎后，2 秒缓存会让人看到过期结论
+        info = self.eng_port_pid(fresh=True)
         self.eng_port_pid_info = info
         lines = []
         if self.engine_alive():
@@ -4317,8 +4619,22 @@ class App:
             lines.append(f"{tr('eng.foundOnPort', port=info['port'])}  PID {info['pid']}  "
                          f"{info['name'] or ''}")
         elif info:
-            lines.append(tr("eng.otherOnPort", port=info["port"], pid=info["pid"],
-                            name=info["name"] or "?"))
+            # 端口上确实有进程，只是没确认它是引擎（探活没回/回的形状不对）。
+            # 不能说"没有检测到引擎进程"——那会让用户在引擎明明活着时
+            # 去点「启动」，结果是端口冲突。这里同时给出引擎侧的可验证事实：
+            # /health 通不通。
+            alive_api = False
+            try:
+                self.up.get_json("/health", timeout=2)
+                alive_api = True
+            except Exception:
+                pass
+            if alive_api:
+                lines.append(tr("eng.foundOnPort", port=info["port"]) +
+                             f"  PID {info['pid']}  {info['name'] or ''}")
+            else:
+                lines.append(tr("eng.otherOnPort", port=info["port"], pid=info["pid"],
+                                name=info["name"] or "?"))
         else:
             lines.append(tr("eng.notRunning"))
         lines.append(f"{tr('eng.startCmd')}: {self.engine_cmd or tr('eng.autoCmd')}")
@@ -4428,23 +4744,52 @@ class App:
         srv = cfg.get("server") or {}
         eng = cfg.get("engine") or {}
         self.eng_srv_entries = {}
-        row = tk.Frame(self.eng_server_box, bg=C.CARD)
-        row.pack(fill="x")
-        for label, src, key, w in ((tr("eng.host"), srv, "host", 14),
-                                   (tr("eng.port"), srv, "port", 8),
-                                   ("idle-sleep", eng, "idle-sleep", 9),
-                                   ("conversation-cache-mib", eng, "conversation-cache-mib", 14),
-                                   ("model-cache-mib", srv, "model-cache-mib", 12)):
-            cell = tk.Frame(row, bg=C.CARD)
-            cell.pack(side="left", padx=(0, P(G.S2)))
-            tk.Label(cell, text=label, bg=C.CARD, fg=C.TEXT3, font=F(11), anchor="w").pack(anchor="w")
-            box = self.field(cell)
-            box.configure(width=P(w * 7.2))
-            box.pack()
+
+        # 五个字段原来挤在一行：字段间距只有 S2，"监听地址"和"端口"两个框
+        # 贴成一块（0 和 8 挨着像同一格被切开），后面三个空框的标签更是
+        # 和输入框列对不上。按语义拆成两行、每行用一个对齐网格：
+        #   第一行 = 服务绑定（地址、端口）
+        #   第二行 = 资源策略（空闲休眠、会话缓存、模型缓存）
+        def group(title, items):
+            wrap = tk.Frame(self.eng_server_box, bg=C.CARD)
+            wrap.pack(fill="x", pady=(0, P(G.S3)))
+            tk.Label(wrap, text=title, bg=C.CARD, fg=C.TEXT3, font=F(11),
+                     anchor="w").pack(anchor="w", pady=(0, P(6)))
+            grid = tk.Frame(wrap, bg=C.CARD)
+            grid.pack(fill="x")
+            for c, (label, px) in enumerate(items):
+                # 列宽用 minsize 定死，不用 weight：weight 会把剩下的空间
+                # 按比例摊给各列，标签和输入框的左边就飘了。
+                cw = P(px * 7.6)
+                grid.grid_columnconfigure(c, minsize=cw + P(G.S4))
+                cell = tk.Frame(grid, bg=C.CARD)
+                cell.grid(row=0, column=c, sticky="w")
+                tk.Label(cell, text=label, bg=C.CARD, fg=C.TEXT2, font=F(12),
+                         anchor="w").pack(anchor="w", pady=(0, P(4)))
+                # 必须走 field(width=...)：它给 RCard 设固定尺寸并关掉几何传播，
+                # 单独 configure(width=) 对包着 Entry 的 Frame 不生效，
+                # 输入框会塌成一个小方块。
+                box = self.field(cell, width=px * 7.6, pad=8)
+                box.pack(anchor="w")
+            return grid
+
+        def put(grid, c, label, src, key, px):
+            cell = grid.grid_slaves(row=0, column=c)[0]
+            box = cell.winfo_children()[-1]
             v = src.get(key)
             if v is not None:
                 box.entry.insert(0, str(v))
             self.eng_srv_entries[(key, label)] = (src, key, box.entry)
+
+        g1 = group(tr("eng.grpBind"), [(tr("eng.host"), 16), (tr("eng.port"), 8)])
+        put(g1, 0, tr("eng.host"), srv, "host", 16)
+        put(g1, 1, tr("eng.port"), srv, "port", 8)
+
+        g2 = group(tr("eng.grpRes"), [("idle-sleep", 12), ("conversation-cache-mib", 20),
+                                      ("model-cache-mib", 16)])
+        put(g2, 0, "idle-sleep", eng, "idle-sleep", 12)
+        put(g2, 1, "conversation-cache-mib", eng, "conversation-cache-mib", 20)
+        put(g2, 2, "model-cache-mib", srv, "model-cache-mib", 16)
 
     def _eng_build_files(self):
         for w in self.eng_files_box.winfo_children():
@@ -4610,6 +4955,14 @@ class App:
         self.mon_tv.pack(side="left", fill="both", expand=True)
         sb.pack(side="right", fill="y")
         self.mon_tv.bind("<<TreeviewSelect>>", self._mon_select)
+        # 空状态：表头下面是一大片空白时，用户不知道是"坏了"还是"还没请求"。
+        # 叠一层居中提示，有数据就藏起来。
+        self.mon_empty = tk.Frame(left.inner, bg=C.CARD)
+        tk.Label(self.mon_empty, text=tr("req.emptyTitle"), bg=C.CARD, fg=C.TEXT2,
+                 font=F(15, "bold")).pack()
+        tk.Label(self.mon_empty, text=tr("req.emptyHint"), bg=C.CARD, fg=C.TEXT3,
+                 font=F(12), justify="center").pack(pady=(P(6), 0))
+        self.mon_empty_shown = False
 
         right = RCard(body)
         right.pack(side="left", fill="both", expand=True, padx=(P(G.S3), 0))
@@ -4746,10 +5099,25 @@ class App:
             out.append(r)
         return out
 
+    def _mon_sync_empty(self, rows):
+        """按行数显示/隐藏空状态覆盖层。只在状态变化时动几何，避免抖动。"""
+        if not hasattr(self, "mon_empty"):
+            return
+        empty = not rows
+        if empty == getattr(self, "mon_empty_shown", False):
+            return
+        self.mon_empty_shown = empty
+        if empty:
+            self.mon_empty.place(relx=0.5, rely=0.55, anchor="center")
+            self.mon_empty.lift()
+        else:
+            self.mon_empty.place_forget()
+
     def _mon_draw_list(self):
         if not hasattr(self, "mon_tv"):
             return
         rows = self._mon_rows()
+        self._mon_sync_empty(rows)
         sig = json.dumps([(r.get("id"), r.get("state"), r.get("finished_at")) for r in rows])
         if sig == self.mon_sig:
             return
@@ -4912,12 +5280,15 @@ class App:
 
         wrap = RCard(f)
         wrap.pack(fill="both", expand=True)
+        # pady 给够一行的高度：Text 视口是整块矩形，最后一行如果正好压在
+        # 下边界上会被切掉半截（日志页实测如此）。12pt 等宽字一行约 17px，
+        # 底部留 20px 保证最后一行永远完整。
         self.logtext = tk.Text(wrap.inner, bg=C.CARD, fg=C.TEXT, font=F(12, mono=True),
                                height=10, relief="flat", padx=P(4), pady=P(4), wrap="none",
                                state="disabled", spacing1=1, spacing3=1)
         sb = ttk.Scrollbar(wrap.inner, orient="vertical", command=self.logtext.yview)
         self.logtext.configure(yscrollcommand=sb.set)
-        self.logtext.pack(side="left", fill="both", expand=True)
+        self.logtext.pack(side="left", fill="both", expand=True, pady=(0, P(20)))
         sb.pack(side="right", fill="y")
         self.logtext.tag_configure("t", foreground=C.TEXT3)
         self.logtext.tag_configure("src", foreground=C.INDIGO)
@@ -4947,7 +5318,8 @@ class App:
             lvl = l.get("lvl", "info")
             self.logtext.insert("end", ts + "  ", "t")
             self.logtext.insert("end", f"{l.get('src', ''):<4}", "src" if lvl == "info" else lvl)
-            self.logtext.insert("end", l.get("msg", "") + "\n", "msg" if lvl == "info" else lvl)
+            self.logtext.insert("end", _strip_dup_ts(l.get("msg", "")) + "\n",
+                                "msg" if lvl == "info" else lvl)
         self.logtext.configure(state="disabled")
         if near:
             self.logtext.see("end")
@@ -6298,6 +6670,10 @@ class App:
         w = cv.winfo_width() / S
         if w < 400:
             w = (self.root.winfo_width() - (2 * G.PAGE + 12) * S) / S
+        # 再扣掉滚动容器的右侧留白：内层 Frame 是 e.width - _SCROLL_GUTTER，
+        # 而画布里的卡片是按这里的 W 画的。不扣会出现"卡片比内层宽"，
+        # 最右一列的小字（如「配置 3」）正好被裁掉半个字。
+        w -= _SCROLL_GUTTER
         return max(w, 400), max(cv.winfo_height() / S, 300)
 
     # ---------- 概览 ----------
@@ -6381,7 +6757,11 @@ class App:
                       p=round((r0.get("reused") or 0) / r0["prompt_tokens"] * 100))
         ssub = tr("top.queued", n=queued) if queued else tr("ov.v.slotsCfg", m=self.slots)
 
-        cw = (W - 2 * P_) / 4
+        # 四等分。最后一列必须额外让出右边距：它的起点是 P_+3cw，
+        # 若 cw 只按 (W-2P)/4 均分，右边界正好落在卡片内缘上，
+        # 「配置 3」这类右端小字会被裁掉半个字。
+        avail = W - 2 * P_ - P_
+        cw = avail / 4
         metrics = (
             (tr("ov.decode"), num(dec, 1), "tok/s", bsub, C.BLUE, 34),
             (tr("ov.prefill"), num(pre, 0), "tok/s", lsub, C.TEXT, 28),
@@ -6390,8 +6770,11 @@ class App:
         )
         for i, (lbl, val, unit, sub, col, sz) in enumerate(metrics):
             cx = P_ + i * cw
+            # 数值+单位也要过一遍宽度约束，否则长上下文（如 262144 tok）
+            # 会和下一格的分隔线叠在一起
             metric_cell(cv, cx, 68, lbl, val, unit,
-                        fit_text(sub, cw - 14, 11) if sub else "", col, sz)
+                        fit_text(sub, cw - 14, 11) if sub else "", col, sz,
+                        maxw=cw - 18)
             if i < 3:
                 cv.create_line(cx + cw - 8, 70, cx + cw - 8, 140, fill=C.SEP)
         if ctx_pct:

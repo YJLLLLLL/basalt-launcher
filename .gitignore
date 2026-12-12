@@ -22,6 +22,10 @@ _live_switch.py
 _switch_test.py
 _*.log
 _*.txt
+# 截图与一次性验收脚本：以 _ 开头的一律不入库
+_*.py
+_*.bmp
+_*.png
 
 # 编辑器与系统
 .idea/
