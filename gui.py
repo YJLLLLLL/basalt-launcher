@@ -245,7 +245,7 @@ STR = {
     "tab.hw": ("硬件", "Hardware"),
     "tab.models": ("模型", "Models"),
     "tab.lib": ("模型库", "Library"),
-    "lib.hint": ("从引擎自带文档读取模型清单与下载命令；下载在服务器上执行。", "Model list and download commands come from the engine's own docs."),
+    "lib.hint": ("模型清单与下载命令取自引擎内置文档；下载在服务器端执行。", "Model list and download commands come from the engine's own docs."),
     "lib.refresh": ("刷新", "Refresh"),
     "lib.updated": ("上次更新 {t}", "Updated {t}"),
     "lib.none": ("没读到模型下载信息", "No download information found"),
@@ -256,8 +256,8 @@ STR = {
     "lib.failed": ("读取模型清单失败：{e}", "Could not read the model list: {e}"),
     "lib.copy": ("复制命令", "Copy command"),
     "lib.run": ("在服务器下载", "Download on server"),
-    "lib.runAsk": ("在服务器上执行：\n{cmd}\n\n下载会占用磁盘并需要联网，确定继续？", "Run on the server:\n{cmd}\n\nThis needs disk space and network. Continue?"),
-    "lib.started": ("已启动下载，输出见日志页「进程」", "Download started; see Logs → Process"),
+    "lib.runAsk": ("将在服务器上执行：\n{cmd}\n\n下载将占用磁盘空间并需要网络连接，确认继续？", "Run on the server:\n{cmd}\n\nThis needs disk space and network. Continue?"),
+    "lib.started": ("下载已启动，输出见「日志」页进程栏", "Download started; see Logs → Process"),
     "lib.openDoc": ("查看文档", "Open doc"),
     # 本机体检
     "lib.pickHint": ("选一个模型看详情", "Pick a model"),
@@ -265,10 +265,10 @@ STR = {
     "lib.p.hostVram": ("{v} 可用显存", "{v} VRAM"),
     "lib.p.hostRam": ("{v} 可用内存", "{v} RAM"),
     "lib.p.hostModels": ("已装 {n} 个模型", "{n} models installed"),
-    "lib.p.hostFits": ("{n} 个能跑", "{n} can run here"),
-    "lib.p.hostHint": ("在左侧点一行，这里是它的详细参数与预计速度",
+    "lib.p.hostFits": ("{n} 个可运行", "{n} can run here"),
+    "lib.p.hostHint": ("选择左侧条目以查看详细参数与预计速度",
                        "Click a row on the left to see its details and expected speed"),
-    "lib.p.installed": ("已装在本机", "Installed on this machine"),
+    "lib.p.installed": ("已安装", "Installed on this machine"),
     "lib.p.notInstalled": ("尚未下载", "Not downloaded yet"),
     "lib.p.alias": ("引擎里的名字", "Alias in engine config"),
     "lib.p.arch": ("架构", "Architecture"),
@@ -296,19 +296,19 @@ STR = {
     "lib.local.yes": ("已安装", "Installed"),
     "lib.local.no": ("未安装", "Not installed"),
     "lib.pull": ("精确拉取", "Pull model"),
-    "lib.pullHint": ("ModelScope 仓库，如 jesdga/Qwen4-35B-A3B-Basalt", "ModelScope repo, e.g. jesdga/Qwen4-35B-A3B-Basalt"),
+    "lib.pullHint": ("ModelScope 仓库标识，如 jesdga/Qwen4-35B-A3B-Basalt", "ModelScope repo, e.g. jesdga/Qwen4-35B-A3B-Basalt"),
     "lib.pullBtn": ("拉取", "Pull"),
     "lib.pullRunning": ("拉取中… {p}%", "Pulling… {p}%"),
     "lib.pullDone": ("拉取完成：{n}", "Done: {n}"),
     "lib.pullFail": ("拉取失败：{e}", "Pull failed: {e}"),
-    "lib.pullAsk": ("将把 {repo} 下载到 {dir}。\n\n先查仓库文件清单，确认体积后再开始。", "Will download {repo} into {dir}.\n\nListing files first to confirm size."),
+    "lib.pullAsk": ("将下载 {repo} 至 {dir}。\n\n开始前会先获取仓库文件清单，确认体积。", "Will download {repo} into {dir}.\n\nListing files first to confirm size."),
     "lib.pullNoFile": ("该仓库没有 .basalt 文件", "No .basalt file in this repo"),
     "lib.scan": ("本机体检", "Rescan"),
     "lib.scanning": ("正在扫描本机模型…", "Scanning local models…"),
     "lib.hwLine": ("本机：显存 {v} GB · 内存 {r} GB · 已装 {n} 个模型", "This machine: {v} GB VRAM · {r} GB RAM · {n} models installed"),
     "lib.delAskVerdict": ("该档位意味着：{v}\n\n仍要执行吗？", "Meaning: {v}\n\nProceed anyway?"),
     "lib.fit.ok.why": ("显存能常驻大部分专家，日常使用流畅", "Most experts stay in VRAM; smooth for daily use"),
-    "lib.fit.tight.why": ("需要频繁从 SSD 读专家，对话会明显变慢", "Frequently reads experts from SSD; noticeably slower"),
+    "lib.fit.tight.why": ("专家需频繁自固态盘换入，生成速度明显下降", "Frequently reads experts from SSD; noticeably slower"),
     "lib.fit.no.why": ("显存与内存都不足以支撑，加载会失败或极慢", "Not enough VRAM/RAM; load fails or crawls"),
     "lib.sizeEst": ("体积为按参数量估算，下载后以实际为准", "Size estimated from parameter count"),
     "tab.svc": ("服务", "Service"),
@@ -340,16 +340,16 @@ STR = {
     "eng.deleted": ("已删除模型文件 {n}", "Deleted model file {n}"),
     "eng.deleteErr": ("删除失败：{e}", "Delete failed: {e}"),
     "eng.noFiles": ("没有扫描到 .basalt 文件", "No .basalt files found"),
-    "eng.cfgMissing": ("没找到 basalt_config.json，点「浏览…」选一次", "basalt_config.json not found; use Browse…"),
+    "eng.cfgMissing": ("未找到 basalt_config.json，请用「浏览…」指定路径", "basalt_config.json not found; use Browse…"),
     "eng.cfgBad": ("配置文件读不出来", "Cannot read the config file"),
     "eng.cfgSaved": ("已保存配置 {p}（原文件备份为 .bak）", "Saved {p} (previous file kept as .bak)"),
     "eng.cfgSaveErr": ("保存配置失败：{e}", "Saving config failed: {e}"),
-    "eng.notRunning": ("本机没有检测到引擎进程", "No engine process found on this machine"),
+    "eng.notRunning": ("本机未检测到引擎进程", "No engine process found on this machine"),
     "eng.startedByUs": ("由启动器拉起", "Started by the launcher"),
     "eng.foundOnPort": ("端口 {port} 上有引擎在监听", "An engine is listening on port {port}"),
-    "eng.otherOnPort": ("端口 {port} 被其他进程占用：PID {pid} {name}（不会结束它）",
+    "eng.otherOnPort": ("端口 {port} 已被其他进程占用：PID {pid} {name}（不会终止该进程）",
                         "Port {port} is used by another process: PID {pid} {name} (not touching it)"),
-    "eng.refuseKill": ("PID {pid} ({name}) 不是 Basalt 引擎，为安全起见不会结束它。请先停掉占用端口 {port} 的程序。",
+    "eng.refuseKill": ("PID {pid} ({name}) 并非 Basalt 引擎，出于安全不予终止。请先停止占用端口 {port} 的程序。",
                        "PID {pid} ({name}) is not a Basalt engine; refusing to kill it. "
                        "Stop whatever is using port {port} first."),
     "eng.startCmd": ("启动命令", "Start command"),
@@ -363,7 +363,7 @@ STR = {
     "eng.watchdogStop": ("停守护脚本", "Stopping watchdog"),
     "eng.watchdogStart": ("恢复守护脚本", "Resuming watchdog"),
     "eng.killPid": ("结束进程 PID {pid} ({name})", "Killing PID {pid} ({name})"),
-    "eng.noStartCmd": ("没有可用的启动命令：既没配 engine_cmd，也没找到 basalt.exe", "No start command: neither engine_cmd nor basalt.exe found"),
+    "eng.noStartCmd": ("无可用的启动命令：未配置 engine_cmd，也未找到 basalt.exe", "No start command: neither engine_cmd nor basalt.exe found"),
     "eng.restarting": ("正在重启引擎…", "Restarting engine…"),
     "eng.restartAsk": ("配置已保存。重启引擎会中断正在进行的请求，确定继续？", "Config saved. Restarting interrupts running requests. Continue?"),
     "eng.busyWarn": ("当前有请求正在处理！", "A request is being processed right now!"),
@@ -380,7 +380,7 @@ STR = {
     # 运行时/统计里的"引擎没在跑"占位：不能显示引擎上报的配置值，
     # 那些值卸载后依然存在（256k、3250 tok/s），会被读成"它在跑"。
     "svc.notLoaded": ("— 未加载", "— not loaded"),
-    "svc.noDataUnloaded": ("引擎还没加载模型，加载之后这里才会开始统计。到「模型」页点「加载」即可。",
+    "svc.noDataUnloaded": ("引擎尚未加载模型，加载后开始统计。可在「模型」页执行加载。",
                            "No model is loaded yet, so there is nothing to count here. "
                            "Load one from the Models page."),
     "svc.uptime": ("已运行 {t}", "Up {t}"),
@@ -395,7 +395,7 @@ STR = {
     # 一排「未加载」并排会被读成矛盾，所以加这一句划清语义。
     "svc.todayHist": ("以上为今日累计，模型当前未加载", "today's totals; no model loaded now"),
     "svc.noData": ("暂无数据", "No data yet"),
-    "svc.noDataHint": ("引擎已就绪，但今天还没有请求。在「对话」页发一条消息，或把下面的地址配到你的客户端里，统计就会出现在这里。",
+    "svc.noDataHint": ("引擎已就绪，今日尚无请求。通过「对话」页发送消息，或将下方地址配置到客户端，统计将显示在此处。",
                        "The engine is ready but has served no requests today. Send a message on the Chat page, "
                        "or point your client at the address below."),
     "svc.copy": ("复制", "Copy"),
@@ -403,9 +403,9 @@ STR = {
     "svc.apiKeySet": ("已设置（界面不显示明文）", "Set (never shown)"),
     "svc.apiKeyUnset": ("未设置", "Not set"),
     "svc.example": ("示例", "Example"),
-    "svc.localOnly": ("引擎在远程服务器上：启动器只能启停本机引擎。远程启停请在服务器上操作，或等待 SSH 控制通道。",
+    "svc.localOnly": ("引擎位于远程服务器：启动器仅可控制本机引擎。远程启停请在服务器端操作，或等待 SSH 控制通道接入。",
                       "The engine runs on a remote server: the launcher can only start/stop a local engine."),
-    "svc.noCmd": ("未配置 engine_cmd，顶栏不会出现启停按钮。", "engine_cmd is not configured."),
+    "svc.noCmd": ("未配置 engine_cmd，顶栏不显示启停按钮。", "engine_cmd is not configured."),
     "svc.k.conc": ("并发", "Concurrency"),
     "svc.concOnly": ("{n} 个在处理", "{n} running"),
     # 这一项报的是各槽位 KV 缓存里占着的上下文长度 / 每槽容量。
@@ -446,7 +446,7 @@ STR = {
     "eng.startFailed": ("启动引擎失败：{err}", "Failed to start engine: {err}"),
     "eng.ready": ("引擎就绪：{m}（{sec} 秒）", "Engine ready: {m} ({sec}s)"),
     "top.engStarting": ("引擎启动中，正在加载权重… {sec} 秒", "Starting engine, loading weights… {sec}s"),
-    "eng.errNoExe": ("找不到引擎程序 basalt.exe（配置：{p}）。请确认 basalt-v*-windows-x64 目录就在配置旁边。",
+    "eng.errNoExe": ("未找到引擎可执行文件 basalt.exe（配置：{p}）。请确认 basalt-v*-windows-x64 目录与配置文件同级。",
                      "Engine binary basalt.exe not found (config: {p})."),
     "eng.errNoCfg": ("找不到配置文件：{p}", "Config file not found: {p}"),
     "eng.nowLoaded": ("当前加载：{m}（上下文 {ctx}）", "Loaded now: {m} (ctx {ctx})"),
@@ -458,16 +458,16 @@ STR = {
     #   2 端口通了、无百分比 → 权重开始读盘，引擎未上报进度
     #   3 有百分比         → 真实加载进度
     #   4 99% 但 loading 还是 true → 收尾（校验/建索引），要说清"不是卡死"
-    "eng.loadBoot": ("正在启动：进程已起（PID {pid}），端口 {port} 尚未监听 · 已 {sec} 秒",
+    "eng.loadBoot": ("启动中：进程已创建（PID {pid}），端口 {port} 尚未监听 · 已 {sec} 秒",
                      "Starting: process up (PID {pid}), port {port} not listening yet · {sec}s"),
     "eng.loadBootNoPid": ("正在启动：端口 {port} 尚未监听 · 已 {sec} 秒",
                           "Starting: port {port} not listening yet · {sec}s"),
-    "eng.loadScan": ("正在读取权重：引擎已在线，尚未上报加载进度 · 已 {sec} 秒",
+    "eng.loadScan": ("读取权重中：引擎已在线，暂未上报加载进度 · 已 {sec} 秒",
                      "Reading weights: engine online, no progress reported yet · {sec}s"),
     "eng.loadPct": ("正在读取权重：{p}% · 已 {sec} 秒", "Reading weights: {p}% · {sec}s"),
-    "eng.loadTail": ("正在收尾：权重已读完，引擎仍在建立运行环境 · 已 {sec} 秒",
+    "eng.loadTail": ("收尾中：权重已读取完成，引擎正在初始化运行环境 · 已 {sec} 秒",
                      "Finishing: weights read, engine still setting up · {sec}s"),
-    "eng.loadPctSub": ("引擎在线但模型还没进显存，此时发请求会排队等待",
+    "eng.loadPctSub": ("引擎在线，模型尚未载入显存；此期间的请求将排队等待",
                        "Engine is up but the model is not resident yet; requests will queue"),
     "eng.readyIn": ("已就绪，本次加载用了 {sec} 秒", "Ready; this load took {sec}s"),
     "eng.exited": ("引擎进程已退出，退出码 {code}", "Engine process exited with code {code}"),
@@ -505,9 +505,9 @@ STR = {
                        "next time the engine starts. The running engine is not affected."),
     "models.bootDone": ("已把 {m} 设为启动模型，下次启动引擎生效", "{m} will load at startup from now on"),
     "models.bootFail": ("改写配置失败：{e}", "Could not rewrite the config: {e}"),
-    "models.bootNoCfg": ("还没找到 basalt_config.json，无法设置启动模型",
+    "models.bootNoCfg": ("未找到 basalt_config.json，无法设置启动模型",
                          "basalt_config.json not found; cannot set the startup model"),
-    "models.onlyOne": ("引擎配置里只有这一个模型，换回来必须改配置后重启",
+    "models.onlyOne": ("引擎配置中仅此一个模型，切换需修改配置并重启",
                        "Only one model is configured; switching back needs a config edit and restart"),
     "models.singleModelNote": ("引擎已按单模型配置重启（只加载 {m}）。原配置共 {n} 个模型，"
                                "在「模型」页点另一个模型即可切回。",
@@ -524,17 +524,17 @@ STR = {
     "models.busyDone": ("已切换到 {m}", "Switched to {m}"),
     "models.busySlow": ("切换比预期慢（已 {s} 秒），仍在等待引擎响应…",
                         "Taking longer than usual ({s}s), still waiting for the engine…"),
-    "models.restarting": ("引擎内换模型没成功，正在重启引擎并加载目标模型…",
+    "models.restarting": ("引擎内切换模型未成功，正在重启引擎并加载目标模型…",
                           "In-place swap did not succeed; restarting the engine on the target model…"),
     "models.switchFailed": ("切换到 {m} 失败：请到「引擎」页点「重启」，或查看日志",
                             "Switch to {m} failed: restart the engine from the Engine page, or check the log"),
-    "models.failedHint": ("引擎这个模型加载失败了，重试前需要先重启引擎进程",
+    "models.failedHint": ("该模型加载失败，重试前需先重启引擎进程",
                           "The engine failed to load this model; restart the engine before retrying"),
     "models.manual": ("手工添加", "Manual"),
     "models.unknown": ("引擎未列出", "Not listed"),
     "models.remove": ("移除", "Remove"),
     "models.add": ("补充模型", "Add model"),
-    "models.addHint": ("填模型 ID，如 qwen4-35b-a3b",
+    "models.addHint": ("填写模型 ID，例如 qwen4-35b-a3b",
                        "Type a model ID, e.g. qwen4-35b-a3b"),
     "models.addBtn": ("添加", "Add"),
     "models.vision": ("图像", "Vision"),
@@ -587,7 +587,7 @@ STR = {
     # 不解释的话读起来像"图坏了"。
     "ov.idleZero": ("这段时间没有生成", "no tokens generated in this window"),
     "ov.noReq": ("暂无请求", "no request yet"),
-    "ov.idleNoReq": ("尚无请求 · 发一条即可看到", "No requests yet · send one to see it"),
+    "ov.idleNoReq": ("尚无请求 · 发送后显示", "No requests yet · send one to see it"),
     "ov.needLoad": ("{w} · 无实测数据", "{w} · no live data"),
     "ov.experts": ("专家", "Experts"),
     "ov.expertsSub": ("上次请求的专家查找去向", "Where the last request's expert lookups were served"),
@@ -618,8 +618,14 @@ STR = {
                       "About {per} experts per cell, in layer order; colour = where the weights sit now"),
     "ov.mapIdle": ("每格约 {per} 个专家，按层序排列；这是权重装起来后会落在哪一层",
                    "About {per} experts per cell, in layer order; this is where the weights will sit"),
+    # 已加载版本：只报"粒度 + 排列"这一件事。原来这句还带一个分号尾巴
+    # 「颜色是权重这时所在的层」，整句 30 个字压在卡片标题发丝线正下方 8px 处，
+    # 读起来就是"文字压着横线"。颜色与实心的含义移出去，改画两个小色板。
+    "ov.mapShort": ("每格约 {per} 个专家，按层序排列",
+                    "About {per} experts per cell, in layer order"),
+    "ov.mapKeyLayer": ("颜色 = 权重落在哪一层", "colour = which layer"),
+    "ov.mapKeyHot": ("实心 = 近期被路由", "filled = recently routed"),
     "ov.mapTier": ("颜色 = 权重所在的层", "colour = the layer holding the weights"),
-    "ov.mapHeat": ("实心 = 最近 1 秒被路由，越深越热", "filled = routed in the last second"),
     "ov.mapLegend": ("共 {n} 格",
                      "{n} cells"),
     # 「10240 专家 · 共 576 格」两个数字并排却没有说明它们的关系，
@@ -672,10 +678,10 @@ STR = {
     "slots.lookups": ("专家查找", "Expert lookups"),
     # 空闲槽位没有 hit 数据时不能印「显存 0% · 对卡 0% · 内存 0%」：
     # 三个 0 并排会被读成"每次查找全部落空"，真相是"这个槽位还没查过"。
-    "slots.noLookup": ("这个槽位还没有查找记录", "No lookups on this slot yet"),
+    "slots.noLookup": ("该槽位暂无查找记录", "No lookups on this slot yet"),
     "slots.drafts": ("草稿", "Drafts"),
     # 同理，草稿 0 / 0 是分母为零的分数，读起来像算错了。
-    "slots.noDraft": ("还没起草稿", "No drafts yet"),
+    "slots.noDraft": ("尚未生成草稿", "No drafts yet"),
     "slots.output": ("生成", "Output"),
     # 柱高是"在这几个值里谁高谁低"，不是"从 0 开始的百分比"——
     # 图注必须把读数依据（柱上数字）说出来，否则会被误读成绝对刻度。
@@ -752,7 +758,7 @@ STR = {
     # 原来只写"磁盘读取 0.0 MB/s"配一张有起伏的图，读者会以为
     # "明明是 0，图上怎么有柱子"—— 0.0 是这一刻的瞬时值，
     # 柱子是过去 60 秒的取速率，不标清楚就成了一处自相矛盾。
-    "hw.diskRead": ("磁盘读取 {v} MB/s（当前）", "Disk read {v} MB/s (now)"),
+    "hw.diskRead": ("磁盘读取 {v} MB/s（实时）", "Disk read {v} MB/s (now)"),
     "hw.vramFree": ("空闲显存 {f}", "Free VRAM {f}"),
     "hw.disk60": ("最近 60 秒读取速率", "Read rate, last 60 s"),
     "hw.util60": ("利用率 · 最近 60 秒", "Utilization · last 60 s"),
@@ -769,11 +775,11 @@ STR = {
     "req.clear": ("清除记录", "Clear all"),
     "req.clearAsk": ("清除服务器上保存的请求记录，确定吗？", "Clear the request records kept on the server?"),
     "req.none": ("暂无请求", "No requests yet"),
-    "req.emptyTitle": ("还没有请求", "No requests yet"),
-    "req.emptyHint": ("发起一次对话，或用任意客户端调用接口后，\n记录会出现在这里。",
+    "req.emptyTitle": ("暂无请求记录", "No requests yet"),
+    "req.emptyHint": ("通过「对话」页或任意客户端发起请求后，\n记录将显示在此处。",
                       "Start a chat, or call the API from any client,\nand records will show up here."),
     "req.noMatch": ("无匹配请求", "No request matches"),
-    "req.pick": ("选一条请求以阅读提示词、思考与回答", "Pick a request to read its prompt, thinking and answer"),
+    "req.pick": ("选择一条记录以查看提示词、推理过程与回答", "Pick a request to read its prompt, thinking and answer"),
     "req.read": ("读取", "Read"),
     "req.tools": ("工具", "Tools"),
     "req.request": ("请求", "Request"),
@@ -805,13 +811,13 @@ STR = {
     "req.th.hit": ("命中", "Hit"),
     "req.th.draft": ("草稿", "Draft"),
     "req.th.fin": ("结束", "Finish"),
-    "req.streamed": ("流式：回复以事件形式发出，没有单一主体。文本见「读取」。",
+    "req.streamed": ("流式响应：回复以事件流形式返回，无单一响应体。文本内容见「读取」。",
                      "Streamed: the reply went out as events and has no single body. See Read."),
     "req.trunc": ("（此视图已截断）", "(cut short in this view)"),
-    "req.cutShort": ("请求主体被截断，无法作为对话阅读；原文见「请求」页。",
+    "req.cutShort": ("请求体已截断，不足以完整还原对话；完整内容见「请求」页。",
                      "The request body was cut short, so it can't be read as a conversation; see Request."),
     "req.noTools": ("此请求未提供工具。", "This request offered no tools."),
-    "req.toolsN": ("已提供 {n} 个工具（详见「工具」栏）",
+    "req.toolsN": ("已提供 {n} 个工具（见「工具」栏）",
                    "{n} tools offered (see the Tools tab)"),
     "req.noToolCalls": ("没有工具调用。", "No tool calls."),
     "req.prompt": ("提示词", "Prompt"),
@@ -826,9 +832,9 @@ STR = {
 
     "logs.live": ("实时 · {n} 行", "Live · {n} lines"),
     # 权重分配逐块日志折叠后的替代行（一次加载几百条，全显示等于刷屏）
-    "logs.loadNoise": ("权重逐块分配已折叠 · 共 {n} 条（整段隐藏会让日志像丢了，这里留一行计数）",
+    "logs.loadNoise": ("权重逐块分配已折叠 · 共 {n} 条",
                        "Per-block weight allocation collapsed · {n} lines"),
-    "logs.empty": ("（暂无日志：已清空，或引擎刚启动还没有输出）",
+    "logs.empty": ("（暂无日志：已被清空，或引擎启动后尚无输出）",
                    "(No log lines yet: cleared, or the engine just started)"),
     "logs.repeat": (" ×{n}", " ×{n}"),
     "logs.connecting": ("连接中", "Connecting"),
@@ -840,10 +846,10 @@ STR = {
     "logs.clear": ("清空", "Clear"),
     "logs.wrapOn": ("自动换行", "Wrap"),
     "logs.wrapOff": ("自动换行", "Wrap"),
-    "logs.wrapHintOn": ("长行已折行显示；点一下改成单行，按列对齐读", "Long lines wrap; click for single-line column view"),
-    "logs.wrapHintOff": ("长行单行显示，需向右拖动才能看全；点一下改成折行", "Long lines are single-line; scroll right, or click to wrap"),
+    "logs.wrapHintOn": ("长行自动折行。切换为单行以按列对齐", "Long lines wrap; click for single-line column view"),
+    "logs.wrapHintOff": ("长行不折行，需横向滚动。切换为折行显示", "Long lines are single-line; scroll right, or click to wrap"),
 
-    "chat.salty": ("Salty 助手（可读本机状态与文档）", "Salty (reads live state and docs)"),
+    "chat.salty": ("Salty 助手（可读取本机状态与文档）", "Salty (reads live state and docs)"),
     "chat.think": ("思考", "Thinking"),
     "chat.effort": ("推理强度", "Reasoning effort"),
     "chat.send": ("发送", "Send"),
@@ -857,7 +863,7 @@ STR = {
     "chat.params": ("参数", "Params"),
     "chat.sampling": ("采样参数（当前生效值取自 /props，留空则用引擎默认）", "Sampling (defaults shown by /props)"),
     "chat.exported": ("已导出 {p}", "Exported {p}"),
-    "chat.attachTooBig": ("图片超过 20 MB，引擎一般不接受：{n}", "Image over 20 MB: {n}"),
+    "chat.attachTooBig": ("图片超过 20 MB，引擎通常不予接受：{n}", "Image over 20 MB: {n}"),
     "chat.attachOnly": ("（见附件）", "(see attachments)"),
     "chat.you": ("你", "You"),
     "chat.model": ("模型", "Model"),
@@ -868,13 +874,13 @@ STR = {
     "chat.toolSearch": ("搜索文档：{q}", "Searching docs: {q}"),
     "chat.toolRead": ("读取文档：{p}", "Reading doc: {p}"),
     "chat.toolErr": ("工具失败：{e}", "Tool failed: {e}"),
-    "chat.budget": ("工具预算已用完，按现有结果作答。", "Tool budget used up; answering from what we have."),
+    "chat.budget": ("工具调用预算已用尽，将基于现有结果作答。", "Tool budget used up; answering from what we have."),
     "chat.noModel": ("未加载模型", "No model loaded"),
-    "chat.empty": ("发送一条消息，试用已加载的模型。", "Send a message to try the loaded model."),
+    "chat.empty": ("发送消息以使用当前已加载模型。", "Send a message to try the loaded model."),
     "chat.stat": ("{rate} tok/s · {n} tok · TTFT {ttft} ms", "{rate} tok/s · {n} tok · TTFT {ttft} ms"),
 
     "bench.title": ("基准测试", "Benchmark"),
-    "bench.intro": ("对已加载的模型运行一次四个固定提示。已关闭思考。顺序固定，不可只跑其中一项。"
+    "bench.intro": ("对当前已加载模型依次执行四项固定测试。已关闭推理模式，顺序固定，不支持单项执行。"
                     "整轮约 1–3 分钟（含预填充 16K），期间模型不能应答其它请求。",
                     "Runs four fixed prompts against the loaded model, once. Thinking is off. "
                     "The order is fixed. About 1–3 min including the 16K prefill; "
@@ -898,12 +904,12 @@ STR = {
     "bench.prefill": ("预填充 (16K)", "Prefill (16K)"),
     # 每一项测什么、结果该看哪个数 —— 跑之前用户需要知道这一项为什么存在，
     # 否则四个名字只是四个词。同时这也把基准页下方那片空白填上。
-    "bench.d.conv": ("短问答，测最常用的单轮对话速度。看「tok/s」：跑满一条回复时每秒出多少 token。",
+    "bench.d.conv": ("单轮短问答，测常用场景的解码速度。指标为 tok/s，即稳定生成阶段每秒输出 token 数。",
                      "Short Q&A — the everyday single-turn speed. Watch tok/s: tokens per second "
                      "while a reply streams."),
-    "bench.d.struct": ("要求严格按 JSON 输出，测指令跟随是否稳定。看「是否合法 JSON」与速度。",
+    "bench.d.struct": ("要求严格输出 JSON，检验指令遵循的稳定性。指标为 JSON 合法性与解码速度。",
                        "Strict JSON output — does it follow the format reliably?"),
-    "bench.d.prose": ("长段落生成，测长输出的持续速度会不会掉。看「首字」与「tok/s」的差距。",
+    "bench.d.prose": ("长段落生成，检验长输出的速度衰减。指标为首字延迟与平均 tok/s。",
                       "Long prose — does sustained throughput drop over a long output?"),
     "bench.d.prefill": ("一次塞入 16K 上下文，测「读得快不快」。看「预填充 tok/s」，它决定长文档进来要等多久。",
                         "16K context in one shot — how fast it reads. Prefill tok/s decides how long "
@@ -5060,7 +5066,7 @@ class App:
                 text=f"{tr('svc.ttft')}  {t['ttft']:.2f} s" +
                      ("" if loaded else "   ·   " + tr("svc.todayHist")))
         else:
-            # 六个格子全是 "–" 会让人以为是坏了。说清楚是"还没有请求"，
+            # 六个格子全是 "–" 会让人以为是坏了。说清楚是"暂无请求记录"，
             # 并给出下一步该干什么 —— 空状态必须带出路。
             for k in self.svc_today:
                 self.svc_today[k].configure(text="–")
@@ -9503,21 +9509,25 @@ class App:
         # 卡片高度再由板高反推。谁先谁后不能颠倒 ——
         # 之前是"先定卡片高、再在里面解 r"，预算一变 r 就塌成 6px，
         # 整块点阵缩成左下角一小撮。现在只留这一份计算。
-        def _map_geom(width):
-            bw = width - 2 * G.PAD - 16          # 板面左右各留 8px
-            # 每行右侧还要留一颗"光点"位（稀缺层在六边形左边挂一个点标记），
-            # 所以可用宽度先扣掉 6px，再解 r。不扣的话末列的点会压到板面边上。
-            bw -= 6
-            # r 由宽度解出（铺满板宽），但不超过 9：
-            # 再大格子会变成"大花纹"，点阵该有的密度感就没了；
-            # 也不低于 3，窗口极窄时不至于糊成一团。
-            r = max(3.0, min(bw / (math.sqrt(3) * (cols_n + 0.5)), 9.0))
+        def _map_geom(width, rows_=None):
+            """由可用宽度解出六边形半径 r，并由 r 反推板高。
+
+            关键：**列数不变时，r 被宽度唯一确定**，所以点阵横向一定铺满，
+            不会出现"左侧整片空白"。之前多了一个 `min(..., 9.0)` 的上限，
+            在 975 宽的画布上解出需要 r≈10.4，被截到 9 之后总宽只剩 748，
+            148px 的余量全堆到一侧，看起来就是"点阵缩在右半边、左边一片空"。
+            上限改成"只在极端宽屏时兜底"的 11.5，同时把 48 列改成按宽度自适应
+            的列数 —— 宁可变列数也不留下大片空白。
+            """
+            rows_ = rows_ or rows_n
+            bw = width - 2 * G.PAD - 16 - 6      # 板面左右各留 8px，右侧再留 6px 光点位
+            r = max(3.0, min(bw / (math.sqrt(3) * (cols_n + 0.5)), 11.5))
             sx_ = math.sqrt(3) * r
             sy_ = 1.5 * r
             span = sx_ * (cols_n - 1) + sx_ / 2 + math.sqrt(3) * r
-            return r, sx_, sy_, sy_ * (rows_n - 1) + 2 * r, span
+            return r, sx_, sy_, sy_ * (rows_ - 1) + 2 * r, span
 
-        _r, _sx, _sy, _bh, _span = _map_geom(W)
+        _r, _sx, _sy, _bh, _span = _map_geom(W, rows_n)
         # 卡片高度必须由内容**逐段累加**得出，不能估。
         # card() 返回的 y0 是**内容区起点**，不是卡片顶。它等于
         #   卡片顶 + PAD(16) + 4 + 标题行 22 + 副标题行 18 + 线 4 + S3(16) = 顶 + 80
@@ -9535,8 +9545,12 @@ class App:
         #   y0+_y_leg  图例基线（11 号字，上探 9；板面底到下探留 13）
         # 之前写 _GAPM=14 递推，实测得到 45 / -4 / 11 —— 说明行贴着板面、
         # 而标题下方空 45px，正是用户说的"上下留白太多"。现在改成绝对值。
-        _y_desc = -10
-        _ymap = 20
+        # 说明行（原 `_y_desc = -10`）原来压在 y0 上方 10px，也就是紧贴卡片标题
+        # 发丝线。再加上句子本身有 30 个字，读起来就是"文字压着横线"。
+        # 现在把说明行放到 y0+26（12px 小字，上探 8 → 视觉顶在 y0+18，
+        # 距发丝线约 8px），句子也砍短了（见 ov.mapShort）。
+        _y_desc = 26
+        _ymap = 54
         _board_bot = _ymap + _bh + 8
         _y_leg = _board_bot + 22
         head = 80 if (tr("ov.experts") or tr("ov.expertsSub")) else 80
@@ -9640,22 +9654,52 @@ class App:
             live = bool(serving and mxh > 0 and mxh >= 1e-3)
 
             # ---- 第一行说明：这一张图在讲什么 ----
-            # 一句话说完粒度与排列；「颜色 = 层」「实心 = 被路由」另做两个小色板
-            # 画在图例行里，用形状去对应，比塞进一句长文字更好读。
+            # 只留"粒度 + 排列"这一件事。
+            #
+            # 原来这句是「…按层序排列；颜色是权重这时所在的层」共 30 个字，
+            # 而 `_y_desc` 当时是 -10 —— 文字视觉顶端落在 y0 上方 2px，
+            # **正好压在卡片标题的发丝线上**（用户截图里那条穿字的灰线）。
+            # 线上方的副标题 bbox 下缘到说明行上缘只有 7px，两行小字挤成一段。
+            #
+            # 现在：句子砍成 18 个字只讲粒度与排列；位置下移到 y0+26，
+            # 与发丝线的净距 18px、与板面的净距约 22px。
+            desc_txt = (tr("ov.mapIdle", per=per) if not serving
+                        else tr("ov.mapShort", per=per))
             cv.create_text(P_, y0 + _y_desc, anchor="w", font=F(12), fill=C.TEXT3,
-                           text=(tr("ov.mapIdle", per=per) if not serving
-                                 else tr("ov.mapWeights", per=per)))
+                           text=desc_txt)
+            # 行尾接上两个色板：「颜色 = 权重落在哪一层」「实心 = 最近被路由」。
+            # 这两条原来是同一句长文字的一部分，接在分号后面（30 个字），
+            # 既把发丝线挤得没法呼吸，也不如一个小方块 + 几个字的对应关系直观。
+            # 现在直接用图上**同一个色系**画 12×12 的小方块，读者拿形状去对。
+            if serving:
+                # 间距按"12px 方块占 18、块与字留 8、文字与下一块留 24"排，
+                # 实测三段各留 42 / 38px 太散，读起来像三个独立标签而不是一条说明。
+                kx = P_ + tw(desc_txt, 12) + 24
+                for i, (k_key, k_col) in enumerate(
+                        (("ov.mapKeyLayer", TIER_COLOR.get(0, C.BLUE)),
+                         ("ov.mapKeyHot", C.ORANGE))):
+                    if i and not live:
+                        break
+                    round_rect(cv, kx, y0 + _y_desc - 11, kx + 12, y0 + _y_desc + 1,
+                               3, k_col if i else mix(TIER_COLOR.get(0, C.BLUE), C.CARD, 0.18),
+                               outline=k_col)
+                    cv.create_text(kx + 17, y0 + _y_desc, anchor="w", font=F(12),
+                                   fill=C.TEXT3, text=tr(k_key))
+                    kx += 17 + tw(tr(k_key), 12) + 20
 
             # ---- 蜂窝几何（与上面定卡片高度时调用的是同一个函数）----
             # 尖角朝上六边形：行内水平间距 √3·r、行间 1.5·r，奇数行错开半格。
             ymap = y0 + _ymap
             gap = 1.5                            # 格间留缝：密铺但能分开相邻格
-            r, sx, sy, board_h, board_span = _map_geom(W)
+            r, sx, sy, board_h, board_span = _map_geom(W, rows_n)
             board_w = W - 2 * P_ - 16
             # ox 是第 0 列六边形的**中心** x。整块最左点是 ox - √3r/2，
             # 最右点是 ox + sx·(cols-1) + sx/2 + √3r/2（末行错移 + 半格）。
             # 所以要让最左到最右居中于板面：
             #   ox = 板面左 + (板面宽 - 跨度)/2 + √3r/2
+            # 注意「居中」只有在跨度≈板宽时才是对的。r 被上限卡住时
+            # 跨度会比板宽小一大截，居中会把剩余宽度平均分到两侧 ——
+            # 视觉上就是左侧一整片空、点阵挤在右半边（本轮修掉的现象）。
             ox = P_ + 8 + max(0.0, (board_w - board_span - 6) / 2) + math.sqrt(3) * r / 2 + 6
             oy = ymap + r
 
@@ -9728,8 +9772,8 @@ class App:
             #
             # 图标走与板上**完全同一个** hex_points + 同一个 fill/outline 分支，
             # 所以图例里那颗六边形和板上的格子长得一模一样 —— 用户能直接对上号。
-            # 稀缺层（rare）在这里也画实心 + 左侧光点，否则图例写着"内存 13（2%）"
-            # 却是浅色小格，与板上那 13 个实心点状格对不上。
+            #
+            # ly 是**基线**：F(11) 的 bbox 相对 anchor="w" 是上探 8、下探 9。
             ly = y0 + _y_leg
             gx0 = P_
             order = [t for t in (0, 1, 2, 3) if cnt.get(t)]
