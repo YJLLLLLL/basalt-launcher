@@ -155,7 +155,7 @@ hf download <repo> <pack.basalt> --local-dir models
 
 顶栏：状态指示灯、模型状态、语言切换、原生控制台入口；服务器本机模式另有引擎启停。
 
-**引擎未运行时**顶栏下方会出现一条橙色提示，说明各页为何是空的以及下一步怎么做；「停止引擎」按钮置灰，「启动引擎」可用。端口探测只把进程名像 `basalt` / `basalt-server` 的识别为引擎，占用端口的其他进程（如 `svchost.exe`）只提示、绝不结束，避免误杀系统服务。
+**引擎未运行时**顶栏下方会出现一条橙色提示，说明各页为何是空的以及下一步怎么做；「启动引擎」可用，「停止引擎」仅在引擎在运行或配置了停止命令时可用（配了停止命令时点它可执行清理 / 停守护）。端口探测只把进程名像 `basalt` / `basalt-server` 的识别为引擎，占用端口的其他进程（如 `svchost.exe`）只提示、绝不结束，避免误杀系统服务。
 
 ## 诊断
 
@@ -233,6 +233,10 @@ exe 是构建产物，挂在 [Releases](../../releases)；`dist/` 被 `.gitignor
 - `aa_*` 内部已乘缩放系数，传给 `SC.create_image` 的必须是逻辑坐标，不能再乘一次；
 - PIL 的 `ImageDraw.arc` 永远从 `start` 顺时针画到 `end`，逆时针弧要传 `start=-90-360*p, end=-90`；
 - 同名实例属性会跨页覆盖（模型页容器曾被工具页同名属性盖掉）。新增页面给容器起带页面前缀的名字；
+- `build()` 会销毁全部控件重建，而页面按需构建——缓存的控件引用（`chattext` / `docs_tv` / `mon_text` / `lib_tv` 等）在重建后是失效的 Tcl 命令。所有回写控件的地方先用 `_alive(w)`（`winfo_exists()`）判活，否则切换语言必崩；
+- API 路径统一由 `Upstream._req` 补前导斜杠。调用方曾混用 `"v1/load"` 与 `"/v1/status"`，前者会拼成 `http://hostv1/load` 导致模型加载 / 卸载静默失效；
+- 流式对话收到 `data: [DONE]` 要 `break`，不能 `continue`——有些引擎发完 DONE 不关 HTTP/1.1 连接，继续迭代会阻塞到超时，界面永远「生成中」；
+- `watchdog_start_cmd` 多为常驻脚本，`subprocess.run` 无超时会把「启动引擎」永久卡住。用 `_run_cmd_sync(..., timeout=8, allow_timeout=True)`，并把引擎启停按钮都放到后台线程调用。
 - 后台线程不能直接 `root.after` 或操作控件，用 `queue.Queue` 回主线程 `_pump()`；
 - Windows 起子进程别无脑 `shell=True`：`terminate()` 只杀得掉 `cmd.exe`，引擎会变孤儿。只有 `.bat` / `.cmd` 过 shell，其余拆参数列表；结束时 `taskkill /T /F` 连同子进程清掉；
 - `subprocess` 用 `text=True` 默认按 UTF-8 解码，`taskkill` 在中文系统输出 GBK 会抛 `UnicodeDecodeError`，不需要输出就直接丢 `DEVNULL`；
