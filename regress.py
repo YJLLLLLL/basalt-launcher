@@ -59,9 +59,18 @@ def main():
         a = gui.model_display("qwen4-35b-a3b")
         b = gui.model_display("Qwen4-35B-A3B-NVFP4.basalt")
         checks.append(("名称收敛 原版", a == b, f"{a} | {b}"))
-        c = gui.model_display("qwen4-35b-a3b-uncensored")
+        c = gui.model_display("qwen4-35b-a3b-abliterated")
         d = gui.model_display("Qwen4-35B-A3B-abliterated-NVFP4.basalt")
-        checks.append(("名称收敛 无审查", c == d, f"{c} | {d}"))
+        checks.append(("名称收敛 abliterated", c == d == "Qwen4-35B-A3B-abliterated",
+                       f"{c} | {d}"))
+        # 旧 alias 与新 alias 必须指向同一个模型，否则界面上这模型会占两行
+        e = gui.model_display("qwen4-35b-a3b-uncensored")
+        checks.append(("旧 uncensored 兼容", e == "Qwen4-35B-A3B-abliterated", e))
+        # 无审查版不能被误归成原版（剥离量化后缀时曾把 -abliterated 一起剥掉）
+        checks.append(("abliterated≠原版",
+                       gui.model_display("Qwen4-35B-A3B-abliterated-NVFP4.basalt")
+                       != gui.model_display("Qwen4-35B-A3B-NVFP4.basalt"), ""))
+
         checks.append(("名称 顶栏==列表",
                        gui.model_display("qwen4-35b-a3b") == gui.model_display("Qwen4-35B-A3B"),
                        ""))

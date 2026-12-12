@@ -850,15 +850,17 @@ class Upstream:
 
 # ---------------------------------------------------------------- 模型名称统一
 # 同一个模型在三处出现过三种写法，必须收敛成一处：
-#   alias（API 名，全小写）  qwen4-35b-a3b-uncensored
-#   文档名（首字母大写）      Qwen4-35B-A3B
+#   alias（API 名，全小写）  qwen4-35b-a3b-abliterated
+#   文档名（首字母大写）      Qwen4-35B-A3B-abliterated
 #   文件名（含量化后缀）      Qwen4-35B-A3B-abliterated-NVFP4.basalt
+# 后缀统一用 abliterated：与上游仓库、磁盘文件名完全一致，不再出现
+# uncensored / 无审查版 / abliterated 三个词并存的情况。
 # 规则：一个模型只有一个规范名。别名 → 规范名靠下面的表；
 # 表里没有的（用户自加、引擎新增）就按"大写规范形"兜底生成，保证同样输入永远同样输出。
 _MODEL_DISPLAY = {
     # alias: 规范显示名
     "qwen4-35b-a3b": "Qwen4-35B-A3B",
-    "qwen4-35b-a3b-uncensored": "Qwen4-35B-A3B（无审查版）",
+    "qwen4-35b-a3b-abliterated": "Qwen4-35B-A3B-abliterated",
     "qwen3.8-flash-next": "Qwen3.8-Flash-Next",
     "deepseek-v4.1-flash": "DeepSeek-V4.1-Flash",
     "qwen3.8-27b": "Qwen3.8-27B",
@@ -875,8 +877,11 @@ _MODEL_ALIAS = {v.lower(): k for k, v in _MODEL_DISPLAY.items()}
 _MODEL_ALIAS.update({k.lower(): k for k in _MODEL_DISPLAY})
 # 文件名里会出现文档名+修饰后缀（Qwen4-35B-A3B-abliterated-NVFP4），
 # 这类"带修饰的写法"单独登记，否则归一不到同一行。
-_MODEL_ALIAS["qwen4-35b-a3b-abliterated"] = "qwen4-35b-a3b-uncensored"
-_MODEL_ALIAS["qwen4-35b-a3b-abliterated-nvfp4"] = "qwen4-35b-a3b-uncensored"
+_MODEL_ALIAS["qwen4-35b-a3b-abliterated-nvfp4"] = "qwen4-35b-a3b-abliterated"
+# 历史写法兼容：早期 alias 用过 uncensored，旧配置/旧截图/旧文档里还会出现，
+# 统一映射到新的 abliterated，避免同一个模型在界面上占两行。
+_MODEL_ALIAS["qwen4-35b-a3b-uncensored"] = "qwen4-35b-a3b-abliterated"
+_MODEL_ALIAS["qwen4-35b-a3b（无审查版）"] = "qwen4-35b-a3b-abliterated"
 # 文档清单里的写法不一定等于 alias（glm5next / hy4-flash / gemma4 这些混在一起），
 # 所以把"文档里可能出现的各种写法"也登记进来，否则兜底美化会产出 Gemma-4 / Hy4-Flash
 # 这类与正式名不一致的形状。
@@ -888,7 +893,7 @@ _MODEL_ALIAS.update({
     "ernie-5.5-flash": "ernie55", "ernie 5.5 flash": "ernie55",
     "inkling-2-mini": "inkling2", "inkling 2 mini": "inkling2",
 })
-_MODEL_ALIAS["qwen4-35b-a3b-abliterated-nvfp4"] = "qwen4-35b-a3b-uncensored"
+
 
 
 def _pretty_alias(alias):
@@ -923,8 +928,11 @@ def model_display(alias_or_name):
     key = raw.lower()
     if key in _MODEL_ALIAS:
         return _MODEL_DISPLAY[_MODEL_ALIAS[key]]
-    # 去掉常见量化与版本修饰后重试一次，让 "Qwen4-35B-A3B-NVFP4" 也归一到同一条
-    stripped = re.sub(r"-(nvfp4|int4|int8|q\d\w*|gguf|abliterated)$", "", raw, flags=re.I)
+    # 去掉量化后缀（-NVFP4 / -Q4_K_M 等）后再查一次。
+    # 注意这里绝不能把 -abliterated 一起剥掉：剥了之后
+    # Qwen4-35B-A3B-abliterated 会退化成 Qwen4-35B-A3B，被误认成原版。
+    # abliterated 已经是规范名的一部分，必须保留。
+    stripped = re.sub(r"-(nvfp4|int4|int8|q\d\w*|gguf)$", "", raw, flags=re.I)
     if stripped.lower() != key and stripped.lower() in _MODEL_ALIAS:
         return _MODEL_DISPLAY[_MODEL_ALIAS[stripped.lower()]]
     return _pretty_alias(raw)
@@ -4653,7 +4661,7 @@ class App:
 
     # 模型条目表格的列定义：(配置键, 表头, 逻辑像素宽度)，按顺序分两行排。
     # 第一行是"身份"（别名 + 文件），第二行是"参数"。挤一行放不下：
-    # alias 最长得容下 qwen4-35b-a3b-uncensored、model 最长得容下
+    # alias 最长得容下 qwen4-35b-a3b-abliterated、model 最长得容下
     # models/Qwen4-35B-A3B-abliterated-NVFP4.basalt，两者就占了 580px，
     # 再并上 4 个参数列必然出界；而出界后 alias 后半截被裁，
     # 两行看起来一模一样，用户会以为配置重复了。
@@ -4685,23 +4693,27 @@ class App:
                          anchor="w").pack(side="left")
             return c
 
-        # 表头也分两行，与数据行同宽同序，否则列头和输入框会错位
-        for group in (tuple(c for c in cols if c[0] in self.ENG_MODEL_ROW1),
-                      tuple(c for c in cols if c[0] not in self.ENG_MODEL_ROW1)):
+        # 表头紧贴各自的数据行，而不是两组都堆在最上面。
+        # 原来两组表头连着渲染在表格顶部，视觉上会被读成同一行
+        # （"别名  max-running max-context kv vision"），而 model 标签飘在
+        # 右上角，看起来像列头与输入框完全错位。
+        def hdr_row(keys):
             hdr = tk.Frame(self.eng_models_box, bg=C.CARD)
             hdr.pack(fill="x", pady=(0, P(4)))
-            for _key, label_key, px in group:
+            for key, label_key, px in (c for c in cols if c[0] in keys):
                 text = tr(label_key) if label_key.startswith("eng.") else label_key
                 cell(hdr, px, text)
-            if group and group[0][0] in self.ENG_MODEL_ROW1:
-                # 删除列的表头留空，但占位，保证与数据行对齐
-                tk.Frame(hdr, bg=C.CARD, width=P(self.ENG_DEL_COL_W),
-                         height=P(20)).pack(side="left")
+            return hdr
 
         self.eng_model_rows = []
         for i, m in enumerate(models):
             entries = {}
             # ---- 第一段：别名 + 文件（身份信息），右侧挂删除按钮
+            hdr1 = hdr_row(self.ENG_MODEL_ROW1)
+            # 删除列的表头留空，但占位，保证与数据行对齐
+            tk.Frame(hdr1, bg=C.CARD, width=P(self.ENG_DEL_COL_W),
+                     height=P(20)).pack(side="left")
+
             r1 = tk.Frame(self.eng_models_box, bg=C.CARD)
             r1.pack(fill="x", pady=(0, P(2)))
             for key, _lk, px in (c for c in cols if c[0] in self.ENG_MODEL_ROW1):
@@ -4723,7 +4735,18 @@ class App:
             r2wrap.pack(fill="x", pady=(0, P(4)))
             tk.Frame(r2wrap, bg=C.SEP, width=2, height=P(30)).pack(side="left",
                                                                   padx=(P(6), P(9)))
-            r2 = tk.Frame(r2wrap, bg=C.CARD)
+            r2col = tk.Frame(r2wrap, bg=C.CARD)
+            r2col.pack(side="left", fill="x")
+            # 参数表头只渲染一次（放在第一条模型的参数行前就够了），
+            # 否则每条模型都重复一行 max-running/max-context/kv/vision，
+            # 表格会变得很吵。
+            if i == 0:
+                hdr2 = tk.Frame(r2col, bg=C.CARD)
+                hdr2.pack(fill="x", pady=(0, P(3)))
+                for key, label_key, px in (c for c in cols
+                                           if c[0] not in self.ENG_MODEL_ROW1):
+                    cell(hdr2, px, label_key)
+            r2 = tk.Frame(r2col, bg=C.CARD)
             r2.pack(side="left", fill="x")
             for key, _lk, px in (c for c in cols if c[0] not in self.ENG_MODEL_ROW1):
                 box = self.field(r2, width=px, pad=4)
