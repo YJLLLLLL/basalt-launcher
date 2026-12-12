@@ -411,8 +411,31 @@ STR = {
     "eng.stopFailed": ("停止命令失败：{err}", "Stop command failed: {err}"),
     "models.current": ("当前：{id}", "Current: {id}"),
     "models.none": ("引擎没有返回模型列表", "The engine returned no models"),
-    "models.hint": ("同一引擎同时只加载一个模型；切换会结束当前引擎并启动目标模型。",
-                    "One model is loaded at a time; switching ends the current engine and starts the target."),
+    "models.hint": ("同一引擎同时只加载一个模型。切换时引擎自己换权重（约 19 秒，配置里有两个模型时"
+                    "实测稳定）；若换不动，启动器会重启引擎只加载目标模型（约 25 秒）。"
+                    "开机加载哪个模型，由引擎配置里 models 的第一条决定 —— 点行右边的「设为启动模型」即可改。",
+                    "One model is loaded at a time. A switch swaps the weights in place (~19s, stable with two "
+                    "models configured); if that fails the launcher restarts the engine on the target model "
+                    "(~25s). The model listed first in the engine config is the one loaded at startup — use "
+                    "「boot」 on a row to change that order."),
+    "models.boot": ("设为启动模型", "Set as startup"),
+    "models.bootTag": ("启动时加载", "Loads at startup"),
+    "models.bootAsk": ("把 {m} 设为开机加载的模型？\n\n"
+                       "会改写 {p} 里 models 的顺序（当前文件先备份成 .bak），"
+                       "下次启动引擎生效。现在正在运行的引擎不受影响。",
+                       "Make {m} the model loaded at startup?\n\n"
+                       "This reorders models in {p} (current file is backed up to .bak) and takes effect the "
+                       "next time the engine starts. The running engine is not affected."),
+    "models.bootDone": ("已把 {m} 设为启动模型，下次启动引擎生效", "{m} will load at startup from now on"),
+    "models.bootFail": ("改写配置失败：{e}", "Could not rewrite the config: {e}"),
+    "models.bootNoCfg": ("还没找到 basalt_config.json，无法设置启动模型",
+                         "basalt_config.json not found; cannot set the startup model"),
+    "models.onlyOne": ("引擎配置里只有这一个模型，换回来必须改配置后重启",
+                       "Only one model is configured; switching back needs a config edit and restart"),
+    "models.singleModelNote": ("引擎已按单模型配置重启（只加载 {m}）。原配置共 {n} 个模型，"
+                               "在「模型」页点另一个模型即可切回。",
+                               "Engine restarted on a single-model config ({m}). The original config had {n} "
+                               "models; pick another one on the Models page to switch back."),
     "models.refresh": ("刷新", "Refresh"),
     "models.updated": ("上次刷新 {t}", "Updated {t}"),
     "models.load": ("加载", "Load"),
@@ -424,8 +447,8 @@ STR = {
     "models.busyDone": ("已切换到 {m}", "Switched to {m}"),
     "models.busySlow": ("切换比预期慢（已 {s} 秒），仍在等待引擎响应…",
                         "Taking longer than usual ({s}s), still waiting for the engine…"),
-    "models.restarting": ("引擎无法原地换模型，正在重启引擎并加载目标模型…",
-                          "In-place swap unsupported, restarting the engine with the target model…"),
+    "models.restarting": ("引擎内换模型没成功，正在重启引擎并加载目标模型…",
+                          "In-place swap did not succeed; restarting the engine on the target model…"),
     "models.switchFailed": ("切换到 {m} 失败：请到「引擎」页点「重启」，或查看日志",
                             "Switch to {m} failed: restart the engine from the Engine page, or check the log"),
     "models.failedHint": ("引擎这个模型加载失败了，重试前需要先重启引擎进程",
@@ -2821,7 +2844,7 @@ class App:
         for i, (mid, m, manual) in enumerate(rows):
             if i:
                 tk.Frame(self.models_box, bg=C.SEP, height=1).pack(fill="x")
-            self._model_row(mid, m, manual)
+            self._model_row(mid, m, manual, len(eng_models))
         self._models_flush()
 
     def _models_busy_paint(self):
@@ -2885,7 +2908,7 @@ class App:
         except Exception:
             pass
 
-    def _model_row(self, mid, m, manual):
+    def _model_row(self, mid, m, manual, n_eng=1):
         row = tk.Frame(self.models_box, bg=C.CARD)
         row.pack(fill="x", pady=P(G.S2))
         left = tk.Frame(row, bg=C.CARD)
@@ -2949,6 +2972,98 @@ class App:
             self.btn(right, tr("models.remove"),
                      lambda x=mid: self.model_remove_manual(x), "plain").pack(
                          side="left", padx=(P(G.S2), 0))
+            return
+        # 开机加载哪个模型由配置里 models 的第一条决定，此前只能手改 JSON。
+        # 两个模型以上才给按钮：只有一个时"设为启动"没有意义。
+        if self._boot_model() == mid:
+            # 用带前置圆点的说明徽标，而不是 Chip：Chip 的视觉语言在本界面里
+            # 一直是"状态"（已加载/未加载），而"启动时加载"说的是这台机器的设置
+            # 而非当前状态。混用会让用户以为它和"已加载"是同一类东西，
+            # 甚至把它当成一个能点的按钮 —— 实测第一次就点错了。
+            self._boot_badge(right).pack(side="left", padx=(P(G.S3), 0))
+        elif n_eng > 1:
+            self.btn(right, tr("models.boot"), lambda x=mid: self.model_set_boot(x),
+                     "plain").pack(side="left", padx=(P(G.S2), 0))
+        elif st != "loaded":
+            # 引擎配置里只有这一个模型：点"加载"虽然能成，但之后换不回来
+            # （引擎只认得配置里写着的模型，404 就是 404）。把话说在按钮旁边。
+            tk.Label(right, text=tr("models.onlyOne"), bg=C.CARD, fg=C.TEXT3,
+                     font=F(12)).pack(side="left", padx=(P(G.S2), 0))
+
+    # ---------- 启动模型 ----------
+    def _boot_badge(self, parent):
+        """「启动时加载」徽标：浅灰底 + 实心小圆点，明确表示"这是设置不是状态"。"""
+        txt = tr("models.bootTag")
+        w = tw(txt, 12, "bold") + 26
+        cv = tk.Canvas(parent, bg=C.CARD, highlightthickness=0, bd=0,
+                       width=P(w), height=P(24))
+        hm = P(24) / 2
+        pill(cv, 0, 0, P(w), P(20), C.FILL2)
+        cv.create_oval(P(9), hm - P(3), P(9) + P(6), hm + P(3),
+                       fill=C.INDIGO, outline="")
+        cv.create_text(P(20), hm, text=txt, anchor="w", font=F(12, "bold"), fill=C.TEXT2)
+        return cv
+
+    def _boot_model(self):
+        """返回配置文件里 models[0] 的 alias；读不到返回 ""。"""
+        p = self._cfg_file_path()
+        if not p or not os.path.isfile(p):
+            return ""
+        try:
+            with open(p, encoding="utf-8-sig") as fh:
+                models = (json.loads(self._strip_json_comments(fh.read())).get("models") or [])
+        except Exception:
+            return ""
+        return str((models[0] or {}).get("alias") or "") if models else ""
+
+    def _cfg_file_path(self):
+        return (getattr(self, "eng_cfg_path", None)
+                or (getattr(self, "settings", None) or {}).get("engine_config")
+                or "")
+
+    def model_set_boot(self, mid):
+        """把 mid 在 models[] 里提到第一位 —— 引擎启动时加载第一条。
+
+        只改顺序，不动任何参数；写盘前留 .bak。运行中的引擎不受影响，
+        因为启动模型只在进程起来那一刻被读取。
+        """
+        p = self._cfg_file_path()
+        if not p or not os.path.isfile(p):
+            self.lq.put(("lines", [{"t": time.time(), "src": "gui", "lvl": "error",
+                                    "msg": tr("models.bootNoCfg")}]))
+            return
+        name = model_display(mid) or mid
+        if not mb.askyesno(tr("models.boot"), tr("models.bootAsk", m=name, p=p)):
+            return
+        try:
+            with open(p, encoding="utf-8-sig") as fh:
+                raw = fh.read()
+            cfg = json.loads(self._strip_json_comments(raw))
+            models = cfg.get("models") or []
+            idx = next((i for i, x in enumerate(models) if str(x.get("alias")) == mid), None)
+            if idx is None:
+                raise ValueError(f"no entry with alias={mid}")
+            if idx != 0:
+                models.insert(0, models.pop(idx))
+                cfg["models"] = models
+                with open(p + ".bak", "wb") as g:
+                    g.write(raw.encode("utf-8"))
+                tmp = p + ".tmp"
+                with open(tmp, "w", encoding="utf-8") as fh:
+                    json.dump(cfg, fh, ensure_ascii=False, indent=2)
+                os.replace(tmp, p)
+            # eng_cfg 是引擎页的编辑缓存，磁盘变了要同步，否则引擎页一保存
+            # 就会用旧顺序把磁盘覆盖回去。
+            if getattr(self, "eng_cfg_path", "") == p:
+                self.eng_cfg = cfg
+            self.lq.put(("lines", [{"t": time.time(), "src": "gui", "lvl": "ok",
+                                    "msg": tr("models.bootDone", m=name)}]))
+        except Exception as e:
+            self.lq.put(("lines", [{"t": time.time(), "src": "gui", "lvl": "error",
+                                    "msg": tr("models.bootFail", e=str(e))}]))
+            return
+        self._models_sig = None
+        self._models_draw()
 
     # ---------- 模型操作 ----------
     def model_load(self, mid):
@@ -3183,6 +3298,17 @@ class App:
         self._cfg_override = prev
         if ok:
             self.lq.put(("swdone", model_display(mid) or mid))
+            # 走到这里说明引擎现在只认这一个模型：原来的配置里有几个、现在只剩一个，
+            # 必须告诉用户"再切回去要改配置重启"，否则他会以为按钮坏了。
+            try:
+                with open(cfg_path, "r", encoding="utf-8-sig") as fh:
+                    n_total = len((json.load(fh).get("models") or []))
+            except Exception:
+                n_total = 0
+            if n_total > 1:
+                self.lq.put(("lines", [{"t": time.time(), "src": "gui", "lvl": "warn",
+                                        "msg": tr("models.singleModelNote",
+                                                  m=model_display(mid) or mid, n=n_total)}]))
         return ok
 
     def model_unload(self, mid):
@@ -5526,6 +5652,7 @@ class App:
         self.logtext.tag_configure("src", foreground=C.INDIGO)
         self.logtext.tag_configure("msg", foreground=C.TEXT)
         self.logtext.tag_configure("warn", foreground=C.ORANGE_T)
+        self.logtext.tag_configure("ok", foreground=C.GREEN_T)
         self.logtext.tag_configure("error", foreground=C.RED)
 
     def set_log_filter(self, key):
@@ -5537,7 +5664,7 @@ class App:
         lines = self.logs
         f = self.log_filter
         if f == "warn":
-            lines = [l for l in lines if l.get("lvl") in ("warn", "error")]
+            lines = [l for l in lines if l.get("lvl") in ("warn", "error", "ok")]
         elif f != "all":
             lines = [l for l in lines if l.get("src") == f]
         self.logstat.configure(text=tr("logs.live", n=len(lines)))
