@@ -197,6 +197,10 @@ STR = {
     "top.reading": ("读取中", "Reading"),
     "top.generating": ("生成中", "Generating"),
     "top.queued": ("排队 {n}", "{n} queued"),
+    "banner.off": ("引擎未运行 · 下面显示的是上次连接的数据或空状态。点「引擎」页启动引擎，或检查 upstream 地址。",
+                   "Engine is not running · data below is stale or empty. Start it on the Engine tab, or check the upstream address."),
+    "banner.localOff": ("引擎未运行 · 本机可到「引擎」页启动；其他页面要等引擎起来才有数据。",
+                        "Engine is not running · start it on the Engine tab; other pages will fill in once it is up."),
     "btn.console": ("原生控制台", "Web console"),
     "btn.load": ("加载模型", "Load model"),
     "btn.unload": ("卸载模型", "Unload model"),
@@ -253,6 +257,11 @@ STR = {
     "eng.notRunning": ("本机没有检测到引擎进程", "No engine process found on this machine"),
     "eng.startedByUs": ("由启动器拉起", "Started by the launcher"),
     "eng.foundOnPort": ("端口 {port} 上有引擎在监听", "An engine is listening on port {port}"),
+    "eng.otherOnPort": ("端口 {port} 被其他进程占用：PID {pid} {name}（不会结束它）",
+                        "Port {port} is used by another process: PID {pid} {name} (not touching it)"),
+    "eng.refuseKill": ("PID {pid} ({name}) 不是 Basalt 引擎，为安全起见不会结束它。请先停掉占用端口 {port} 的程序。",
+                       "PID {pid} ({name}) is not a Basalt engine; refusing to kill it. "
+                       "Stop whatever is using port {port} first."),
     "eng.startCmd": ("启动命令", "Start command"),
     "eng.autoCmd": ("（自动：basalt serve --config 配置文件）", "(auto: basalt serve --config <file>)"),
     "eng.watchdog": ("守护脚本", "Watchdog"),
@@ -912,10 +921,54 @@ def _aa_photo(key, wpx, hpx, painter):
     return ph
 
 
+def _aa_corner_tiles(rpx, fill):
+    """生成四块 r×r 圆角角块（左上/右上/左下/右下），来自同一张 2r×2r 圆角图。
+
+    大卡片若整块 4 倍超采样，1500×500 要 ~190ms；四个小角块只要 ~1ms。
+    """
+    key = ("corner", round(rpx, 1), fill)
+    tiles = _AA_CACHE.get(key)
+    if tiles is not None:
+        return tiles
+    D = max(2, round(2 * rpx))
+    im = Image.new("RGBA", (D * AA_SS, D * AA_SS), (0, 0, 0, 0))
+    ImageDraw.Draw(im).rounded_rectangle(
+        [0, 0, D * AA_SS - 1, D * AA_SS - 1], radius=rpx * AA_SS, fill=_rgba(fill))
+    small = im.resize((D, D), Image.LANCZOS)
+    h = max(1, round(rpx))
+    tiles = (
+        ImageTk.PhotoImage(small.crop((0, 0, h, h))),
+        ImageTk.PhotoImage(small.crop((D - h, 0, D, h))),
+        ImageTk.PhotoImage(small.crop((0, D - h, h, D))),
+        ImageTk.PhotoImage(small.crop((D - h, D - h, D, D))),
+    )
+    _AA_CACHE[key] = tiles
+    _AA_ORDER.append(key)
+    if len(_AA_ORDER) > _AA_MAX:
+        _AA_CACHE.pop(_AA_ORDER.pop(0), None)
+    return tiles
+
+
 def aa_rrect(cv, x, y, w, h, r, fill=None, outline=None, ow=1):
-    """抗锯齿圆角矩形（可只描边）。坐标与尺寸为逻辑像素。"""
+    """抗锯齿圆角矩形（可只描边）。坐标与尺寸为逻辑像素。
+
+    大面积纯填充走九宫格（四角贴片 + 中部原生矩形），避免整块超采样拖慢首帧；
+    小尺寸或带描边的仍走整块超采样，保证边缘与描边精确。
+    """
     wpx, hpx = max(1, round(w * S)), max(1, round(h * S))
     rpx = max(0.0, min(r * S, wpx / 2, hpx / 2))
+    if (HAVE_PIL and fill and not outline and rpx >= 2
+            and (wpx > 8 * rpx or hpx > 8 * rpx)):
+        tiles = _aa_corner_tiles(rpx, fill)
+        rr = rpx / S
+        # 中间两条带（直边不需要抗锯齿，原生矩形零成本）
+        cv.create_rectangle(x + rr, y, x + w - rr, y + h, fill=fill, outline="")
+        cv.create_rectangle(x, y + rr, x + w, y + h - rr, fill=fill, outline="")
+        cv.create_image(x, y, image=tiles[0], anchor="nw")
+        cv.create_image(x + w - rr, y, image=tiles[1], anchor="nw")
+        cv.create_image(x, y + h - rr, image=tiles[2], anchor="nw")
+        cv.create_image(x + w - rr, y + h - rr, image=tiles[3], anchor="nw")
+        return
     key = ("rr", wpx, hpx, round(rpx, 1), fill, outline, ow)
 
     def paint(d, ss):
@@ -1836,23 +1889,27 @@ class App:
         # 重建后把缓存的文本放回去
         self._restore_texts()
 
-    def _restore_texts(self):
-        if self.chat_log:
-            self.chattext.configure(state="normal")
-            for tag, text in self.chat_log:
-                self.chattext.insert("end", text, tag)
-            self.chattext.configure(state="disabled")
-            self.chattext.see("end")
-        if self.docs_text:
-            self.docs_text_widget.configure(state="normal")
-            self.docs_text_widget.insert("end", self.docs_text)
-            self.docs_text_widget.configure(state="disabled")
-        if self.tool_out:
-            self.tool_text.configure(state="normal")
-            self.tool_text.insert("end", self.tool_out)
-            self.tool_text.configure(state="disabled")
-        if self.docs_results:
-            self._docs_fill()
+    def _restore_texts(self, page=None):
+        """把缓存的文本放回控件。page 给定时只恢复该页（按需构建用）。"""
+        if page is None or page == "chat":
+            if self.chat_log and hasattr(self, "chattext"):
+                self.chattext.configure(state="normal")
+                for tag, text in self.chat_log:
+                    self.chattext.insert("end", text, tag)
+                self.chattext.configure(state="disabled")
+                self.chattext.see("end")
+        if page is None or page == "docs":
+            if self.docs_text and hasattr(self, "docs_text_widget"):
+                self.docs_text_widget.configure(state="normal")
+                self.docs_text_widget.insert("end", self.docs_text)
+                self.docs_text_widget.configure(state="disabled")
+            if self.docs_results:
+                self._docs_fill()
+        if page is None or page == "tools":
+            if self.tool_out and hasattr(self, "tool_text"):
+                self.tool_text.configure(state="normal")
+                self.tool_text.insert("end", self.tool_out)
+                self.tool_text.configure(state="disabled")
 
     def _save(self, patch):
         """把改动写回配置文件（原子写入）。"""
@@ -1917,6 +1974,14 @@ class App:
         bar.pack(fill="x")
         bar.pack_propagate(False)
         tk.Frame(self.ui, bg=C.SEP, height=1).pack(fill="x")
+        # 引擎未运行时统一提示：告诉用户为何各页是空的，以及下一步怎么做
+        self.offline_bar = tk.Frame(self.ui, bg=mix("#FFFFFF", C.ORANGE, 0.12), height=P(34))
+        self.offline_lbl = tk.Label(
+            self.offline_bar, text="", bg=mix("#FFFFFF", C.ORANGE, 0.12),
+            fg=mix(C.ORANGE, C.TEXT, 0.45), font=F(12), anchor="w", padx=P(G.PAGE))
+        self.offline_lbl.pack(fill="both", expand=True, pady=P(G.S2))
+        self.offline_bar.pack_propagate(False)
+        self.offline_shown = False
 
         self.dot = tk.Canvas(bar, width=P(10), height=P(10), bg=C.CARD, highlightthickness=0)
         self.dot.pack(side="left", padx=(P(G.PAGE), P(10)))
@@ -1953,11 +2018,20 @@ class App:
     def _tabs(self):
         wrap = tk.Frame(self.ui, bg=C.BG)
         wrap.pack(fill="x", padx=P(G.PAGE), pady=(P(G.S3), 0))
-        self.tabs = Seg(wrap, [(k, tr("tab." + k)) for k in self.tab_keys], value=self.tab,
-                        cmd=self.show, h=32, padx=14, font=F(14))
+        font = F(14)
+        labels = [tr("tab." + k) for k in self.tab_keys]
+        # 英文标签更长，13 页时固定 padx=14 会溢出窗口；按可用宽度收缩间距
+        avail = max(320, self.root.winfo_width() / S - 2 * G.PAGE)
+        text_w = sum(_text_w(s, font) for s in labels)
+        padx = 14
+        if text_w + len(labels) * 2 * padx > avail:
+            padx = max(4, int((avail - text_w) / (2 * len(labels))))
+        self.tabs = Seg(wrap, list(zip(self.tab_keys, labels)), value=self.tab,
+                        cmd=self.show, h=32, padx=padx, font=font)
         self.tabs.pack(side="left")
 
     def show(self, key):
+        self._ensure_page(key)
         self.tab = key
         self.tabs.set_value(key)
         for k, p in self.pages.items():
@@ -1989,24 +2063,32 @@ class App:
             self._tools_models()
 
     # ---------- 页面骨架 ----------
+    # 页面按需构建：启动时只建首页，切到某页时才构建它。
+    # 13 页全建要 ~1.3s，而多数页用户一次都不打开。
+    PAGE_BUILDERS = {
+        "ov": "_page_canvas", "slots": "_page_slots", "hw": "_page_canvas",
+        "models": "_page_models", "lib": "_page_lib", "svc": "_page_svc",
+        "eng": "_page_eng", "req": "_page_req", "logs": "_page_logs",
+        "chat": "_page_chat", "bench": "_page_bench", "docs": "_page_docs",
+        "tools": "_page_tools",
+    }
+
     def _pages(self):
         self.pages = {}
+        self._built_pages = set()
         for key in self.tab_keys:
             self.pages[key] = tk.Frame(self.ui, bg=C.BG)
-        self._page_canvas("ov")
-        self._page_slots()
-        self._page_canvas("hw")
-        self._page_models()
-        self._page_lib()
-        self._page_svc()
-        if self.local:
-            self._page_eng()
-        self._page_req()
-        self._page_logs()
-        self._page_chat()
-        self._page_bench()
-        self._page_docs()
-        self._page_tools()
+
+    def _ensure_page(self, key):
+        """首次切到某页时构建它的控件；重复调用无副作用。"""
+        if key in self._built_pages:
+            return
+        builder = getattr(self, self.PAGE_BUILDERS.get(key, "_page_canvas"), None)
+        if builder is None:
+            return
+        self._built_pages.add(key)
+        builder(key) if key in ("ov", "hw") else builder()
+        self._restore_texts(key)
 
     def _page_canvas(self, key):
         self._make_canvas(self.pages[key], key)
@@ -2892,8 +2974,26 @@ class App:
                 pass
         self.eng_files = sorted(files, key=lambda x: x["name"].lower())
 
+    # 只有这些名字才允许被「停止引擎」结束。占端口的可能是任意系统服务
+    # （例如 svchost.exe），误杀会让整台服务器出问题。
+    _ENGINE_PROC_NAMES = ("basalt", "basalt-server", "basalt-server.exe")
+
+    @classmethod
+    def _looks_like_engine(cls, name):
+        n = (name or "").strip().strip('"').lower()
+        if not n:
+            return False
+        base = os.path.splitext(os.path.basename(n))[0]
+        return any(base == k.lower() or base.startswith(k.lower() + "-")
+                   for k in cls._ENGINE_PROC_NAMES)
+
     def eng_port_pid(self):
-        """按监听端口找引擎进程（Windows 用 netstat）。"""
+        """按监听端口找进程（Windows 用 netstat）。
+
+        返回 dict 含 pid / name / port / is_engine。端口必须精确匹配，
+        不用子串（":1" 会误匹配 ":18080"）。非引擎进程也会返回，但
+        is_engine=False，界面只提示、不会结束它。
+        """
         if sys.platform != "win32":
             return None
         try:
@@ -2905,19 +3005,34 @@ class App:
                                  errors="replace", timeout=10).stdout
         except Exception:
             return None
+        now = time.time()
+        cached = getattr(self, "_port_pid_cache", None)
+        if cached and cached[0] == port and now - cached[1] < 2.0:
+            return cached[2]
+        needle = f":{port}"
         for line in out.splitlines():
-            if f":{port}" in line and "LISTENING" in line.upper():
-                parts = line.split()
-                if parts and parts[-1].isdigit():
-                    pid = int(parts[-1])
-                    name = ""
-                    try:
-                        r = subprocess.run(["tasklist", "/FI", f"PID eq {pid}", "/FO", "CSV", "/NH"],
-                                           capture_output=True, text=True, errors="replace", timeout=8)
-                        name = (r.stdout or "").strip().split(",")[0].strip('"')
-                    except Exception:
-                        pass
-                    return {"pid": pid, "name": name, "port": port}
+            parts = line.split()
+            if len(parts) < 5 or "LISTENING" not in line.upper():
+                continue
+            # netstat -ano: Proto / Local Address / Foreign / State / PID
+            local = parts[1]
+            if not local.endswith(needle):
+                continue
+            if not parts[-1].isdigit():
+                continue
+            pid = int(parts[-1])
+            name = ""
+            try:
+                r = subprocess.run(["tasklist", "/FI", f"PID eq {pid}", "/FO", "CSV", "/NH"],
+                                   capture_output=True, text=True, errors="replace", timeout=8)
+                name = (r.stdout or "").strip().split(",")[0].strip('"')
+            except Exception:
+                pass
+            result = {"pid": pid, "name": name, "port": port,
+                      "is_engine": self._looks_like_engine(name)}
+            self._port_pid_cache = (port, now, result)
+            return result
+        self._port_pid_cache = (port, now, None)
         return None
 
     def _eng_log(self, msg, lvl="info"):
@@ -2926,6 +3041,11 @@ class App:
     def eng_kill_port_pid(self):
         info = self.eng_port_pid()
         if not info:
+            return False
+        if not info.get("is_engine"):
+            # 端口被别的进程占用时绝不 taskkill（可能是 svchost / 系统服务）
+            self._eng_log(tr("eng.refuseKill", pid=info["pid"],
+                             name=info["name"] or "?", port=info["port"]), "warn")
             return False
         self._eng_log(tr("eng.killPid", pid=info["pid"], name=info["name"] or "?"))
         try:
@@ -3092,9 +3212,12 @@ class App:
         lines = []
         if self.engine_alive():
             lines.append(f"{tr('eng.startedByUs')}  PID {self.engine_proc.pid}")
-        elif info:
+        elif info and info.get("is_engine"):
             lines.append(f"{tr('eng.foundOnPort', port=info['port'])}  PID {info['pid']}  "
                          f"{info['name'] or ''}")
+        elif info:
+            lines.append(tr("eng.otherOnPort", port=info["port"], pid=info["pid"],
+                            name=info["name"] or "?"))
         else:
             lines.append(tr("eng.notRunning"))
         lines.append(f"{tr('eng.startCmd')}: {self.engine_cmd or tr('eng.autoCmd')}")
@@ -4643,10 +4766,20 @@ class App:
                 time.sleep(2)
 
     def _watchdog(self):
-        if not self.connected and self.M is None:
+        offline = not self.connected and self.M is None
+        if offline:
             self.stline.configure(text=tr("top.unreachable", url=self.up.base))
             self._dot("err")
         self._sync_engine_btns()
+        # 未运行提示条：只在状态变化时 pack/unpack，避免每 1.5 秒重排屏幕
+        if offline != self.offline_shown and hasattr(self, "tabs"):
+            self.offline_shown = offline
+            if offline:
+                key = "banner.localOff" if self.local else "banner.off"
+                self.offline_lbl.configure(text=tr(key))
+                self.offline_bar.pack(fill="x", before=self.tabs.master)
+            else:
+                self.offline_bar.pack_forget()
         self.root.after(1500, self._watchdog)
 
     def _pump(self):
@@ -4779,6 +4912,7 @@ class App:
     def engine_start(self):
         if not self.engine_cmd or self.engine_alive():
             return
+        self._port_pid_cache = None
         self.engine_state = "starting"
         self._eng_log(tr("eng.starting", cmd=self.engine_cmd))
         try:
@@ -4832,6 +4966,7 @@ class App:
                       "info" if (code == 0 or stopped) else "warn")
 
     def engine_stop(self):
+        self._port_pid_cache = None
         if self.engine_stop_cmd:
             self._eng_log(tr("eng.stopping", cmd=self.engine_stop_cmd))
             threading.Thread(target=self._run_stop_cmd, daemon=True).start()
@@ -4882,11 +5017,13 @@ class App:
         self.engine_state = "idle"
 
     def _sync_engine_btns(self):
-        if not self.engine_cmd:
-            return
-        alive = self.engine_alive()
+        # 自动推导的命令也算可用（引擎页会显示推导结果）
+        can_start = bool(self.engine_cmd or (getattr(self, "eng_exe", "")
+                                             and self.eng_cfg_path))
+        alive = self.engine_alive() or bool(
+            (self.eng_port_pid() or {}).get("is_engine"))
         try:
-            self.b_eng_start.set_enabled(not alive)
+            self.b_eng_start.set_enabled(can_start and not alive)
             self.b_eng_stop.set_enabled(alive or bool(self.engine_stop_cmd))
         except Exception:
             pass
