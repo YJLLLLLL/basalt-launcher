@@ -4966,20 +4966,25 @@ class App:
             lines.append(f"{tr('eng.startCmd')}: {shown}")
         else:
             lines.append(f"{tr('eng.startCmd')}: {err or tr('eng.noStartCmd')}")
-        # 当前实际加载的模型（以引擎 /v1/models 为准）
-        try:
-            d = self.up.get_json("/v1/models", timeout=3)
-            lst = d.get("data") or d.get("models") or []
-            lod = next((x for x in lst if (x.get("status") or {}).get("value") == "loaded"), None)
-            if lod:
-                ctx = lod.get("context_length") or (lod.get("meta") or {}).get("n_ctx") or 0
-                lines.append(tr("eng.nowLoaded",
-                                m=model_display(lod.get("id")) or lod.get("id"),
-                                ctx=f"{int(ctx):,}" if ctx else "?"))
-            else:
-                lines.append(tr("eng.nowLoadedNone"))
-        except Exception:
-            pass
+        # 当前实际加载的模型：读后台轮询线程已经拿到的快照，不在 UI 线程发请求。
+        #
+        # 这一行原来是 self.up.get_json("/v1/models", timeout=3)，实测代价极大：
+        # 引擎在加载权重时 CPU 全占，一次请求能挂满 3 秒超时；而 _watchdog 每 2 秒
+        # 又会调一次本方法 —— 结果是"停在引擎页就一直卡"，点进这一页也要等 4.5~6.6 秒
+        # （cProfile: 6.6s 里 5.99s 在 urllib.request.open）。
+        # 模型列表本来就是 _poll 线程每 1.5 秒刷一次写进 self.M 的，这里直接读它，
+        # 既不丢信息，也不阻塞界面。
+        lst = ((self.M or {}).get("models") or [])
+        lod = next((x for x in lst if (x.get("status") or {}).get("value") == "loaded"), None)
+        if lod:
+            ctx = lod.get("context_length") or (lod.get("meta") or {}).get("n_ctx") or 0
+            lines.append(tr("eng.nowLoaded",
+                            m=model_display(lod.get("id")) or lod.get("id"),
+                            ctx=f"{int(ctx):,}" if ctx else "?"))
+        elif self.M:
+            # 快照拿到了但里面没有 loaded 的模型：这是真实状态（全部未加载），
+            # 可以说。快照本身还没有（引擎刚起来）时不要下结论，留空让别处去说。
+            lines.append(tr("eng.nowLoadedNone"))
         if self.watchdog_stop_cmd:
             # 只说"守护脚本: 路径"看不出这行是干嘛的，也看不出它现在是否在工作。
             # 写清楚：这是"外部自动拉起引擎的脚本"，以及"本机没启用"。
@@ -7088,11 +7093,17 @@ class App:
                             stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
                             text=True, errors="replace", bufsize=1)
             if sys.platform == "win32":
-                # 必须让引擎脱离启动器的进程组，否则关掉界面时 Windows 会把
-                # 引擎一起带走：用户以为"启动器只是看一眼状态"，结果关窗即断服务。
-                # CREATE_NEW_PROCESS_GROUP(0x200) 让它不接收本组 Ctrl 信号；
-                # DETACHED_PROCESS(0x8) 让它不继承父控制台，界面关掉也照常跑。
-                popen_kw["creationflags"] = 0x00000200 | 0x00000008
+                # CREATE_NO_WINDOW(0x08000000) 而不是 DETACHED_PROCESS：
+                #
+                # DETACHED_PROCESS(0x8) 的问题是，控制台程序的 stdout 只要"没有有效的
+                # 标准句柄"，Windows 就会给这个子进程新开一个控制台窗口 —— 也就是用户
+                # 看到的那个黑框（里面滚着引擎日志）。它和"输出走管道"是冲突的：
+                # 要么新开窗口，要么输出丢掉，没有第三种。
+                #
+                # CREATE_NO_WINDOW 给的是"有标准句柄、但没有窗口"的控制台，
+                # 输出能正常进 PIPE（日志页因此有内容），屏幕上不出现黑框。
+                # 同时保留 CREATE_NEW_PROCESS_GROUP，关掉启动器时引擎不跟着退出。
+                popen_kw["creationflags"] = 0x00000200 | 0x08000000
             # 一律直接起 exe，不过 shell：
             #   - 没有 cmd.exe 这层，避免 bat 编码问题；
             #   - terminate/taskkill 能精确命中引擎本身。
