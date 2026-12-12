@@ -37,3 +37,11 @@ _shots/
 .vscode/
 .DS_Store
 Thumbs.db
+
+# 临时诊断脚本与截图（不属于产品）
+_probe/
+probe_out.txt
+_shots/
+_probe_health.py
+_exe_run.py
+_src_start.py
