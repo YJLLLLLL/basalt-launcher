@@ -30,6 +30,7 @@ _*.txt
 _*.py
 _*.bmp
 _*.png
+_shots/
 
 # 编辑器与系统
 .idea/
