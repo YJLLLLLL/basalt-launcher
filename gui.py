@@ -201,6 +201,57 @@ STR = {
     "tab.slots": ("槽位", "Slots"),
     "tab.hw": ("硬件", "Hardware"),
     "tab.models": ("模型", "Models"),
+    "tab.svc": ("服务", "Service"),
+    "svc.status": ("服务状态", "Service status"),
+    "svc.runtime": ("运行时", "Runtime"),
+    "svc.today": ("今日 API", "Today's API"),
+    "svc.connect": ("接入指南", "Connect your tools"),
+    "svc.engine": ("引擎进程", "Engine process"),
+    "svc.loading": ("加载中 {p}%", "Loading {p}%"),
+    "svc.reading": ("读取提示词", "Reading prompt"),
+    "svc.ready": ("就绪", "Ready"),
+    "svc.asleep": ("休眠", "Asleep"),
+    "svc.unloaded": ("未加载模型", "No model loaded"),
+    "svc.uptime": ("已运行 {t}", "Up {t}"),
+    "svc.requests": ("请求", "Requests"),
+    "svc.success": ("成功率", "Success"),
+    "svc.tokensIn": ("输入 token", "Input tokens"),
+    "svc.tokensOut": ("输出 token", "Output tokens"),
+    "svc.failed": ("失败", "Failed"),
+    "svc.avgSpeed": ("平均生成", "Avg speed"),
+    "svc.ttft": ("首字 p50", "TTFT p50"),
+    "svc.noData": ("暂无数据", "No data yet"),
+    "svc.copy": ("复制", "Copy"),
+    "svc.copied": ("已复制", "Copied"),
+    "svc.apiKeySet": ("已设置（界面不显示明文）", "Set (never shown)"),
+    "svc.apiKeyUnset": ("未设置", "Not set"),
+    "svc.example": ("示例", "Example"),
+    "svc.localOnly": ("引擎在远程服务器上：启动器只能启停本机引擎。远程启停请在服务器上操作，或等待 SSH 控制通道。",
+                      "The engine runs on a remote server: the launcher can only start/stop a local engine."),
+    "svc.noCmd": ("未配置 engine_cmd，顶栏不会出现启停按钮。", "engine_cmd is not configured."),
+    "svc.k.conc": ("并发", "Concurrency"),
+    "svc.k.ctx": ("上下文", "Context"),
+    "svc.k.elastic": ("弹性 KV 上限", "Elastic KV"),
+    "svc.k.vision": ("图像输入", "Vision"),
+    "svc.k.struct": ("结构化输出", "Structured output"),
+    "svc.k.dialects": ("协议", "Dialects"),
+    "svc.k.cache": ("缓存上限", "Cache max"),
+    "svc.k.last": ("上次计时", "Last timings"),
+    "svc.k.draft": ("草稿接受率", "Draft accept"),
+    "svc.queued": ("排队", "queued"),
+    "svc.preempted": ("抢占", "preempted"),
+    "svc.enabled": ("已启用", "Enabled"),
+    "svc.disabled": ("未启用", "Disabled"),
+    "svc.available": ("可用", "available"),
+    "svc.constrained": ("约束解码", "constrained"),
+    "svc.read": ("读", "read"),
+    "svc.write": ("写", "write"),
+    "svc.state": ("状态", "State"),
+    "svc.st.idle": ("未运行", "Not running"),
+    "svc.st.starting": ("启动中", "Starting"),
+    "svc.st.running": ("运行中", "Running"),
+    "svc.st.stopping": ("停止中", "Stopping"),
+    "svc.st.failed": ("启动失败", "Failed"),
     "btn.models": ("模型", "Models"),
     "btn.engineStart": ("启动引擎", "Start engine"),
     "btn.engineStop": ("停止引擎", "Stop engine"),
@@ -660,6 +711,23 @@ def mib(m):
 def hms(t):
     d = time.localtime(t)
     return f"{d.tm_hour:02d}:{d.tm_min:02d}:{d.tm_sec:02d}"
+
+
+def dur(seconds):
+    """时长 → 「3 天 4 小时」「12 分 5 秒」这样的可读写法。"""
+    if not isinstance(seconds, (int, float)) or seconds < 0:
+        return "–"
+    s = int(seconds)
+    d, s = divmod(s, 86400)
+    h, s = divmod(s, 3600)
+    m, s = divmod(s, 60)
+    if d:
+        return f"{d} 天 {h} 小时"
+    if h:
+        return f"{h} 小时 {m} 分"
+    if m:
+        return f"{m} 分 {s} 秒"
+    return f"{s} 秒"
 
 
 def state_reading(live):
@@ -1528,7 +1596,7 @@ def bench_row(fid, T):
             "len": sp["len"] if sp else None, "est": T["est"]}
 
 
-TAB_KEYS = ("ov", "slots", "hw", "models", "req", "logs", "chat", "bench", "docs", "tools")
+TAB_KEYS = ("ov", "slots", "hw", "models", "svc", "req", "logs", "chat", "bench", "docs", "tools")
 
 
 # ---------------------------------------------------------------- 主程序
@@ -1543,6 +1611,9 @@ class App:
         self.lq = queue.Queue()
         self.mq = queue.Queue()
         self.dq = queue.Queue()
+        self.sq = queue.Queue()          # /v1/status 与 /health
+        self.S_status = None
+        self.S_health = None
         self.stop = threading.Event()
         self.tab = tab if tab in TAB_KEYS else "ov"
         self.last_draw = 0
@@ -1609,6 +1680,7 @@ class App:
         threading.Thread(target=self._state_reader, daemon=True).start()
         threading.Thread(target=self._log_reader, daemon=True).start()
         threading.Thread(target=self._mon_loop, daemon=True).start()
+        threading.Thread(target=self._svc_loop, daemon=True).start()
         self.root.after(120, self._pump)
         self.root.after(1000, self._watchdog)
 
@@ -1762,6 +1834,8 @@ class App:
         if key == "models":
             self._models_sig = None
             self._models_draw()
+        elif key == "svc":
+            self._svc_refresh()
         elif key == "req":
             self._mon_draw_list()
         elif key == "bench":
@@ -1778,6 +1852,7 @@ class App:
         self._page_slots()
         self._page_canvas("hw")
         self._page_models()
+        self._page_svc()
         self._page_req()
         self._page_logs()
         self._page_chat()
@@ -2101,6 +2176,274 @@ class App:
                               h=28, padx=10, font=F(12))
         self.effort_seg.pack(side="left", padx=(P(G.S2), 0))
 
+    # ---------- 服务页 ----------
+    def _svc_loop(self):
+        """轮询 /v1/status 与 /health：服务状态、并发、上下文、加载进度。"""
+        while not self.stop.is_set():
+            for kind, path in (("status", "/v1/status"), ("health", "/health")):
+                try:
+                    self.sq.put((kind, self.up.get_json(path, timeout=12)))
+                except Exception as e:
+                    self.sq.put((kind, {"__error__": str(e)}))
+            self.stop.wait(3.0)
+
+    def _page_svc(self):
+        f = self.pages["svc"]
+        cv = tk.Canvas(f, bg=C.BG, highlightthickness=0, width=1, height=1)
+        sb = ttk.Scrollbar(f, orient="vertical", command=cv.yview)
+        cv.configure(yscrollcommand=sb.set)
+        cv.pack(side="left", fill="both", expand=True)
+        sb.pack(side="right", fill="y")
+        inner = tk.Frame(cv, bg=C.BG)
+        win = cv.create_window((0, 0), window=inner, anchor="nw")
+        inner.bind("<Configure>", lambda e: cv.configure(scrollregion=cv.bbox("all")))
+        cv.bind("<Configure>", lambda e: cv.itemconfigure(win, width=e.width))
+        cv.bind("<MouseWheel>", lambda e: cv.yview_scroll(-int(e.delta / 40), "units"))
+
+        def section(title, sub=None):
+            box = RCard(inner)
+            box.pack(fill="x", pady=(0, P(G.S3)))
+            head = tk.Frame(box.inner, bg=C.CARD)
+            head.pack(fill="x", pady=(0, P(G.S2)))
+            tk.Label(head, text=title, bg=C.CARD, fg=C.TEXT, font=F(17, "bold"),
+                     anchor="w").pack(side="left")
+            if sub:
+                tk.Label(head, text=sub, bg=C.CARD, fg=C.TEXT3, font=F(12),
+                         anchor="w").pack(side="left", padx=(P(G.S2), 0))
+            tk.Frame(box.inner, bg=C.SEP, height=1).pack(fill="x", pady=(0, P(G.S3)))
+            return box.inner
+
+        def kv_grid(parent, cols=2):
+            grid = tk.Frame(parent, bg=C.CARD)
+            grid.pack(fill="x")
+            for c in range(cols):
+                grid.grid_columnconfigure(c, weight=1, uniform="kv")
+            return grid
+
+        def kv(parent, r, c, key):
+            cell = tk.Frame(parent, bg=C.CARD)
+            cell.grid(row=r, column=c, sticky="w", padx=(0, P(G.S3)), pady=(0, P(G.S2)))
+            tk.Label(cell, text=key, bg=C.CARD, fg=C.TEXT2, font=F(12), anchor="w").pack(anchor="w")
+            val = tk.Label(cell, text="–", bg=C.CARD, fg=C.TEXT, font=F(14), anchor="w")
+            val.pack(anchor="w")
+            return val
+
+        # 1) 服务状态
+        s1 = section(tr("svc.status"))
+        row = tk.Frame(s1, bg=C.CARD)
+        row.pack(fill="x", pady=(0, P(G.S2)))
+        self.svc_chip_box = tk.Frame(row, bg=C.CARD)
+        self.svc_chip_box.pack(side="left")
+        self.svc_head = tk.Label(row, text="–", bg=C.CARD, fg=C.TEXT, font=F(20, "bold"), anchor="w")
+        self.svc_head.pack(side="left", padx=(P(G.S2), 0))
+        self.svc_up = tk.Label(row, text="", bg=C.CARD, fg=C.TEXT2, font=F(13), anchor="w")
+        self.svc_up.pack(side="left", padx=(P(G.S3), 0))
+        self.svc_prog = tk.Label(s1, text="", bg=C.CARD, fg=C.TEXT2, font=F(13), anchor="w")
+        self.svc_prog.pack(fill="x")
+
+        # 2) 运行时
+        s2 = section(tr("svc.runtime"))
+        g2 = kv_grid(s2, 3)
+        self.svc_kv = {
+            "conc": kv(g2, 0, 0, tr("svc.k.conc")),
+            "ctx": kv(g2, 0, 1, tr("svc.k.ctx")),
+            "elastic": kv(g2, 0, 2, tr("svc.k.elastic")),
+            "vision": kv(g2, 1, 0, tr("svc.k.vision")),
+            "struct": kv(g2, 1, 1, tr("svc.k.struct")),
+            "dialects": kv(g2, 1, 2, tr("svc.k.dialects")),
+            "cache": kv(g2, 2, 0, tr("svc.k.cache")),
+            "last": kv(g2, 2, 1, tr("svc.k.last")),
+            "draft": kv(g2, 2, 2, tr("svc.k.draft")),
+        }
+
+        # 3) 今日 API
+        s3 = section(tr("svc.today"))
+        g3 = kv_grid(s3, 3)
+        self.svc_today = {
+            "requests": kv(g3, 0, 0, tr("svc.requests")),
+            "success": kv(g3, 0, 1, tr("svc.success")),
+            "failed": kv(g3, 0, 2, tr("svc.failed")),
+            "in": kv(g3, 1, 0, tr("svc.tokensIn")),
+            "out": kv(g3, 1, 1, tr("svc.tokensOut")),
+            "speed": kv(g3, 1, 2, tr("svc.avgSpeed")),
+        }
+        self.svc_today_note = tk.Label(s3, text="", bg=C.CARD, fg=C.TEXT3, font=F(12), anchor="w")
+        self.svc_today_note.pack(fill="x", pady=(P(G.S2), 0))
+
+        # 4) 接入指南
+        s4 = section(tr("svc.connect"))
+        self.svc_urls = {}
+        for name, path in (("OpenAI", "/v1"), ("Anthropic", "/v1/messages"),
+                           ("Responses", "/v1/responses")):
+            r = tk.Frame(s4, bg=C.CARD)
+            r.pack(fill="x", pady=(0, P(G.S2)))
+            tk.Label(r, text=name, bg=C.CARD, fg=C.TEXT2, font=F(13), width=11,
+                     anchor="w").pack(side="left")
+            val = tk.Label(r, text="", bg=C.CARD, fg=C.TEXT, font=F(13, mono=True), anchor="w")
+            val.pack(side="left", fill="x", expand=True)
+            self.btn(r, tr("svc.copy"),
+                     lambda p=path: self._copy(self.up.base + p), "plain").pack(side="right")
+            self.svc_urls[name] = val
+        keyrow = tk.Frame(s4, bg=C.CARD)
+        keyrow.pack(fill="x", pady=(P(G.S2), 0))
+        tk.Label(keyrow, text="API key", bg=C.CARD, fg=C.TEXT2, font=F(13), width=11,
+                 anchor="w").pack(side="left")
+        self.svc_key = tk.Label(keyrow, text="–", bg=C.CARD, fg=C.TEXT, font=F(13), anchor="w")
+        self.svc_key.pack(side="left")
+        self.svc_curl = tk.Label(s4, text="", bg=C.CARD, fg=C.TEXT3, font=F(12, mono=True),
+                                 anchor="w", justify="left", wraplength=P(820))
+        self.svc_curl.pack(fill="x", pady=(P(G.S2), 0))
+
+        # 5) 引擎进程
+        s5 = section(tr("svc.engine"))
+        self.svc_eng = tk.Label(s5, text="", bg=C.CARD, fg=C.TEXT2, font=F(13), anchor="w",
+                                justify="left", wraplength=P(820))
+        self.svc_eng.pack(fill="x")
+        erow = tk.Frame(s5, bg=C.CARD)
+        erow.pack(fill="x", pady=(P(G.S2), 0))
+        if self.engine_cmd:
+            self.btn(erow, tr("btn.engineStart"), self.engine_start, "secondary").pack(side="left")
+            self.btn(erow, tr("btn.engineStop"), self.engine_stop, "danger").pack(
+                side="left", padx=(P(G.S2), 0))
+        self._svc_refresh()
+
+    def _copy(self, text):
+        try:
+            self.root.clipboard_clear()
+            self.root.clipboard_append(text)
+            self.stline.configure(text=tr("svc.copied") + " · " + text)
+        except Exception:
+            pass
+
+    def _svc_today_stats(self):
+        """从 monitor 记录聚合今日（本地零点起）统计。"""
+        lt = time.localtime()
+        midnight = time.mktime((lt.tm_year, lt.tm_mon, lt.tm_mday, 0, 0, 0, 0, 0, -1))
+        rows = [r for r in (self.mon or []) if (r.get("started_at") or 0) >= midnight]
+        if not rows:
+            return None
+        ok = [r for r in rows if not r.get("error")
+              and (r.get("http_status") or 200) < 400
+              and r.get("state") in ("completed", "done", "finished")]
+        bad = [r for r in rows if r.get("error") or (r.get("http_status") or 0) >= 400]
+        tin = sum(((r.get("usage") or {}).get("prompt_tokens") or 0) for r in rows)
+        tout = sum(((r.get("usage") or {}).get("completion_tokens") or 0) for r in rows)
+        speeds = [((r.get("timings") or {}).get("predicted_per_second") or 0) for r in ok]
+        speeds = [s for s in speeds if s > 0]
+        ttfts = sorted((r.get("first_token_s") or 0) for r in ok if r.get("first_token_s"))
+        p50 = ttfts[len(ttfts) // 2] if ttfts else 0
+        return {
+            "n": len(rows), "ok": len(ok), "bad": len(bad),
+            "rate": (len(ok) / len(rows) * 100) if rows else 0,
+            "in": tin, "out": tout,
+            "speed": (sum(speeds) / len(speeds)) if speeds else 0,
+            "ttft": p50,
+        }
+
+    def _svc_refresh(self):
+        if not hasattr(self, "svc_head"):
+            return
+        st, hl = self.S_status or {}, self.S_health or {}
+        live = ((self.M or {}).get("live") or {})
+        loaded = st.get("loaded", hl.get("loaded"))
+        loading = st.get("loading", hl.get("loading"))
+        asleep = st.get("asleep")
+        pct = hl.get("percent")
+
+        # 状态胶囊
+        for w in self.svc_chip_box.winfo_children():
+            w.destroy()
+        if loading:
+            col, word = C.ORANGE, tr("top.loading")
+        elif asleep:
+            col, word = C.PURPLE, tr("svc.asleep")
+        elif loaded:
+            col, word = C.GREEN, tr("svc.ready")
+        else:
+            col, word = C.GRAY, tr("svc.unloaded")
+        Chip(self.svc_chip_box, word, col).pack(side="left")
+
+        model = st.get("model") or hl.get("model") or tr("top.nomodel")
+        self.svc_head.configure(text=f"{model}  ·  {st.get('engine') or '–'}")
+        up_s = st.get("uptime_s")
+        self.svc_up.configure(text=tr("svc.uptime", t=dur(up_s)) if up_s else "")
+
+        # 进度：加载百分比，或读取提示词的实时进度
+        if loading and pct is not None:
+            self.svc_prog.configure(text=tr("svc.loading", p=round(pct)))
+        elif live.get("state") == "reading" or live.get("phase") == "prefill":
+            pt = live.get("prompt_tokens") or 0
+            ctx = st.get("cache_max_tokens") or hl.get("max_context") or 0
+            pct2 = (pt / ctx * 100) if ctx else 0
+            self.svc_prog.configure(
+                text=f"{tr('svc.reading')}  {kt(pt)}" + (f" / {kt(ctx)}  ({pct2:.0f}%)" if ctx else ""))
+        elif live.get("state") == "generating":
+            self.svc_prog.configure(
+                text=f"{tr('top.generating')}  {num(live.get('tok_s'), 1)} tok/s  ·  "
+                     f"{kt(live.get('generated') or 0)} tok  ·  {num(live.get('elapsed_s'), 1)} s")
+        else:
+            self.svc_prog.configure(text="")
+
+        con = st.get("concurrency") or {}
+        self.svc_kv["conc"].configure(
+            text=f"{con.get('running', 0)} / {con.get('serving', '–')}  ·  "
+                 f"{tr('svc.queued')} {con.get('queued', 0)}  ·  "
+                 f"{tr('svc.preempted')} {con.get('preempted', 0)}")
+        ctx = st.get("context") or {}
+        self.svc_kv["ctx"].configure(text=f"{kt(ctx.get('native') or 0)}  (max {kt(ctx.get('max_positions') or 0)})")
+        self.svc_kv["elastic"].configure(text=kt(ctx.get("elastic_kv_ceiling") or 0))
+        vis = st.get("vision") or {}
+        self.svc_kv["vision"].configure(
+            text=(tr("svc.enabled") if vis.get("enabled") else tr("svc.disabled")) +
+                 (f"（{tr('svc.available')}）" if vis.get("available") else ""))
+        so = st.get("structured_output") or {}
+        self.svc_kv["struct"].configure(
+            text=f"{so.get('method') or '–'}" +
+                 (f"  ·  {tr('svc.constrained')}" if so.get("constrained_decoding") else ""))
+        self.svc_kv["dialects"].configure(text="  ".join(st.get("dialects") or []) or "–")
+        self.svc_kv["cache"].configure(text=kt(st.get("cache_max_tokens") or 0))
+        lt = st.get("last_timings") or {}
+        self.svc_kv["last"].configure(
+            text=f"{tr('svc.read')} {num(lt.get('prompt_per_second'), 0)} tok/s  ·  "
+                 f"{tr('svc.write')} {num(lt.get('predicted_per_second'), 1)} tok/s")
+        dn, da = lt.get("draft_n") or 0, lt.get("draft_n_accepted") or 0
+        self.svc_kv["draft"].configure(text=f"{round(da / dn * 100)}%  ({da}/{dn})" if dn else "–")
+
+        # 今日统计
+        t = self._svc_today_stats()
+        if t:
+            self.svc_today["requests"].configure(text=str(t["n"]))
+            self.svc_today["success"].configure(text=f"{t['rate']:.0f}%")
+            self.svc_today["failed"].configure(text=str(t["bad"]))
+            self.svc_today["in"].configure(text=kt(t["in"]))
+            self.svc_today["out"].configure(text=kt(t["out"]))
+            self.svc_today["speed"].configure(text=f"{t['speed']:.1f} tok/s")
+            self.svc_today_note.configure(text=f"{tr('svc.ttft')}  {t['ttft']:.2f} s")
+        else:
+            for k in self.svc_today:
+                self.svc_today[k].configure(text="–")
+            self.svc_today_note.configure(text=tr("svc.noData"))
+
+        # 接入指南
+        for name, path in (("OpenAI", "/v1"), ("Anthropic", "/v1/messages"),
+                           ("Responses", "/v1/responses")):
+            self.svc_urls[name].configure(text=self.up.base + path)
+        has_key = bool(self.settings.get("api_key")) or bool(hl.get("api_key"))
+        self.svc_key.configure(text=tr("svc.apiKeySet") if has_key else tr("svc.apiKeyUnset"))
+        self.svc_curl.configure(
+            text=f"{tr('svc.example')}:  curl {self.up.base}/v1/chat/completions "
+                 f"-H 'Content-Type: application/json' -d '{{\"model\":\"{model}\",\"messages\":[{{\"role\":\"user\",\"content\":\"hi\"}}]}}'")
+
+        # 引擎进程
+        if self.engine_cmd:
+            state = tr("svc.st." + (self.engine_state if self.engine_state in
+                                    ("idle", "starting", "running", "stopping", "failed")
+                                    else "idle"))
+            self.svc_eng.configure(text=f"{self.engine_cmd}\n{tr('svc.state')}：{state}"
+                                        + (f"  ·  PID {self.engine_proc.pid}" if self.engine_alive() else ""))
+        else:
+            self.svc_eng.configure(text=tr("svc.noCmd") + "\n" + tr("svc.localOnly"))
+
     # ---------- 请求页 ----------
     def _page_req(self):
         f = self.pages["req"]
@@ -2230,7 +2573,7 @@ class App:
 
     def _mon_loop(self):
         while not self.stop.is_set():
-            if self.tab == "req" and self.req_view == "rec":
+            if (self.tab == "req" and self.req_view == "rec") or self.tab == "svc":
                 try:
                     self.mq.put(self.up.get_json("/api/monitor", timeout=20))
                 except Exception as e:
@@ -3364,6 +3707,15 @@ class App:
                     detail_changed = True
         except queue.Empty:
             pass
+        try:
+            while True:
+                kind, val = self.sq.get_nowait()
+                if kind == "status":
+                    self.S_status = None if "__error__" in val else val
+                else:
+                    self.S_health = None if "__error__" in val else val
+        except queue.Empty:
+            pass
         if detail_changed and self.tab == "req" and self.req_view == "rec":
             self._mon_draw_detail()
 
@@ -3373,6 +3725,8 @@ class App:
             self._check_switch()
         if self.tab == "models":
             self._models_draw()
+        if self.tab == "svc":
+            self._svc_refresh()
         if self.tab == "logs":
             self.draw_logs()
         elif self.tab == "req":
