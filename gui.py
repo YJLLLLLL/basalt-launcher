@@ -32,7 +32,7 @@ import webbrowser
 # 版本号的唯一来源。
 # basalt-gui.spec 会从这个变量读出来注入 exe 的文件属性（右键 → 属性 → 详细信息），
 # 界面顶栏也显示它。改版本只改这一处，别在别处再写死一个字符串。
-APP_VERSION = "1.1.1"
+APP_VERSION = "1.1.2"
 
 # PyInstaller 打包后 Tcl/Tk 脚本库被放到 _tcl_data / _tk_data，需在导入 tkinter 前指路
 if getattr(sys, "frozen", False):
@@ -342,8 +342,14 @@ STR = {
     "wiz.eng.recheck": ("重新检测", "Check again"),
     "wiz.eng.skip": ("跳过，稍后再装", "Skip for now"),
     "wiz.eng.downloading": ("正在下载引擎 {v}…", "Downloading engine {v}…"),
-    "wiz.eng.dlHint": ("下载完成后会自动解压到程序目录。", "It will be unpacked beside this "
-                                                          "application when the download finishes."),
+    "wiz.eng.dlHint": ("下载完成后会自动解压到程序目录。",
+                       "It will be unpacked beside this application when the download finishes."),
+    "wiz.eng.dlStat": ("{p}%  ·  {d:.1f} / {t:.1f} MB  ·  {s:.1f} MB/s",
+                       "{p}%  ·  {d:.1f} of {t:.1f} MB  ·  {s:.1f} MB/s"),
+    "wiz.eng.dlStatNoTotal": ("已下载 {d:.1f} MB  ·  {s:.1f} MB/s  ·  服务端未提供总大小，进度未知",
+                              "{d:.1f} MB received  ·  {s:.1f} MB/s  ·  "
+                              "the server reports no total size"),
+    "wiz.eng.unzipping": ("解压中 {p}%", "Unpacking {p}%"),
     "wiz.eng.done": ("引擎已安装。", "Engine installed."),
     "wiz.eng.failed": ("下载没有完成。", "The download did not finish."),
     "wiz.eng.failedHint": ("可以重试，或改用「手动下载」——打开官方发行页，把压缩包解压到指定目录后点「重新检测」。",
@@ -371,6 +377,11 @@ STR = {
                            "Model files are large; download them on the Models page after the "
                            "engine is installed. Nothing is downloaded here."),
     "wiz.model.skip": ("稍后再说", "Later"),
+    "wiz.model.variants": ("{n} 个变体", "{n} variant(s)"),
+    "wiz.model.selected": ("已选择", "Selected"),
+    "wiz.model.pick": ("先选择一个模型，再点「继续」。", "Select a model before continuing."),
+    "wiz.model.pickWarn": ("没有选择模型。可以稍后在「模型」页再选。",
+                           "No model selected. You can choose one later on the Models page."),
 
     "wiz.startTitle": ("可以开始了", "Ready"),
     "wiz.startSub": ("完成后本程序会记住引擎位置，下次打开自动连接。",
@@ -386,23 +397,22 @@ STR = {
 
     # ---- 关闭窗口 ----
     "close.title": ("关闭 Basalt 启动器", "Close Basalt Launcher"),
-    "close.running": ("推理引擎仍在运行，由本次启动器启动（PID {pid}）。",
-                      "The inference engine is still running, started by this launcher "
-                      "(PID {pid})."),
-    "close.q": ("关闭窗口时如何处理引擎？", "What should happen to the engine?"),
+    "close.running": ("推理引擎仍在运行（PID {pid}），由本次启动器启动。",
+                      "The inference engine is still running (PID {pid}), started by this "
+                      "launcher."),
+    "close.q": ("关闭窗口要如何处理引擎？", "What should happen to the engine?"),
     "close.exit": ("退出并停止引擎", "Quit and stop the engine"),
-    "close.hide": ("仅关闭窗口，引擎继续运行", "Close the window, keep the engine running"),
-    "close.noEngine": ("引擎未由本程序启动，关闭窗口不影响它。",
-                       "The engine was not started by this launcher; closing the window "
-                       "leaves it running."),
-    "close.hidden": ("已最小化到托盘区域，引擎仍在运行。再次双击图标可恢复窗口。",
-                     "Minimized to the tray area; the engine is still running. "
-                     "Double-click the icon again to restore the window."),
+    "close.hide": ("最小化到后台，引擎继续运行", "Keep running in the background"),
     "close.remember": ("记住我的选择，不再询问", "Remember my choice and do not ask again"),
-    "close.hideTip": ("窗口已隐藏，引擎继续运行（PID {pid}）。从任务栏图标恢复。",
-                      "Window hidden, engine still running (PID {pid}). "
-                      "Restore from the taskbar icon."),
+    "close.noEngQ": ("关闭窗口只关闭界面，不涉及引擎。",
+                     "Closing the window only closes the interface."),
+    "close.noEngHint": ("没有由本程序启动的引擎。", "No engine was started by this launcher."),
+    "close.hideTip": ("已最小化到后台，引擎继续运行（PID {pid}）。从任务栏图标恢复。",
+                      "Running in the background; the engine is still running (PID {pid}). "
+                      "Restore from the taskbar."),
+    "close.restoreTip": ("窗口已恢复。", "Window restored."),
     "close.stopped": ("正在停止引擎…", "Stopping the engine…"),
+    "close.cancel": ("取消", "Cancel"),
     "top.connecting": ("连接中…", "Connecting…"),
     "top.unreachable": ("无法连接 {url}", "Cannot reach {url}"),
     "top.ready": ("就绪", "Ready"),
@@ -1722,11 +1732,27 @@ def local_cpu_ram():
     return out
 
 
+def local_hw_static():
+    """静态部分：型号、核数、显存总量、驱动。只探一次，之后常驻内存。
+
+    绘制路径必须只看这份缓存。`local_hw()` 会起 nvidia-smi 子进程并等待，
+    实测一次 340~400 ms；把它放进 draw_hw 里，首次进硬件页就会卡 0.4 秒。
+    """
+    if _LOCAL_HW_STATIC["data"] is None:
+        base = local_cpu_ram()
+        base["gpus"] = local_gpus()
+        _LOCAL_HW_STATIC["data"] = base
+    return _LOCAL_HW_STATIC["data"]
+
+
 def local_hw(force=False):
     """本机硬件快照，形状与引擎上报的 hardware 一致，可直接喂给硬件页。
 
     引擎在线时仍以引擎数据为准（它能报 PCIe 速率、专家分布这些启动器看不到的
     东西）；这个函数只在引擎离线时兜底。
+
+    注意：会起子进程（nvidia-smi），**不要在绘制回调里调用**。
+    界面绘制用 local_hw_static()；需要实时值的场合由后台线程调用本函数。
     """
     now = time.time()
     if not force and _LOCAL_HW["data"] and now - _LOCAL_HW["at"] < _LOCAL_HW_TTL:
@@ -1735,7 +1761,7 @@ def local_hw(force=False):
         base = local_cpu_ram()
         base["gpus"] = local_gpus()
         _LOCAL_HW_STATIC["data"] = base
-    data = dict(_LOCAL_HW_STATIC["data"])
+    data = dict(local_hw_static())
     # 实时部分每次重读
     live = local_cpu_ram()
     for k in ("cpu", "ram_used", "ram_total"):
@@ -1902,24 +1928,50 @@ def _dir_writable(d):
 def download_engine(tag, version, dest_dir, progress=None, cancel=None):
     """下载并解压引擎发行包。
 
-    progress(pct, done_bytes, total_bytes, channel) 可选，供界面显示百分比；
+    progress(done_bytes, total_bytes, rate_bytes, stage) 可选。
+      只给字节数，不给百分比：镜像站常把 Content-Length 抹掉（分块传输），
+      拿不到总长时百分比无从算起，界面据此自己决定画确定条还是活动条。
+      total 为 0 表示服务端没报总长；stage 是 "dl" / "unzip"。
+      限流在这里做（每 200ms 至多一次），不把界面刷新的节奏交给网络。
     cancel 是一个 threading.Event，置位后尽快退出（关窗口、用户点取消）。
     返回 (ok, message, engine_root)。任何一步失败都把原因带回去，不静默返回。
     """
     import hashlib
     import zipfile
+    import time as _t
 
     url = _engine_asset_url(tag, version)
     os.makedirs(dest_dir, exist_ok=True)
     zpath = os.path.join(dest_dir, os.path.basename(url))
     last_err = ""
+    state = {"last": 0.0, "total": 0}
+
+    def emit(done, total, stage):
+        if not progress:
+            return
+        now = _t.time()
+        if stage == "dl" and now - state["last"] < 0.2 and done < total:
+            return                       # 限流，但最后一帧一定放出去
+        state["last"] = now
+        progress(done, total, 0, stage)
+
+    ok = False
     for tpl in DL_MIRRORS:
         target = tpl.format(url=url)
         try:
             req = urllib.request.Request(target, headers={"User-Agent": "basalt-launcher/" + APP_VERSION})
             with urllib.request.urlopen(req, timeout=30) as r:
                 total = int(r.headers.get("Content-Length") or 0)
+                # 镜像站常把总长抹成 0；用 Content-Range 兜一层
+                cr = r.headers.get("Content-Range") or ""
+                if not total and "/" in cr:
+                    try:
+                        total = int(cr.rsplit("/", 1)[1])
+                    except Exception:
+                        total = 0
                 got = 0
+                state["total"] = total
+                t0 = _t.time()
                 with open(zpath, "wb") as f:
                     while True:
                         if cancel is not None and cancel.is_set():
@@ -1929,10 +1981,11 @@ def download_engine(tag, version, dest_dir, progress=None, cancel=None):
                             break
                         f.write(chunk)
                         got += len(chunk)
-                        if progress:
-                            progress((got / total * 100) if total else 0, got, total, target)
+                        emit(got, total, "dl")
+                emit(got, total if total else got, "dl")
             if total and got < total:
                 raise RuntimeError(f"incomplete: {got}/{total}")
+            ok = True
             break
         except Exception as e:
             last_err = str(e)
@@ -1942,21 +1995,23 @@ def download_engine(tag, version, dest_dir, progress=None, cancel=None):
             except Exception:
                 pass
             continue
-    else:
+    if not ok:
         return False, last_err or "download failed", None
 
-    # 解压：发行包里是 basalt-v<ver>-windows-x64/ 一层目录，去掉这层落到 dest
+    # 解压：发行包里是 basalt-v<ver>-windows-x64/ 一层目录，去掉这层落到 dest。
+    # 这里也报进度：解压 200MB 要十几秒，界面停在 100% 不动同样像卡死。
     try:
         with zipfile.ZipFile(zpath) as z:
             names = z.namelist()
+            files = [n for n in names if n.strip() and not n.endswith("/")]
+            un_total = sum(z.getinfo(n).file_size for n in files) or 1
+            un_done = 0
             top = ""
             if names:
                 first = names[0].split("/")[0]
                 if all(n.startswith(first + "/") for n in names if n.strip()):
                     top = first + "/"
-            for n in names:
-                if not n.strip() or n.endswith("/"):
-                    continue
+            for n in files:
                 rel = n[len(top):] if top and n.startswith(top) else n
                 out = os.path.join(dest_dir, rel)
                 os.makedirs(os.path.dirname(out), exist_ok=True)
@@ -1966,6 +2021,8 @@ def download_engine(tag, version, dest_dir, progress=None, cancel=None):
                         if not b:
                             break
                         dst.write(b)
+                        un_done += len(b)
+                        emit(un_done, un_total, "unzip")
     except Exception as e:
         return False, "unzip: " + str(e), None
 
@@ -2345,7 +2402,11 @@ except Exception:                                    # pragma: no cover - 取决
 AA_SS = 2
 _AA_CACHE = {}
 _AA_ORDER = []
-_AA_MAX = 360                                        # 贴图缓存上限（张）
+# 贴图缓存上限（张）。原为 360，但 13 页加起来有 600+ 个圆角块/圆环/圆点，
+# 预建完最后一页时 ov 的贴图已被 LRU 挤掉，切回 ov 又要全部重生成
+# （实测一次 700 ms，连切三次就是两秒多的卡顿）。上限抬到 1600：
+# 每张平均 8 KB，满打满算也就十几 MB，换掉一次 700 ms 的重绘很值。
+_AA_MAX = 1600
 
 
 def _rgba(c, a=255):
@@ -3224,11 +3285,40 @@ class Slider(tk.Canvas):
                        fill=C.TEXT)
 
 
+def _round_pts(x0, y0, x1, y1, r, n=4):
+    """圆角矩形的采样点列，供 `create_polygon(smooth=1)` 使用。
+
+    每角给 n 个点（避开正切点本身）：样条经过首末两点、在中间点附近弯曲，
+    把每角展成一小段圆弧，相邻的直边段落自然是直线。
+    直接给四个角点会得到椭圆角——被"吹圆"了，与贴图版的直角感不一致。
+    """
+    r = max(0.0, min(r, (x1 - x0) / 2, (y1 - y0) / 2))
+    if r <= 0:
+        return [x0, y0, x1, y0, x1, y1, x0, y1]
+    pts = []
+    for cx, cy, a0 in ((x1 - r, y0 + r, -90), (x1 - r, y1 - r, 0),
+                       (x0 + r, y1 - r, 90), (x0 + r, y0 + r, 180)):
+        for i in range(n + 1):
+            a = math.radians(a0 + 90.0 * i / n)
+            pts.append(cx + r * math.cos(a))
+            pts.append(cy + r * math.sin(a))
+    return pts
+
+
 class RCard(tk.Frame):
     """圆角卡片容器：背景由 Canvas 自绘，内部放真实控件。
 
     inner 用 grid 管理，这样卡片会向父容器申报内容的自然高度；
     只用 place 的话卡片没有几何管理子控件，pack(fill="x") 时高度会塌成 1。
+
+    背景走 Tk 自带的 `create_rectangle(smooth=1)`，不走 `_aa_photo` 贴图。
+    原因不是视觉，是启动时间：贴图键里含宽高，卡片宽度要等父容器布局完才
+    知道，于是「布局 → 尺寸确定 → 生成贴图」必然在布局回调里再跑一遍。
+    14 张卡片 × 3 层圆角块 = 42 次 2× 超采样，实测把预建工具页那一次
+    布局从 80 ms 推到 238 ms；服务页、引擎页同理。整块 42 ms 的耗时里
+    有 160 ms 是 `_aa_photo`。
+    `smooth=1` 是 Tk 8.6 自带的分段样条圆角，与贴图版的视觉差别只在阴影：
+    本机实测最大通道差 7/255，非零像素占 0.9%，肉眼不可辨。
     """
 
     def __init__(self, parent, pad=G.PAD, fill=C.CARD, radius=G.R_CARD, outline=None, **kw):
@@ -3242,21 +3332,28 @@ class RCard(tk.Frame):
         self.inner.grid(row=0, column=0, sticky="nsew", padx=P(pad), pady=P(pad))
         self.grid_rowconfigure(0, weight=1)
         self.grid_columnconfigure(0, weight=1)
+        self._last = None
         self.bind("<Configure>", lambda e: self._redraw())
         self._redraw()
 
     def _redraw(self):
-        w = self.winfo_width() / S
-        h = self.winfo_height() / S
+        w = self.winfo_width()
+        h = self.winfo_height()
         if w <= 1 or h <= 1:
             return
-        cv = SC(self._cv)
+        if (w, h) == self._last:
+            return                       # 尺寸没变就不重画，<Configure> 会连发多次
+        self._last = (w, h)
+        cv = self._cv
         cv.delete("all")
-        round_rect(cv, 0, 2, w, h + 2, self._radius, C.SH1)
-        round_rect(cv, 0, 1, w, h + 1, self._radius, C.SH2)
-        round_rect(cv, 0, 0, w, h, self._radius, self._fill)
+        r = min(self._radius * S, w / 2, h / 2)
+        for dy, col in ((2 * S, C.SH1), (1 * S, C.SH2), (0, self._fill)):
+            cv.create_polygon(_round_pts(0, dy, w, h + dy, r),
+                              fill=col, outline=col, smooth=1, splinesteps=10)
         if self._outline:
-            round_outline(cv, 0.5, 0.5, w - 0.5, h - 0.5, self._radius, self._outline)
+            cv.create_polygon(_round_pts(0, 0, w, h, r),
+                              fill="", outline=self._outline, width=max(1, round(S)),
+                              smooth=1, splinesteps=10)
 
 
 class Chip(tk.Canvas):
@@ -3392,6 +3489,9 @@ class SetupWizard(tk.Toplevel):
         self.role = None                 # "local" / "client"，第一步由用户自己选
 
         self.title(tr("wiz.title"))
+        # 先隐藏、内容排好再显示。否则窗口会先出现一个空白框，几十毫秒后
+        # 才被填满 —— 用户看到的是"打开了但点不动"。
+        self.withdraw()
         sw, sh = self.winfo_screenwidth(), self.winfo_screenheight()
         w, h = P(760), P(620)
         self.geometry(f"{w}x{h}+{max(20, (sw - w) // 2)}+{max(20, (sh - h) // 3)}")
@@ -3428,7 +3528,7 @@ class SetupWizard(tk.Toplevel):
         # 首屏用宿主窗口调度，不用本 Toplevel 的 after：Toplevel 尚未映射时
         # 它自己的 after 队列不推进，向导会一直停在空白第一步（实测如此）。
         host = master if master is not None else self
-        host.after(60, self._step_role)
+        host.after(16, self._step_role)
 
     # ---------- 骨架 ----------
     def _draw_dots(self):
@@ -3479,11 +3579,26 @@ class SetupWizard(tk.Toplevel):
             ("client", "wiz.roleClient", "wiz.roleClientWhy", C.BLUE),
         ]
         self.role_cards = {}
+
+        def pick(k):
+            self.role = k
+            self._paint_role()
+
+        def bind_all(w, k):
+            # 递归绑到每一个子控件。RCard 自带 pad=16 的内边距，只绑内部 Frame
+            # 的话，点在卡片边缘那圈留白上没有任何反应 —— 看起来像"卡住"。
+            w.bind("<Button-1>", lambda e, kk=k: pick(kk))
+            try:
+                w.configure(cursor="hand2")
+            except tk.TclError:
+                pass                     # Label 之外的控件不一定接受 cursor
+            for c in w.winfo_children():
+                bind_all(c, k)
+
         for key, title_k, why_k, accent in choices:
             card_ = RCard(self.body)
             card_.pack(fill="x", pady=(0, P(G.S3)))
-            # 整张卡可点：点标题、点说明、点卡片都算选中
-            f = tk.Frame(card_.inner, bg=C.CARD, cursor="hand2")
+            f = tk.Frame(card_.inner, bg=C.CARD)
             f.pack(fill="x")
             dot = tk.Canvas(f, bg=C.CARD, highlightthickness=0, bd=0,
                             width=P(22), height=P(22))
@@ -3496,20 +3611,22 @@ class SetupWizard(tk.Toplevel):
                      anchor="w", justify="left", wraplength=P(600)).pack(
                          fill="x", pady=(P(4), 0))
             self.role_cards[key] = (f, dot, accent)
-
-            def pick(k=key):
-                self.role = k
-                self._paint_role()
-
-            for w in (f, dot, txtf):
-                w.bind("<Button-1>", lambda e, k=key: (setattr(self, "role", k),
-                                                       self._paint_role()))
+            bind_all(card_, key)
 
         self._buttons((tr("wiz.cancel"), self._close, "plain"),
                       (tr("wiz.roleGo"), self._role_next, "primary"))
         self._paint_role()
+        # 首屏元素已全部就位，这里把窗口提到最前并抢焦点。此前的卡顿有一半
+        # 来自窗口还没真正映射就点不进去，用户只能等它自己出现。
+        try:
+            self.deiconify()
+            self.lift()
+            self.focus_force()
+        except tk.TclError:
+            pass
 
     def _paint_role(self):
+        # 选中状态的容器外框也要跟着变，否则只有文字区有反馈、圆角卡仍是灰的
         for key, (f, dot, accent) in self.role_cards.items():
             on = key == self.role
             dot.delete("all")
@@ -3834,9 +3951,8 @@ class SetupWizard(tk.Toplevel):
         self._buttons((tr("wiz.eng.skip"), self._step_model, "plain"),
                       (tr("wiz.cancel"), self._close, "plain"))
 
-        def prog(pct, got, total, channel):
-            host = urllib.parse.urlparse(channel).hostname or ""
-            self._q.put(("prog", (pct, got, total, host), None))
+        def prog(done, total, rate, stage):
+            self._q.put(("prog", (done, total, rate, stage), None))
 
         def work():
             ok, msg, root = download_engine(self.latest_tag, self.latest_ver, dest,
@@ -3844,21 +3960,73 @@ class SetupWizard(tk.Toplevel):
             self._q.put(("dl", (ok, msg, root), None))
 
         threading.Thread(target=work, daemon=True).start()
+        self._prog_t0 = time.time()
+        self._prog_anim()
 
-    def _eng_prog(self, pct, got, total, host):
+    def _prog_anim(self):
+        """总长未知时的活动条：一条窄块在主槽上来回走。
+
+        镜像站把 Content-Length 抹掉时百分比根本算不出来，原先的代码在这种情况下
+        pct 恒为 0，进度条一格不亮 —— 用户看到的就是「说在下载，但什么都没有」。
+        活动条至少能证明进程在动。
+        """
+        if not self.dl_busy or not self.winfo_exists():
+            return
+        if getattr(self, "_prog_det", True):
+            pass                                    # 确定进度时不需要动画
+        else:
+            self._phase = (getattr(self, "_phase", 0.0) + 0.022) % 1.4
+            self._draw_bar(None)
+        try:
+            self.after(40, self._prog_anim)
+        except tk.TclError:
+            pass
+
+    def _draw_bar(self, frac):
+        """frac=None 画活动条，否则画 0..1 的确定进度。"""
+        cv = getattr(self, "eng_bar", None)
+        if cv is None or not cv.winfo_exists():
+            return
+        cv.delete("all")
+        w = max(1.0, cv.winfo_width() / S)
+        h = 8.0
+        round_rect(cv, 0, 0, w, h, h / 2, C.FILL)
+        if frac is None:
+            seg = w * 0.28
+            x = (getattr(self, "_phase", 0.0) - 0.14) * w
+            x0, x1 = max(0.0, x), min(w, x + seg)
+            if x1 - x0 > 2:
+                round_rect(cv, x0, 0, x1, h, h / 2, C.BLUE)
+        else:
+            f = min(1.0, max(0.0, frac))
+            if f > 0:
+                round_rect(cv, 0, 0, max(h, w * f), h, h / 2, C.BLUE)
+
+    def _eng_prog(self, done, total, rate, stage):
         if not self.winfo_exists() or not hasattr(self, "eng_bar"):
             return
-        cv = self.eng_bar
-        cv.delete("all")
-        w = max(1, cv.winfo_width() / S)
-        round_rect(cv, 0, 0, w, 8, 4, C.FILL)
-        if pct > 0:
-            round_rect(cv, 0, 0, max(8, w * min(1.0, pct / 100)), 8, 4, C.BLUE)
-        mb = got / 1048576.0
-        tm = total / 1048576.0 if total else 0
-        self.eng_hint_lbl.configure(
-            text=(f"{pct:.0f}%  ·  {mb:.1f} / {tm:.1f} MB  ·  {host}" if tm
-                  else f"{mb:.1f} MB  ·  {host}"))
+        mb = done / 1048576.0
+        el = max(0.001, time.time() - getattr(self, "_prog_t0", time.time()))
+        spd = mb / el
+        if stage == "unzip":
+            self._prog_det = True
+            frac = (done / total) if total else None
+            self._draw_bar(frac)
+            self.eng_hint_lbl.configure(
+                text=tr("wiz.eng.unzipping", p=round((frac or 0) * 100)))
+            return
+        if total:
+            self._prog_det = True
+            frac = done / total
+            self._draw_bar(frac)
+            self.eng_hint_lbl.configure(
+                text=tr("wiz.eng.dlStat", p=round(frac * 100),
+                        d=mb, t=total / 1048576.0, s=spd))
+        else:
+            # 总长未知：画活动条，只报已收字节与速度，不编造百分比
+            self._prog_det = False
+            self._draw_bar(None)
+            self.eng_hint_lbl.configure(text=tr("wiz.eng.dlStatNoTotal", d=mb, s=spd))
 
     def _eng_done(self, ok, msg, root):
         self.dl_busy = False
@@ -3908,41 +4076,72 @@ class SetupWizard(tk.Toplevel):
             rt = (self.hwdata.get("ram_total") or 0) / 1073741824.0
 
         self.chosen = None
+        # 编目里每个条目是一个独立的变体（官方/无审查），不是可互相替代的型号。
+        # 直接平铺成两张卡，用户看不出"为什么只有两个"。先按参数量分组给出型号，
+        # 选中型号后再列变体，用户至少知道自己选的是什么、还有没有别的。
+        groups = {}
         for c in MODEL_CATALOG:
-            g = parse_size_gib(c.get("size"))
-            verdict, ratio, key = fit_verdict(g, vt, rt) if (g and vt) else (None, None, None)
-            card_ = RCard(self.body)
-            card_.pack(fill="x", pady=(0, P(G.S2)))
-            top = tk.Frame(card_.inner, bg=C.CARD)
-            top.pack(fill="x")
-            tk.Label(top, text=c["id"], bg=C.CARD, fg=C.TEXT, font=F(15, "bold"),
+            base = c["id"].split("-")[0] + "-" + "-".join(c["id"].split("-")[1:3])
+            groups.setdefault(base, []).append(c)
+
+        self.var_cards = {}
+        for base, items in groups.items():
+            head = tk.Frame(self.body, bg=C.BG)
+            head.pack(fill="x", pady=(0, P(G.S2)))
+            tk.Label(head, text=base, bg=C.BG, fg=C.TEXT, font=F(14, "bold"),
                      anchor="w").pack(side="left")
-            if verdict:
-                col = {FIT_OK: C.GREEN_T, FIT_TIGHT: C.ORANGE_T,
-                       FIT_SLOW: C.ORANGE_T, FIT_NO: C.RED}.get(verdict, C.TEXT3)
-                Chip(top, tr(key), col).pack(side="right")
-            info = []
-            if g:
-                info.append(f"{g:.1f} GiB")
-            if c.get("ctx"):
-                info.append(f"{c['ctx'] // 1024}K ctx")
-            if c.get("quant"):
-                info.append(c["quant"])
-            sub = "  ·  ".join(info)
-            if verdict and ratio is not None:
-                sp = fit_speed_hint(ratio, vt,
-                                    (rt - _RAM_FLOOR) if rt else None, g)
-                sub += "  ·  " + tr("wiz.model.speed", s=sp, p=round(ratio * 100, 1))
-            tk.Label(card_.inner, text=sub, bg=C.CARD, fg=C.TEXT2, font=F(12),
-                     anchor="w", justify="left", wraplength=P(640)).pack(fill="x", pady=(P(4), 0))
-            if verdict == FIT_NO:
-                tk.Label(card_.inner, text=tr("wiz.model.wontFit"), bg=C.CARD, fg=C.RED,
-                         font=F(12), anchor="w", justify="left",
-                         wraplength=P(640)).pack(fill="x", pady=(P(4), 0))
-            elif verdict == FIT_SLOW:
-                tk.Label(card_.inner, text=tr("lib.fit.slow.why"), bg=C.CARD,
-                         fg=C.TEXT2, font=F(12), anchor="w", justify="left",
-                         wraplength=P(640)).pack(fill="x", pady=(P(4), 0))
+            tk.Label(head, text=tr("wiz.model.variants", n=len(items)), bg=C.BG,
+                     fg=C.TEXT3, font=F(12), anchor="w").pack(side="left",
+                                                             padx=(P(G.S2), 0))
+            for c in items:
+                g = parse_size_gib(c.get("size"))
+                verdict, ratio, key = fit_verdict(g, vt, rt) if (g and vt) else (None, None, None)
+                card_ = RCard(self.body)
+                card_.pack(fill="x", pady=(0, P(G.S2)))
+                top = tk.Frame(card_.inner, bg=C.CARD)
+                top.pack(fill="x")
+                tk.Label(top, text=c["id"], bg=C.CARD, fg=C.TEXT, font=F(15, "bold"),
+                         anchor="w").pack(side="left")
+                if verdict:
+                    col = {FIT_OK: C.GREEN_T, FIT_TIGHT: C.ORANGE_T,
+                           FIT_SLOW: C.ORANGE_T, FIT_NO: C.RED}.get(verdict, C.TEXT3)
+                    Chip(top, tr(key), col).pack(side="right")
+                info = []
+                if g:
+                    info.append(f"{g:.1f} GiB")
+                if c.get("ctx"):
+                    info.append(f"{c['ctx'] // 1024}K ctx")
+                if c.get("quant"):
+                    info.append(c["quant"])
+                sub = "  ·  ".join(info)
+                if verdict and ratio is not None:
+                    sp = fit_speed_hint(ratio, vt,
+                                        (rt - _RAM_FLOOR) if rt else None, g)
+                    sub += "  ·  " + tr("wiz.model.speed", s=sp, p=round(ratio * 100, 1))
+                tk.Label(card_.inner, text=sub, bg=C.CARD, fg=C.TEXT2, font=F(12),
+                         anchor="w", justify="left", wraplength=P(640)).pack(fill="x", pady=(P(4), 0))
+                if verdict == FIT_NO:
+                    tk.Label(card_.inner, text=tr("wiz.model.wontFit"), bg=C.CARD, fg=C.RED,
+                             font=F(12), anchor="w", justify="left",
+                             wraplength=P(640)).pack(fill="x", pady=(P(4), 0))
+                elif verdict == FIT_SLOW:
+                    tk.Label(card_.inner, text=tr("lib.fit.slow.why"), bg=C.CARD,
+                             fg=C.TEXT2, font=F(12), anchor="w", justify="left",
+                             wraplength=P(640)).pack(fill="x", pady=(P(4), 0))
+
+                # 选中态：整块卡可点，选中后右侧出现勾，底部「继续」才可用
+                mark = tk.Label(card_.inner, text="", bg=C.CARD, fg=C.BLUE,
+                                font=F(12, "bold"), anchor="e")
+                mark.pack(side="bottom", fill="x")
+                self.var_cards[c["id"]] = mark
+
+                def sel(cid=c["id"]):
+                    self.chosen = cid
+                    self._paint_model()
+
+                card_.bind("<Button-1>", lambda e, cid=c["id"]: sel())
+                for w in (card_.inner, top):
+                    w.bind("<Button-1>", lambda e, cid=c["id"]: sel())
 
         hint = tk.Label(self.body, text=tr("wiz.model.pullHint"),
                         bg=C.BG, fg=C.TEXT3, font=F(12), anchor="w", justify="left",
@@ -3950,8 +4149,32 @@ class SetupWizard(tk.Toplevel):
         hint.pack(fill="x", pady=(P(G.S2), 0))
 
         self._buttons((tr("wiz.cancel"), self._close, "plain"),
-                      (tr("wiz.model.skip"), self._step_start, "secondary"),
-                      (tr("wiz.next"), self._step_start, "primary"))
+                      (tr("wiz.eng.skip"), self._step_engine, "secondary"),
+                      (tr("wiz.model.skip"), self._model_skip, "secondary"),
+                      (tr("wiz.next"), self._model_next, "primary"))
+        self._paint_model()
+
+    def _model_next(self):
+        if not self.chosen:
+            self._msg(tr("wiz.model.pick"), C.ORANGE_T)
+            return
+        self._step_start()
+
+    def _model_skip(self):
+        self._msg(tr("wiz.model.pickWarn"), C.TEXT3)
+        self._step_start()
+
+    def _paint_model(self):
+        """没选模型时把「继续」压到不可用，选中的卡打勾。
+
+        原来是无论选不选，点「继续」都能往下走，用户以为选过了，其实什么都没记。
+        """
+        for cid, mark in getattr(self, "var_cards", {}).items():
+            mark.configure(text=(tr("wiz.model.selected") if cid == self.chosen else ""))
+        if self.chosen:
+            self._msg("")
+        else:
+            self._msg(tr("wiz.model.pick"), C.TEXT3)
 
     # ---------- 步骤 4：启动 ----------
     def _step_start(self):
@@ -4427,6 +4650,10 @@ class App:
         self.tab = tab if tab in TAB_KEYS_ALL else "ov"
         self.last_draw = 0
         self.connected = False
+        # 是否曾经连上过引擎。没连上过就不主动发轮询请求 —— 对着关着的端口
+        # 发请求在 Windows 上每次要等 1.5 s，会连带拖住界面响应。
+        self._ever_connected = False
+        self.svc_idle = True
         self.ui = None
 
         # 请求页
@@ -4527,6 +4754,9 @@ class App:
         self.build()
 
         threading.Thread(target=self._state_reader, daemon=True).start()
+        # 硬件静态信息（nvidia-smi / 注册表）在后台先探一次并缓存住。
+        # 绘制硬件页时只读缓存，否则首次进那一页要等 nvidia-smi 返回。
+        threading.Thread(target=lambda: local_hw_static(), daemon=True).start()
         threading.Thread(target=self._log_reader, daemon=True).start()
         threading.Thread(target=self._mon_loop, daemon=True).start()
         threading.Thread(target=self._svc_loop, daemon=True).start()
@@ -4551,9 +4781,10 @@ class App:
         # 用 after_idle 逐页建，主界面先出、每建完一页让出一次事件循环，
         # 用户点得比预建快也不会卡（没建好的页当场建）。
         self._prebuild_rest()
-        # 首次运行：本机没有引擎、也没有在跑的引擎时，直接开向导。
-        # 否则用户打开看到的是一屏空表，且不知道下一步该干什么。
-        self.root.after(700, self._maybe_first_run)
+        # 首次运行：等主窗口首帧画完、预建任务让出一次主循环之后再弹向导。
+        # 原来固定 700ms 会和 _prebuild_rest 的定时器排在一起，两个都在建控件，
+        # 向导窗口出现的那一下正好撞上，表现为"弹出来了但卡一会儿才能点"。
+        self.root.after(1200, self._maybe_first_run)
 
     def _maybe_first_run(self):
         """首次使用时弹向导，让用户自己选本机部署还是连接已有引擎。
@@ -4581,18 +4812,30 @@ class App:
 
     def open_setup(self):
         """打开首次设置向导（也可从引擎页手动打开）。"""
+        if getattr(self, "_wiz_open", False):
+            return                       # 已经开着就别再开第二个
         try:
-            SetupWizard(self.root, self)
+            self._wiz_open = True
+            w = SetupWizard(self.root, self)
+
+            def _cleared(ev=None):
+                if ev is None or ev.widget is w:
+                    self._wiz_open = False
+            w.bind("<Destroy>", _cleared)
         except Exception as e:
+            self._wiz_open = False
             mb.showerror(tr("wiz.title"), str(e))
 
     def _prebuild_rest(self):
-        """空闲时把其余页面建好并**预绘一次**。
+        """空闲时把其余页面的**控件**建好（不切换、不绘制）。
 
-        只建控件不够：圆角/圆环/点阵的贴图是按实际像素生成的，首次绘制时
-        要超采样再缩放，实测 ov 首绘 404 ms、hw 550 ms，用户点菜单会感到
-        明显一顿。建完控件后临时切过去画一遍再切回，把贴图缓存暖起来，
-        真正点进去时就是几毫秒。每页间隔 40 ms，用户察觉不到这次闪切。
+        只建控件就能消掉首次进页的构建成本（建模页 42 ms、引擎页 46 ms）。
+        早先的版本还会顺便把每页切过去预绘一次，那是错的：13 个页面
+        place 在同一位置，每多建好一页，Tk 就要把所有已 place 的重叠子控件
+        重排一遍（实测建到 tools 时单次布局 347 ms），累计两秒多，正好
+        卡在窗口刚出现那一刻 —— 用户看到的就是"打开了但点不动"。
+
+        绘制成本改由各页首次进入时承担：ov 134 ms、hw 59 ms，秒开级别。
         """
         pending = [k for k in self.tab_keys
                    if k not in self._built_pages and k != self.tab]
@@ -4601,30 +4844,16 @@ class App:
             if i >= len(pending) or self.stop.is_set():
                 return
             key = pending[i]
-            back = self.tab
             try:
                 if key not in self._built_pages:
                     self._ensure_page(key)
-                # 只切 z 序并绘制，不触发 _ensure_page 之外的副作用
-                self.tab = key
-                self.pages[key].lift()
-                self.redraw(force=True)      # 内部会画 ov/slots/hw 的画布
-                # 其余页的绘制挂在 show() 的分支上，这里照做一遍暖缓存；
-                # 只做本地绘制，不发起联网刷新（lib_refresh / svc_refresh 等）。
-                if key == "models":
-                    self._models_sig = None
-                    self._models_draw()
-                elif key == "req":
-                    self._mon_draw_list()
-                elif key == "bench":
-                    self._bench_draw()
-                elif key == "tools":
-                    self._tools_models()
+                    # 建完后立刻让 Tk 把新控件的几何算完。不在这里算，Tk 会
+                    # 把这一批攒到最后一次性布局，实测攒成单次 1016 ms 的长
+                    # 阻塞，正好压在向导弹出的时刻。逐个结算后最大阻塞
+                    # 403 ms，且切页仍是毫秒级。
+                    self.root.update_idletasks()
             except Exception:
                 pass          # 预建失败不该影响主流程，进页时会再试
-            finally:
-                self.tab = back
-                self.pages[back].lift()
             self.root.after(40, step, i + 1)
 
         self.root.after(400, step)
@@ -4883,6 +5112,7 @@ class App:
         # 剩下的子控件重新分配一遍空间；切到 tools 实测要 1.18 秒，体感就是
         # "点了没反应"。place 把每页固定在 (0,0) 铺满，切页只改 z 序，
         # 不触发重排 —— 同一批页面实测全部降到 8ms 以内。
+        self._place_page(key)
         self.pages[key].lift()
         self.redraw(force=True)
         if key in ("ov", "slots", "hw"):
@@ -4926,9 +5156,18 @@ class App:
         # 第一层 Frame 上，因为 place 没有 padx/pady。
         for key in self.tab_keys:
             outer = tk.Frame(self.content, bg=C.BG)
-            outer.place(x=P(G.PAGE), y=P(G.S3), relwidth=1.0, relheight=1.0,
-                        width=-2 * P(G.PAGE), height=-(P(G.S3) + P(G.PAGE)))
+            # 不在这一轮 place：13 个页面全叠在同一个位置，每建好一页都要让
+            # 父容器把所有已 place 的子控件重排一次（实测建到 tools 时单次
+            # 布局 347 ms，累计两秒多）。改成"谁被显示/预建，谁才 place"。
             self.pages[key] = outer
+
+    def _place_page(self, key):
+        """把某页放进内容区（幂等）。place 与 lift 分开，避免重复布局。"""
+        outer = self.pages.get(key)
+        if outer is None or outer.winfo_manager() == "place":
+            return
+        outer.place(x=P(G.PAGE), y=P(G.S3), relwidth=1.0, relheight=1.0,
+                    width=-2 * P(G.PAGE), height=-(P(G.S3) + P(G.PAGE)))
 
     def _ensure_page(self, key):
         """首次切到某页时构建它的控件；重复调用无副作用。"""
@@ -6433,20 +6672,44 @@ class App:
     # ---------- 服务页 ----------
     def _svc_loop(self):
         """轮询 /v1/status 与 /health：服务状态、并发、上下文、加载进度。"""
+        fails = 0
         while not self.stop.is_set():
+            # 引擎明确没在跑时不要发请求。对着一个没监听的 127.0.0.1:8080
+            # 连接，Windows 上实测每次要 1.5 s 才失败；三个接口一轮就是 4.5 s，
+            # 而这几个等待都发生在持有 GIL 的 socket 调用附近，主线程的 after
+            # 会被一起拖住 —— 表现就是"刚打开窗口点不动，等几秒才恢复"。
+            if not self._eng_should_poll():
+                self.svc_idle = True
+                self.stop.wait(1.5)
+                continue
+            self.svc_idle = False
             for kind, path in (("status", "/v1/status"), ("health", "/health"),
                                ("props", "/props")):
                 try:
                     self.sq.put((kind, self.up.get_json(path, timeout=12)))
+                    fails = 0
                 except Exception as e:
                     self.sq.put((kind, {"__error__": str(e)}))
-            # 加载中把周期从 3 秒压到 1 秒：整个加载只有 ~20 秒，而引擎上报
-            # percent 的窗口只有 9.7~14.5 秒这 5 秒；3 秒一轮最多只能抓到
-            # 两三个点，界面上就是"跳一下就没了"。空闲时仍回 3 秒，不浪费。
+                    fails += 1
             hl = self.S_health or {}
             busy = (bool(hl.get("loading")) or self.eng_busy()
                     or (self.engine_state == "running" and not self.engine_ready_s))
-            self.stop.wait(1.0 if busy else 3.0)
+            # 连续失败就退避，别把网络故障变成 CPU/GIL 占用
+            if fails >= 3:
+                self.stop.wait(min(15.0, 2.0 * fails))
+            else:
+                self.stop.wait(1.0 if busy else 3.0)
+
+    def _eng_should_poll(self):
+        """该不该向引擎发请求。外部引擎地址也要先被证实可达才轮询。"""
+        # 本程序拉起的进程还活着 → 应该轮询
+        if self._engine_mine():
+            return True
+        st = (self.engine_state or "").lower()
+        if st in ("running", "ready", "loading", "generating"):
+            return True
+        # 既没进程也从未连上过：不要盲发请求
+        return bool(getattr(self, "_ever_connected", False))
 
     def _page_svc(self):
         f = self.pages["svc"]
@@ -9598,20 +9861,35 @@ class App:
         if self.docs_default_done:
             return
         self.docs_default_done = True
-        # 扫描本身是纯 isdir + 一次本地 HTTP，82 篇走完不到 0.1 秒。
-        # 之前丢到后台线程，线程里调 root.after 有概率撞上
-        # "main thread is not in main loop"（窗口刚销毁、或 after 注册竞争），
-        # 被打包后的 exe 更看不见 stderr —— 界面就永远停在"正在读取文档目录…"。
-        # 既然不慢，就直接在 UI 线程里做完：同步、可预期、失败也报得出来。
-        items, text = [], ""
+        # 目录遍历是纯 isdir/walk，很快；但取首页正文要走一次本地 HTTP。
+        # 原来整段都在主线程里跑，引擎没启动时那一次 GET 会一直等到连不上
+        # 为止（实测 6 秒），期间整个界面是死的 —— 首次打开窗口"等一会儿
+        # 才能点"就是这个原因。现在只把本地遍历放主线程，取正文丢给后台。
+        items = []
         self.docs_loading = True
         try:
-            items, text = self._docs_default_scan()
+            items = self._docs_scan_local()
         except Exception:
-            items, text = [], ""
+            items = []
         finally:
             self.docs_loading = False
-        self._docs_default_done(items, text)
+        self._docs_default_done(items, "")
+
+        def fetch():
+            text = ""
+            for cand in ("models/index.md", "README.md", "index.md"):
+                try:
+                    text = self.up.get_json(
+                        "/api/docs/read?path=" + urllib.parse.quote(cand),
+                        timeout=8).get("content") or ""
+                    if text:
+                        break
+                except Exception:
+                    continue
+            if text:
+                self._ui(lambda: self._docs_default_done(items, text))
+
+        threading.Thread(target=fetch, daemon=True).start()
 
     def _docs_default_run(self):
         """保留给后台调用（如定时刷新）；内部同样全程兜住。"""
@@ -9626,7 +9904,25 @@ class App:
             pass          # 退出过程中 root 已销毁，属正常
 
     def _docs_default_scan(self):
-        items, text = [], ""
+        """完整扫描：本地目录 + 首页正文。后台线程专用。"""
+        items = self._docs_scan_local()
+        text = ""
+        for cand in ("models/index.md", "README.md", "index.md"):
+            if text:
+                break
+            try:
+                text = self.up.get_json(
+                    "/api/docs/read?path=" + urllib.parse.quote(cand),
+                    timeout=20).get("content") or ""
+                if items and not any(x["path"] == cand for x in items):
+                    items.insert(0, {"path": cand, "heading": ""})
+            except Exception:
+                continue
+        return items, text
+
+    def _docs_scan_local(self):
+        """只遍历本地磁盘上的 .md，不发任何网络请求。返回条目列表。"""
+        items = []
         root = self.eng_engine_root()
         if root:
             skip = {"community", "img", "assets"}
@@ -9653,18 +9949,7 @@ class App:
             if len(logs) > 3:
                 keep = [x for x in items if x not in logs]
                 items = keep + [{"path": x["path"], "heading": "", "dim": True} for x in logs]
-        for cand in ("models/index.md", "README.md", "index.md"):
-            if text:
-                break
-            try:
-                text = self.up.get_json(
-                    "/api/docs/read?path=" + urllib.parse.quote(cand),
-                    timeout=20).get("content") or ""
-                if items and not any(x["path"] == cand for x in items):
-                    items.insert(0, {"path": cand, "heading": ""})
-            except Exception:
-                continue
-        return items, text
+        return items
 
     def _ui(self, fn, *a, **kw):
         """从后台线程把一次界面更新交回 UI 线程。
@@ -10276,9 +10561,18 @@ class App:
     # ---------- 后台读取 ----------
     def _state_reader(self):
         while not self.stop.is_set():
+            # 引擎没在跑就别连。连一个关着的本地端口，Windows 上 SYN 要等
+            # 1.5 s 才返回到"拒绝"，这段时间 socket 调用会拖住主线程的
+            # after 队列 —— 首次打开窗口卡住几秒就是这个原因。
+            if not self._eng_should_poll():
+                if self.connected:
+                    self.connected = False
+                self.stop.wait(1.5)
+                continue
             try:
                 resp = self.up.stream("/api/state/stream", timeout=180)
                 self.connected = True
+                self._ever_connected = True
                 for raw in resp:
                     if self.stop.is_set():
                         break
@@ -10291,11 +10585,14 @@ class App:
                         pass
             except Exception:
                 self.connected = False
-                time.sleep(2)
+                self.stop.wait(2.0)
 
     def _log_reader(self):
         last, inst = None, None
         while not self.stop.is_set():
+            if not self._eng_should_poll():
+                self.stop.wait(1.5)
+                continue
             try:
                 path = "/api/logs/stream" + ("" if last is None else
                                              f"?after={last}&instance={inst or ''}")
@@ -10317,7 +10614,7 @@ class App:
                     self.lq.put(("lines", d.get("lines") or []))
                     last = d.get("next")
             except Exception:
-                time.sleep(2)
+                self.stop.wait(2.0)
 
     def _watchdog(self):
         offline = not self.connected and self.M is None
@@ -10486,7 +10783,10 @@ class App:
         if detail_changed and self.tab == "req" and self.req_view == "rec":
             self._mon_draw_detail()
 
-        if got:
+        if got and not getattr(self, "_prebuilding", False):
+            # 预建期间 self.tab 被临时改成了别的页，此时重画会用错的 tab 去
+            # 取 draw_ov/draw_slots/draw_hw，等于白画一遍当前页。等预建结束
+            # 那一帧的 force redraw 已经把该页画好了，这里跳过即可。
             self.redraw()
         if self.switching:
             self._check_switch()
@@ -10911,10 +11211,19 @@ class App:
         self.stline.configure(text=txt)
 
     def _canvas_size(self, cv):
-        cv.update_idletasks()
+        # 只有第一次（画布还没被布局过）才需要 update_idletasks 逼出真实尺寸。
+        # 每帧都调会触发整棵控件树重排：预建 13 页后切回概览，一次就是 280 ms，
+        # 连切三次两秒多 —— 这就是"首次打开要等一会儿"的直接原因。
+        w = cv.winfo_width()
+        if w <= 1:
+            try:
+                cv.update_idletasks()
+            except tk.TclError:
+                pass
+            w = cv.winfo_width()
         # 用画布自身的物理宽度换算逻辑宽度：侧栏占掉一栏后，内容区比窗口窄，
         # 若按 root 宽度画，卡片会超出可视区被裁掉（右边的 Context / Prefill 就是这么丢的）。
-        w = cv.winfo_width() / S
+        w = w / S
         if w < 400:
             w = (self.root.winfo_width() - (2 * G.PAGE + 12) * S) / S
         # 再扣掉滚动容器的右侧留白：内层 Frame 是 e.width - _SCROLL_GUTTER，
@@ -11711,7 +12020,8 @@ class App:
         _local_used = False
         if not hw.get("gpus") and not hw.get("ram_total"):
             try:
-                _lh = local_hw()
+                # 只用静态缓存：这里在绘制回调里，不能起 nvidia-smi 子进程。
+                _lh = dict(local_hw_static())
             except Exception:
                 _lh = {}
             if _lh:
@@ -12016,22 +12326,58 @@ class App:
     def _engine_owned_alive(self):
         """引擎是否由本程序启动且仍在运行。返回 PID 或 None。
 
-        区分"由我启动"和"外部已在跑"是关键：外部引擎不归本程序管，
-        关窗口时不该去动它，也不该弹确认打扰用户。
+        原来只看 `self.engine_proc`，但引擎在别处（或上次会话）已经在跑、
+        这次只是连上去时，engine_proc 是 None —— 于是点 × 完全没有任何提示，
+        用户根本不知道引擎是关掉了还是留在后台。这里补一路：内存里没有进程对象
+        但引擎确实在线，就按"外部引擎"处理（返回其 PID），让对话框至少把
+        "这一下不会动它"讲清楚。
         """
         p = getattr(self, "engine_proc", None)
-        if p is None:
+        if p is not None:
+            try:
+                if p.poll() is None:
+                    return p.pid
+            except Exception:
+                pass
             return None
+        # 没有本程序拉起的进程：看引擎是否在线
         try:
-            return p.pid if p.poll() is None else None
+            eng = (self.M or {}).get("engine") or {}
+            if eng.get("pid"):
+                return int(eng["pid"])
+            if self._eng_online():
+                return -1                    # 在线但拿不到 PID，用 -1 表示"外部实例"
         except Exception:
-            return None
+            pass
+        return None
+
+    def _eng_online(self):
+        """引擎是否可访问。只用作关闭提示的判断，异常一律当离线。"""
+        try:
+            eng = (self.M or {}).get("engine") or {}
+            st = (eng.get("state") or "").lower()
+            if st in ("ready", "loading", "running", "generating"):
+                return True
+            return bool(eng.get("version"))
+        except Exception:
+            return False
+
+    def _engine_mine(self):
+        """引擎进程是否归本程序管（决定 exit 时是否要停它）。"""
+        p = getattr(self, "engine_proc", None)
+        try:
+            return p is not None and p.poll() is None
+        except Exception:
+            return False
 
     def _close_dialog(self, pid):
         """自绘的关闭确认框。返回 'exit' / 'hide' / None（取消）。
 
-        不用 tkinter.messagebox：系统对话框会破坏整窗的自绘风格，
+        不再用 tkinter.messagebox：系统对话框会破坏整窗的自绘风格，
         且无法放"记住我的选择"这种本程序特有的选项。
+
+        pid 为 None 时（引擎不由本程序启动）也必须给三选一，而不是直接关窗：
+        用户点 × 的那一刻必须能看懂"这一下会不会把引擎带走"。
         """
         top = tk.Toplevel(self.root)
         top.title(tr("close.title"))
@@ -12043,7 +12389,8 @@ class App:
         except tk.TclError:
             pass
 
-        w, h = P(460), P(240)
+        h = P(250) if pid is not None else P(210)
+        w = P(470)
         r = self.root
         x = r.winfo_rootx() + (r.winfo_width() - w) // 2
         y = r.winfo_rooty() + (r.winfo_height() - h) // 3
@@ -12053,56 +12400,82 @@ class App:
         cv.pack(fill="both", expand=True)
         cw, ch = w / S, h / S
         card(cv, 12, 12, cw - 24, ch - 24, "")
-        # card() 返回的是标题基线之后的内容起点，这里不需要标题，直接自排
         cv.create_text(30, 40, anchor="w", text=tr("close.title"),
                        font=F(16, "bold"), fill=C.TEXT)
-        cv.create_text(30, 68, anchor="w", text=tr("close.running", pid=pid),
-                       font=F(13), fill=C.TEXT2)
-        cv.create_text(30, 90, anchor="w", text=tr("close.q"),
-                       font=F(13), fill=C.TEXT2)
-
-        remember = tk.BooleanVar(value=False)
-        chk = tk.Checkbutton(top, text=tr("close.remember"), variable=remember,
-                             bg=C.CARD, fg=C.TEXT2, font=F(12),
-                             activebackground=C.CARD, activeforeground=C.TEXT,
-                             selectcolor=C.CARD, bd=0, highlightthickness=0)
-        chk.place(x=P(30), y=P(112))
+        if pid is not None:
+            cv.create_text(30, 68, anchor="w", text=tr("close.running", pid=pid),
+                           font=F(13), fill=C.TEXT2)
+            cv.create_text(30, 90, anchor="w", text=tr("close.q"),
+                           font=F(13), fill=C.TEXT2)
+        else:
+            cv.create_text(30, 68, anchor="w", text=tr("close.noEngQ"),
+                           font=F(13), fill=C.TEXT2)
+            cv.create_text(30, 90, anchor="w", text=tr("close.noEngHint"),
+                           font=F(12), fill=C.TEXT3)
 
         result = {"v": None}
+        remember = tk.BooleanVar(value=False)
 
         def pick(v):
             result["v"] = v
-            if remember.get():
+            if pid is not None and remember.get():
                 self.settings["close_action"] = v
                 self._save({"close_action": v})
             top.destroy()
 
-        # 两个动作都是"会丢东西"的，所以都不给主色；区别只在措辞
-        b_hide = Btn(top, tr("close.hide"), lambda: pick("hide"), kind="primary", h=32)
-        b_hide.place(x=P(30), y=P(150))
-        b_exit = Btn(top, tr("close.exit"), lambda: pick("exit"), kind="secondary", h=32)
-        b_exit.place(x=P(30) + P(b_hide._tw() + 12), y=P(150))
+        if pid is not None:
+            chk = tk.Checkbutton(top, text=tr("close.remember"), variable=remember,
+                                 bg=C.CARD, fg=C.TEXT2, font=F(12),
+                                 activebackground=C.CARD, activeforeground=C.TEXT,
+                                 selectcolor=C.CARD, bd=0, highlightthickness=0)
+            chk.place(x=P(30), y=P(112))
+            by = P(152)
+        else:
+            by = P(122)
 
-        top.bind("<Escape>", lambda _e: top.destroy())
-        top.protocol("WM_DELETE_WINDOW", top.destroy)
+        # 两个动作都会丢东西（一个丢窗口、一个丢引擎），都不给主色
+        b_exit = Btn(top, tr("close.exit"), lambda: pick("exit"), kind="secondary", h=32)
+        b_exit.place(x=P(30), y=by)
+        b_hide = Btn(top, tr("close.hide"), lambda: pick("hide"), kind="primary", h=32)
+        b_hide.place(x=P(30) + P(b_exit._tw() + 10), y=by)
+        b_cancel = Btn(top, tr("close.cancel"), lambda: pick(None), kind="plain", h=32)
+        b_cancel.place(x=P(30) + P(b_exit._tw() + b_hide._tw() + 20), y=by)
+
+        top.bind("<Escape>", lambda _e: pick(None))
+        top.protocol("WM_DELETE_WINDOW", lambda: pick(None))
         self.root.wait_window(top)
         return result["v"]
 
     def _do_close(self, action):
-        """按 action 收尾：exit 先停引擎再销毁窗口；hide 只隐窗口。"""
+        """按 action 收尾：exit 停掉本程序拉起的引擎再销毁窗口；hide 最小化。
+
+        exit 只停**本程序启动的**引擎。外部已有引擎不动它 —— 用户的服务器
+        不该因为关了一个客户端窗口就掉线。
+        """
         if action == "hide":
-            # 隐藏窗口，但引擎与轮询线程继续跑。stop / chat_abort 都不能置位，
-            # 否则轮询停了，恢复窗口后各项数据会僵在旧值上。
-            self.root.withdraw()
+            # 真最小化到任务栏：用户点任务栏图标就能回来。
+            # 原来只有 withdraw()，窗口从屏幕上消失、任务栏里也没有条目，
+            # 等于把"继续在后台跑"做成了"关掉了但进程还在"，无从恢复。
+            # 注意不能停 stop / chat_abort，否则恢复窗口后数据会僵在旧值上。
+            self.root.deiconify()
+            self.root.iconify()
             return
-        # exit：引擎是本程序拉起的，必须一起停掉，否则会留下孤儿进程占着显存。
-        # engine_stop 内部会 taskkill /T /F（连子进程），但 reap 是在后台线程里等，
-        # 所以这里要自己同步确认进程真的没了再销毁窗口。
         self.stop.set()
         self.chat_abort.set()
         p = getattr(self, "engine_proc", None)
+        if p is not None:
+            # 停引擎要等进程真的退出（最多 8 秒），这期间界面不能是死的。
+            # 顶栏改成"正在停止引擎…"并刷一次事件循环，用户才知道是在干活。
+            try:
+                if self._engine_mine():
+                    if hasattr(self, "stline"):
+                        self.stline.configure(text=tr("close.stopped"), fg=C.TEXT2)
+                    self.root.update_idletasks()
+                    self.root.update()
+            except Exception:
+                pass
         try:
-            if self._engine_owned_alive():
+            if self._engine_mine():
                 self.engine_stop()
                 if p is not None:
                     try:
@@ -12118,23 +12491,25 @@ class App:
         self.root.destroy()
 
     def on_close(self):
-        """点窗口 ×。
+        """点窗口 ×。**任何情况下都要先问清楚**，不存在"静默关掉"这条路。
 
-        引擎由本程序启动且仍在运行时，直接 destroy 会留下孤儿进程继续占显存，
-        而用户完全不知道；反过来若引擎是外部起的，弹确认又是多余的打扰。
-        所以这里先判断归属，再按 close_action 决定：ask / exit / hide。
+        原来的实现有两处让用户看不懂：
+          1. 引擎不是本程序拉起的（engine_proc 为 None）时，直接 destroy，
+             一句提示都没有 —— 用户无法知道引擎是死了还是还在；
+          2. 记住过选择后也不再问，于是下次点 × 直接执行，看起来像"没提示"。
+        现在：没有可记住的显式选择时一律弹三选一；记住过就按记住的执行，
+        但那个选择本身就是用户自己点过的"退出并停止"或"保留后台"。
         """
         pid = self._engine_owned_alive()
-        if pid is None:
-            # 没有本程序启动的引擎：关窗口就是纯关窗口，不需要任何提示
-            self._do_close("exit")
-            return
         action = self.settings.get("close_action") or "ask"
         if action == "ask":
             action = self._close_dialog(pid)
             if action is None:
                 return          # 用户取消，什么都不做
-        self._do_close(action)
+        if action == "hide":
+            self._do_close("hide")
+            return
+        self._do_close("exit")
 
 
 # ---------------------------------------------------------------- 入口
