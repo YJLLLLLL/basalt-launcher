@@ -1,47 +1,37 @@
 # 构建产物
+# 仓库只放源码，exe 挂 Release（推 tag 时由 .github/workflows 自动打包）
 build/
 dist/
 __pycache__/
 *.exe
 *.bak_*
-
 *.pyc
 *.pyo
 
-# 本地配置与诊断输出（含密钥，切勿提交）
+# 本地配置与诊断输出（**含密钥，切勿提交**）
 basalt-launcher.json
 config.json
 basalt-diagnostics.txt
 *.tmp
+
 # 网关的 key 账本与用量记录：里面有明文 key，绝对不能入库
 keys.json
 usage.json
 keys.json.tmp
 
-# 本地一次性验证脚本（截图/切换压测，不入库）
-_shot.py
-_ui.py
-_e2e_switch.py
-_live_switch.py
-_switch_test.py
+# 开发期临时脚本、日志、截图、探针输出
+_dev/
+_probe/
+_shots/
+_*.py
 _*.log
 _*.txt
-# 截图与一次性验收脚本：以 _ 开头的一律不入库
-_*.py
 _*.bmp
 _*.png
-_shots/
+probe_out.txt
 
 # 编辑器与系统
 .idea/
 .vscode/
 .DS_Store
 Thumbs.db
-
-# 临时诊断脚本与截图（不属于产品）
-_probe/
-probe_out.txt
-_shots/
-_probe_health.py
-_exe_run.py
-_src_start.py

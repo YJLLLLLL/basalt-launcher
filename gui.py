@@ -1263,7 +1263,7 @@ def model_alias(display_or_name):
 # 三档结论对应三套用户体验：可运行（直接建议加载）/ 勉强（能跑但慢、要压迫其他程序）/ 不可行。
 FIT_OK, FIT_TIGHT, FIT_NO = "fit.ok", "fit.tight", "fit.no"
 
-# 12GB 显存实测基准（本机，Qwen4-35B-A3B 32GB 文件）：
+# 12GB 显存实测基准（开发机，Qwen4-35B-A3B 32GB 文件）：
 #   显存 11.94 GB · 专家缓存仅 2.28 GB · 1286/10240 槽位（驻留 12.6%）· 解码 45~65 tok/s
 # 关键：速度不跟"驻留比例"线性相关。MoE 的路由高度集中，少量热专家承担大部分命中，
 # 所以即使只驻留 12%，命中率也能到 70% 以上。真正决定生死的是"显存够不够放下
@@ -3719,7 +3719,7 @@ class App:
         """切换模型：先试引擎自带的 swap，不行就重启引擎换配置。
 
         为什么不能只靠 /v1/load：
-        本机实测（basalt 0.7.3，RTX 5070 12GB / 32GB RAM）——引擎一旦做过
+        实测（basalt 0.7.3，12GB 显存 / 32GB 内存的开发机）——引擎一旦做过
         一次 unload 或 swap，子进程就再也起不来了（日志停在
         "exited before it was ready"，之后任何 /v1/load 都是 503），
         必须重启宿主进程才能恢复。而"全新进程只加载一个模型"是可靠的
@@ -3845,9 +3845,9 @@ class App:
                 getattr(self, "eng_exe", "") or "")), "basalt_config.json")
         # exe 可能来自自动探测的 eng_exe，也可能只在 engine_cmd 里。
         # engine_cmd 有三种常见写法，都要认：
-        #   1. "D:\Basalt\bin\basalt.exe" serve --config ...   （带引号）
-        #   2. D:\Basalt\bin\basalt.exe serve --config ...     （不带引号，路径无空格）
-        #   3. D:\Basalt\start-basalt.bat                      （包了一层 bat）
+        #   1. "C:\Basalt\bin\basalt.exe" serve --config ...   （带引号）
+        #   2. C:\Basalt\bin\basalt.exe serve --config ...     （不带引号，路径无空格）
+        #   3. C:\Basalt\start-basalt.bat                      （包了一层 bat）
         # 第 3 种最容易被漏掉：正则只找带引号的 .exe 时会直接判"没有 exe"，
         # 于是切换永远在 0 秒内返回失败，用户看到的是"点了没反应"。
         exe = getattr(self, "eng_exe", "") or ""
@@ -5207,7 +5207,7 @@ class App:
         # 引擎二进制有三种常见落位，必须按顺序全试：
         #   1. 配置同目录的 bin\basalt.exe（配置就放在引擎根里）
         #   2. 配置同目录的 basalt-v<ver>-windows-x64\bin\basalt.exe
-        #      ——本机就是这种：配置在 D:\Basalt，引擎在 D:\Basalt\basalt-v0.7.3-...\
+        #      ——开发机上就是这种：配置在引擎根目录，二进制在 basalt-v0.7.x-windows-x64\
         #      旧代码只试第 1、3 种，所以 eng_exe 恒为 None，自动推导的启动命令
         #      也就恒不存在，只能靠 engine_cmd 指向的 bat，而那个 bat 是坏的。
         #   3. 配置同目录直接放 basalt.exe

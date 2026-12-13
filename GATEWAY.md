@@ -3,10 +3,10 @@
 引擎自己只认一个 key，这一层负责把一个引擎拆成多把 key。
 
 ```
-        ┌──────────────┐   自己的 key      ┌───────────────┐   引擎 key     ┌──────────────┐
-张老师 → │              │  sk-basalt-Aa1…  │               │ ─────────────→ │              │
-组会   → │  客户端/SDK   │ ───────────────→ │  网关 :8090    │                │  引擎 :8080   │
-旧笔记本→ │              │                  │               │ ←───────────── │              │
+        ┌──────────────┐   各自的 key      ┌───────────────┐   引擎 key     ┌──────────────┐
+用户 A → │              │  sk-basalt-Aa1…  │               │ ─────────────→ │              │
+用户 B → │  客户端/SDK   │ ───────────────→ │  网关 :8090    │                │  引擎 :8080   │
+脚本   → │              │                  │               │ ←───────────── │              │
         └──────────────┘                  └───────────────┘   SSE/JSON      └──────────────┘
                                                  │
                                                  └─ 记账写 keys.json，管理页 :8090/admin（仅本机）
@@ -26,7 +26,8 @@
 ## 启动
 
 ```bat
-cd D:\Basalt\basalt-launcher
+:: 进入本仓库所在目录（示例）
+cd /d <仓库路径>\basalt-launcher
 
 :: 1) 先确认引擎在跑（顺手确认它在你想要的那个模型上）
 curl http://127.0.0.1:8080/v1/models -H "Authorization: Bearer 你的引擎key"
@@ -65,7 +66,7 @@ python basalt_gateway.py --engine-key 你的引擎key
 
 ## 出网前必须改的一件事
 
-`D:\Basalt\basalt_config.json` 现在是：
+`basalt_config.json` 里默认是：
 
 ```json
 "server": { "host": "0.0.0.0", "port": 8080 }
@@ -84,9 +85,9 @@ python basalt_gateway.py --engine-key 你的引擎key
 Windows 计划任务，用最高权限、开机触发，动作填：
 
 ```
-程序：  C:\Users\YJL\AppData\Local\Programs\Python\Python312\python.exe
-参数：  D:\Basalt\basalt-launcher\basalt_gateway.py --engine-key <引擎key>
-起始于：D:\Basalt\basalt-launcher
+程序：  <Python 目录>\python.exe
+参数：  <仓库路径>\basalt-launcher\basalt_gateway.py --engine-key <引擎key>
+起始于：<仓库路径>\basalt-launcher
 ```
 
 注意网关依赖引擎：引擎没起来时网关照常监听，但转发会返回 502 `engine unreachable`，不会崩。
