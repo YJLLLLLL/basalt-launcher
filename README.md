@@ -17,18 +17,21 @@ The binary is self-contained. No installation, no external Python, no third-part
 
 ### First run
 
-On a machine without an installed engine, a four-step setup runs automatically:
+The setup asks which role this machine plays before doing anything else. The choice can be changed at any time from the title bar.
 
-1. **What this machine can run** — GPU, VRAM, CPU and memory read locally, with a verdict for each model size and an estimated decode rate.
-2. **Install the inference engine** — checks for an existing installation and queries the latest release. The download is unpacked beside the application; manual download is offered when the network does not cooperate.
+**Connect to an existing engine** asks only for the address and key. Nothing is installed and no hardware check is run.
+
+**Run the engine on this machine** uses a three-step setup:
+
+1. **What this machine can run** — GPU, VRAM, CPU and memory read locally, with a verdict for each model size and an estimated decode rate. A smaller GPU lowers the expected speed; it does not make local deployment impossible.
+2. **Install the inference engine** — checks for an existing installation and queries the latest release. The target directory is shown on this page. The package is downloaded from the fastest available mirror and unpacked there; manual download and a skip option are available when the network does not cooperate.
 3. **Choose a model** — models that fit the detected hardware are listed with their disk footprint, context length and quantization.
-4. **Ready** — starts the engine with the chosen model.
 
-The wizard can be reopened at any time from the **Engine** page.
+The setup can be reopened at any time from the **Engine** page.
 
 ### Connecting to a remote engine
 
-In client mode there is no engine to install, so the wizard does not appear. Fill in the address and key under **Connect** in the title bar; the value is written to the configuration file.
+The address and key are set under **Connect** in the title bar; the value is written to the configuration file.
 
 Windows x64 users can download the single-file `basalt-launcher.exe` from [Releases](../../releases/latest). On other platforms, run from source:
 
