@@ -2,13 +2,23 @@
 
 启动器最关键的一点是"它拼出来的命令真的能跑"。这个脚本把这件事从
 "点按钮看结果"里剥出来，单独跑，失败了能立刻看出是哪一段缺失。
+
+用法（在自己机器上跑，需要先有真实的引擎与配置）：
+
+    set BASALT_CFG=D:\\Basalt\\basalt_config.json
+    python check_argv.py
+
+`BASALT_CFG` 不给时，会尝试从 `BASALT_ENGINE_CONFIG` 环境变量或
+当前目录的 `basalt_config.json` 读取。
 """
-import json
 import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import gui  # noqa: E402
+
+# 只用于拼命令的自检，不是真实密钥；真实 key 由配置文件的 api_key 提供。
+DUMMY_KEY = "self-test-key"
 
 
 class Fake:
@@ -24,11 +34,18 @@ class Fake:
         self.eng_engine_dir = ""
         self._cfg_override = None
         self.settings = {"engine_config": cfg}
-        self.up = type("U", (), {"key": "basalt-lab-853f8d64ca5925c1351857a7"})()
+        self.up = type("U", (), {"key": DUMMY_KEY})()
 
 
 def main():
-    cfg = r"D:\Basalt\basalt_config.json"
+    cfg = (os.environ.get("BASALT_CFG")
+           or os.environ.get("BASALT_ENGINE_CONFIG")
+           or os.path.join(os.getcwd(), "basalt_config.json"))
+    if not os.path.isfile(cfg):
+        print("未找到配置文件:", cfg)
+        print("请设置 BASALT_CFG 指向你的 basalt_config.json")
+        return 1
+
     f = Fake(cfg)
     c, d, exe = f.eng_detect()
     ok = True
@@ -38,9 +55,6 @@ def main():
     print("引擎 exe  :", exe)
     if not exe or not os.path.isfile(exe):
         print("  [!] 没找到 basalt.exe")
-        ok = False
-    elif "v0.7.3" not in exe:
-        print("  [!] 选到的不是最新版本")
         ok = False
 
     f.eng_exe = exe
@@ -53,15 +67,16 @@ def main():
     print("argv      :")
     for a in argv:
         print("   ", a)
+
     # 逐项断言
+    has_py = "--python" in argv
+    py_path = argv[argv.index("--python") + 1] if has_py else ""
     checks = [
         ("exe 存在", os.path.isfile(argv[0]), argv[0]),
         ("有 serve", argv[1] == "serve", argv[1]),
         ("--config 指向配置文件", argv[3] == cfg, argv[3]),
-        ("--python 是 venv", "--python" in argv and ".venv" in argv[argv.index("--python") + 1],
-         argv[argv.index("--python") + 1] if "--python" in argv else "(缺)"),
-        ("venv python 存在",
-         os.path.isfile(argv[argv.index("--python") + 1]) if "--python" in argv else False, ""),
+        ("--python 是 venv", has_py and ".venv" in py_path, py_path),
+        ("venv python 存在", bool(py_path) and os.path.isfile(py_path), py_path),
         ("带 --api-key", "--api-key" in argv, ""),
         ("cwd = 配置目录", os.path.normcase(cwd) == os.path.normcase(os.path.dirname(cfg)), cwd),
         # 这条是上面 cwd 断言的原因：models/ 是相对 cwd 解析的
@@ -73,9 +88,9 @@ def main():
         ok = ok and bool(cond)
 
     # 单模型覆盖（切换模型路径）
-    f._cfg_override = r"D:\Basalt\basalt_config.json"
+    f._cfg_override = cfg
     argv2, _, _ = gui.App.engine_argv(f)
-    same = argv2 and argv2[3] == r"D:\Basalt\basalt_config.json"
+    same = bool(argv2) and argv2[3] == cfg
     print(("  [OK] " if same else "  [!!] ") + "_cfg_override 会覆盖 --config")
     ok = ok and bool(same)
 

@@ -2,6 +2,8 @@
 
 原生桌面窗口（Windows exe），图形化查看并操作 Basalt 推理引擎。不启动 HTTP 服务，不跳浏览器。
 
+![各尺寸图标](docs/icon-sizes.png)
+
 ## 两种用法：服务器本机 / 局域网客户端
 
 同一个 exe 可以装两处，界面会**自动识别模式**：
@@ -266,3 +268,36 @@ python -m PyInstaller basalt-gui.spec --noconfirm --clean
 ```bash
 git tag v1.1.0 && git push origin v1.1.0
 ```
+
+## 仓库结构
+
+```
+basalt-launcher/
+├── gui.py                  主程序（单文件，Tkinter + Canvas 自绘）
+├── basalt_gateway.py       多 key 网关，仅标准库；给不同的人发不同的 key
+├── logo.py                 图标生成脚本（SDF 绘制，改颜色/比例只改它）
+├── regress.py              静态回归检查（i18n 键、名称收敛、适配档位等）
+├── check_argv.py           引擎启动命令自检，不启动 GUI
+├── config.example.json     配置模板
+├── basalt-gui.spec         PyInstaller 打包配置
+├── scripts/                引擎启停脚本模板（bat 与 sh）
+├── docs/                   文档图片
+├── GATEWAY.md              网关使用说明
+└── UI_REVIEW.md            界面逐项审查记录（含每处改动的原因与实测数据）
+```
+
+以 `_` 开头的文件、`build/`、`dist/`、`_shots/`、`_dev/`、`_probe/` 都是开发期产物，已 gitignore，不进仓库。
+
+## 隐私
+
+本仓库不含任何密钥、账号、内网地址或本地绝对路径：
+
+- 真实密钥只存在于本地 `basalt-launcher.json` 与网关的 `keys.json`，两者都已 gitignore；
+- 示例与文档里出现的一律是 `你的引擎key`、`<服务器IP>`、`<仓库路径>` 这类占位符；
+- 提交记录的作者邮箱为 GitHub 的 noreply 地址。
+
+如果你 fork 后要提交，请先确认 `git status` 里没有 `basalt-launcher.json` / `keys.json` / `usage.json`。
+
+## 许可
+
+MIT。
