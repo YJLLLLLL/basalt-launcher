@@ -11,6 +11,7 @@
   "//models_dir": "可选。模型文件目录；留空则扫描配置同目录与 models/ 子目录。服务器本机才用得到。",
   "//watchdog_stop_cmd": "可选。停止自动拉起引擎的守护脚本。改配置/重启引擎前必须先停守护，否则旧参数会把引擎拉回来。",
   "//watchdog_start_cmd": "可选。恢复守护脚本。与 watchdog_stop_cmd 配对使用。",
+  "//close_action": "可选。点窗口关闭按钮时的行为：ask（每次询问，默认）/ exit（退出并停止本程序拉起的引擎）/ hide（仅关窗口，引擎继续运行）。引擎由外部启动时不生效。",
   "upstream": "http://127.0.0.1:8080",
   "api_key": "",
   "lang": "zh",
@@ -22,5 +23,6 @@
   "engine_config": "",
   "models_dir": "",
   "watchdog_stop_cmd": "",
-  "watchdog_start_cmd": ""
+  "watchdog_start_cmd": "",
+  "close_action": "ask"
 }
