@@ -80,7 +80,8 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          name: Basalt 启动器 v${{ steps.ver.outputs.version }}
+          # 标题与说明一律英文：仓库对外发布，使用者不限语种
+          name: Basalt Launcher v${{ steps.ver.outputs.version }}
           files: dist/basalt-launcher.exe
           generate_release_notes: true
         env:
