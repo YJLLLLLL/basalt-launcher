@@ -4,6 +4,7 @@ build/
 dist/
 __pycache__/
 *.exe
+*.bak
 *.bak_*
 *.pyc
 *.pyo
