@@ -32,7 +32,7 @@ import webbrowser
 # 版本号的唯一来源。
 # basalt-gui.spec 会从这个变量读出来注入 exe 的文件属性（右键 → 属性 → 详细信息），
 # 界面顶栏也显示它。改版本只改这一处，别在别处再写死一个字符串。
-APP_VERSION = "1.0.1"
+APP_VERSION = "1.0.2"
 
 # PyInstaller 打包后 Tcl/Tk 脚本库被放到 _tcl_data / _tk_data，需在导入 tkinter 前指路
 if getattr(sys, "frozen", False):
@@ -121,6 +121,9 @@ DEFAULTS = {
     "models_dir": "",                       # 模型文件目录；留空则扫配置同目录与 models/
     "watchdog_stop_cmd": "",                # 停掉自动拉起引擎的守护脚本（改配置重启前必须先停）
     "watchdog_start_cmd": "",               # 恢复守护脚本
+    # 点窗口 × 时的行为。ask = 每次询问（默认）；exit = 退出并停掉本程序启动的引擎；
+    # hide = 只隐藏窗口，引擎继续在后台跑。用户勾过"不再提示"后写这里。
+    "close_action": "ask",
 }
 ENV_KEYS = {
     "upstream": "BASALT_UPSTREAM",
@@ -211,6 +214,8 @@ def resolve_settings(cli, config_path=None):
     out["slots"] = clamp_slots(out["slots"])
     if out["lang"] not in ("zh", "en"):
         out["lang"] = "zh"
+    if out.get("close_action") not in ("ask", "exit", "hide"):
+        out["close_action"] = "ask"
     if not isinstance(out.get("models"), list):
         out["models"] = []
     return out, src
@@ -220,6 +225,25 @@ def resolve_settings(cli, config_path=None):
 # 术语尽量沿用引擎自带控制台 i18n 的官方译法
 STR = {
     "app.title": ("Basalt 启动器", "Basalt Launcher"),
+    # ---- 关闭窗口 ----
+    "close.title": ("关闭 Basalt 启动器", "Close Basalt Launcher"),
+    "close.running": ("推理引擎仍在运行，由本次启动器启动（PID {pid}）。",
+                      "The inference engine is still running, started by this launcher "
+                      "(PID {pid})."),
+    "close.q": ("关闭窗口时如何处理引擎？", "What should happen to the engine?"),
+    "close.exit": ("退出并停止引擎", "Quit and stop the engine"),
+    "close.hide": ("仅关闭窗口，引擎继续运行", "Close the window, keep the engine running"),
+    "close.noEngine": ("引擎未由本程序启动，关闭窗口不影响它。",
+                       "The engine was not started by this launcher; closing the window "
+                       "leaves it running."),
+    "close.hidden": ("已最小化到托盘区域，引擎仍在运行。再次双击图标可恢复窗口。",
+                     "Minimized to the tray area; the engine is still running. "
+                     "Double-click the icon again to restore the window."),
+    "close.remember": ("记住我的选择，不再询问", "Remember my choice and do not ask again"),
+    "close.hideTip": ("窗口已隐藏，引擎继续运行（PID {pid}）。从任务栏图标恢复。",
+                      "Window hidden, engine still running (PID {pid}). "
+                      "Restore from the taskbar icon."),
+    "close.stopped": ("正在停止引擎…", "Stopping the engine…"),
     "top.connecting": ("连接中…", "Connecting…"),
     "top.unreachable": ("无法连接 {url}", "Cannot reach {url}"),
     "top.ready": ("就绪", "Ready"),
@@ -623,6 +647,7 @@ STR = {
     "ov.mapCell": ("每格约 {per} 个专家 · 颜色为权重所在层",
                    "About {per} experts per cell · colour = the layer holding them"),
     "ov.tierZero": ("0 个", "0"),
+    "ov.tierCount": ("{v} 个", "{v}"),
     "ov.mapTop": ("{tier}占比最高，约 {p}%", "Most stay in {tier}, about {p}%"),
     # 专家卡空态：不画空轨道、不列四个「–」，只用一句话说清为什么空。
     # 只有一句：分开写"加载后…" + "请求后…"两句会读成复读，
@@ -649,6 +674,7 @@ STR = {
     "ov.k.vramFree": ("空闲显存", "Free VRAM"),
     "ov.k.upstream": ("上游", "Upstream"),
     "ov.v.slots": ("{n} 槽 · 活跃 {a}", "{n} slots · {a} busy"),
+    "ov.v.slots1": ("1 槽 · 活跃 {a}", "1 slot · {a} busy"),
     "ov.v.spec": ("{n} 步 · MTP {m}", "{n} steps · MTP {m}"),
     "ov.v.off": ("关", "off"),
     "ov.v.resident": ("常驻", "resident"),
@@ -695,8 +721,13 @@ STR = {
     "slots.notePending": ("将从 {a} 改为 {b}，点「应用」生效（会重启引擎，约 25 秒）",
                           "Will change {a} → {b}; press Apply to take effect (restarts the engine, ~25s)"),
     "slots.noteOk": ("引擎实际 {n} 个槽位", "Engine runs {n} slots"),
+    # 英文单数要单独给一条："Engine runs 1 slots" 是明显的语法错误。
+    # 引擎允许 --max-running 1，这个分支是真会走到的，不是理论情况。
+    "slots.noteOk1": ("引擎实际 1 个槽位", "Engine runs 1 slot"),
     "slots.noteDiff": ("引擎实际 {n} 个槽位（由服务端 --max-running 决定）· 配置 {m}，多出的按「未创建」显示",
                        "Engine runs {n} slots (server --max-running) · configured {m}, extras shown as not created"),
+    "slots.noteDiff1": ("引擎实际 1 个槽位（由服务端 --max-running 决定）· 配置 {m}，多出的按「未创建」显示",
+                        "Engine runs 1 slot (server --max-running) · configured {m}, extras shown as not created"),
     "slots.absent": ("未创建", "Not created"),
     "slots.absentHint": ("引擎当前没有这个槽位；槽位数由服务端 --max-running 决定。",
                          "The engine has no such slot; the count comes from the server's --max-running."),
@@ -741,7 +772,8 @@ STR = {
     "hw.unaccounted": ("其他（含权重与工作区）", "Other (weights, workspace)"),
     "hw.vramSum": ("已用 {u} = 专家 {a} + KV {k} + 其他 {o}", "Used {u} = experts {a} + KV {k} + other {o}"),
     "hw.pcie": ("PCIe {g}/{gm} x{w} · 收 {r} MB · 发 {t} MB",
-                "PCIe {g}/{gm} x{w} · in {r} MB · out {t} MB"),
+                "PCIe {g}/{gm} x{w} · RX {r} MB · TX {t} MB"),
+    "hw.cores": ("{c} 核 / {t} 线程", "{c} cores / {t} threads"),
     "hw.throttle": ("降频：{v}", "Throttling: {v}"),
     "hw.noGpu": ("无显卡数据", "No GPU readings"),
     "hw.cpuRam": ("处理器与内存", "CPU and memory"),
@@ -900,15 +932,16 @@ STR = {
     # 每一项测什么、结果该看哪个数 —— 跑之前用户需要知道这一项为什么存在，
     # 否则四个名字只是四个词。同时这也把基准页下方那片空白填上。
     "bench.d.conv": ("单轮短问答，测常用场景的解码速度。指标为 tok/s，即稳定生成阶段每秒输出 token 数。",
-                     "Short Q&A — the everyday single-turn speed. Watch tok/s: tokens per second "
-                     "while a reply streams."),
+                     "Single-turn short Q&A. Measures decode rate in tok/s over the steady-state "
+                     "generation phase."),
     "bench.d.struct": ("要求严格输出 JSON，检验指令遵循的稳定性。指标为 JSON 合法性与解码速度。",
-                       "Strict JSON output — does it follow the format reliably?"),
+                       "Constrained JSON output. Measures format compliance and decode rate."),
     "bench.d.prose": ("长段落生成，检验长输出的速度衰减。指标为首字延迟与平均 tok/s。",
-                      "Long prose — does sustained throughput drop over a long output?"),
+                      "Long-form generation. Measures throughput decay over an extended output, "
+                      "reported as first-token latency and mean tok/s."),
     "bench.d.prefill": ("一次塞入 16K 上下文，测「读得快不快」。看「预填充 tok/s」，它决定长文档进来要等多久。",
-                        "16K context in one shot — how fast it reads. Prefill tok/s decides how long "
-                        "a long document takes to ingest."),
+                        "16K context in a single request. Measures prefill rate, which determines "
+                        "how long a long document takes to ingest."),
     "bench.what": ("这四项各测什么", "What each test measures"),
     "bench.acc": ("接受率 {v}%", "acceptance {v}%"),
     "bench.len": ("每步 {v} token", "{v} tok / step"),
@@ -947,6 +980,24 @@ STR = {
                        "Reset the totals (the current ones are kept in .prev.json). Continue?"),
     "tools.vram": ("专家缓存保留显存", "Expert cache reserve"),
     "tools.vramHint": ("MiB，留空表示不限制", "MiB, empty for none"),
+    # ---- 引擎版本检测 ----
+    "eng.updateAvail": ("引擎有新版本 {v}（当前 {cur}）",
+                        "Engine update available: {v} (you have {cur})"),
+    "eng.updateGo": ("查看发行说明", "Release notes"),
+    "eng.upToDate": ("引擎已是最新版本 {v}", "Engine is up to date ({v})"),
+    "eng.checking": ("正在检查引擎版本…", "Checking engine version…"),
+    "eng.checkFail": ("无法连接版本服务器，未能检查更新",
+                      "Could not reach the release server; update check skipped"),
+    "eng.updateHint": ("升级引擎前应先停止引擎进程，卸载并替换程序目录后重新启动。",
+                       "Stop the engine process before upgrading; replace the program "
+                       "directory, then start it again."),
+    "tools.closeTitle": ("关闭窗口时", "On window close"),
+    "tools.closeAsk": ("每次询问", "Ask every time"),
+    "tools.closeExit": ("退出并停止引擎", "Quit and stop the engine"),
+    "tools.closeHide": ("仅关闭窗口，引擎继续", "Close the window, keep the engine"),
+    "tools.closeHint": ("决定点窗口关闭按钮时的行为。仅当引擎由本程序启动时生效。",
+                        "Controls what the window close button does. Applies only when the "
+                        "engine was started by this launcher."),
     "tools.apply": ("应用", "Apply"),
     "tools.vramAsk": ("这会改变引擎的显存预算，可能影响正在运行的请求。确定吗？",
                       "This changes the engine's VRAM budget and may affect running requests. Continue?"),
@@ -1379,6 +1430,68 @@ def hms(t):
     return f"{d.tm_hour:02d}:{d.tm_min:02d}:{d.tm_sec:02d}"
 
 
+# ---------------------------------------------------------------- 引擎版本检测
+ENGINE_REPO = "jesdga95/basalt"
+ENGINE_RELEASES_PAGE = f"https://github.com/{ENGINE_REPO}/releases/latest"
+_ENGINE_CHECK_TTL = 24 * 3600        # 同一个结果缓存一天，不在每次启动都联网
+
+
+def _ver_tuple(v):
+    """v0.7.3 / 0.7.3 / 0.7.3-rc1 → (0, 7, 3)。取不到数字返回 ()。
+
+    只比较前三段数字：上游 tag 带不带 v 前缀、后面有没有 -rc 后缀都出现过，
+    按字符串比会把 "v0.7.10" 判成比 "v0.7.9" 旧。
+    """
+    if not v:
+        return ()
+    nums = re.findall(r"\d+", str(v))
+    if not nums:
+        return ()
+    t = [int(x) for x in nums[:3]]
+    while len(t) < 3:
+        t.append(0)
+    return tuple(t)
+
+
+def engine_latest_version(timeout=6):
+    """查询上游最新 release。返回 (tag, published_at) 或 (None, None)。
+
+    失败一律返回 None —— 这是个"锦上添花"的检查，断网、限流、被墙都不该
+    让主界面报错或卡住。调用方根据 None 静默跳过提示。
+    """
+    url = f"https://api.github.com/repos/{ENGINE_REPO}/releases/latest"
+    req = urllib.request.Request(url, headers={
+        "Accept": "application/vnd.github+json",
+        "User-Agent": "basalt-launcher/" + APP_VERSION,
+    })
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            d = json.loads(r.read().decode("utf-8", "replace"))
+        tag = (d.get("tag_name") or "").strip()
+        return (tag or None), d.get("published_at")
+    except Exception:
+        return None, None
+
+
+def engine_update_state(local_ver):
+    """本地版本 vs 上游最新。返回 dict：
+
+    state: "latest" / "outdated" / "unknown"
+    latest: 上游 tag
+    url:    官方 release 页
+    """
+    latest, _ = engine_latest_version()
+    out = {"state": "unknown", "latest": latest, "url": ENGINE_RELEASES_PAGE,
+           "local": local_ver}
+    if not latest or not local_ver:
+        return out
+    a, b = _ver_tuple(local_ver), _ver_tuple(latest)
+    if not a or not b:
+        return out
+    out["state"] = "latest" if a >= b else "outdated"
+    return out
+
+
 # 引擎的状态枚举 → i18n key。中文界面里直接印 completed / running，
 # 用户第一反应是"这是不是没翻译完"；而且列宽只有 78px，completed 会被
 # 截成 "complete" —— 连英文都不是个词。
@@ -1405,13 +1518,25 @@ def _mon_state_txt(state):
 
 
 def dur(seconds):
-    """时长 → 「3 天 4 小时」「12 分 5 秒」这样的可读写法。"""
+    """时长 → 「3 天 4 小时」「12 分 5 秒」这样的可读写法。
+
+    单位必须跟随界面语言：这里是纯格式化函数，绕过 i18n 直接写中文单位，
+    英文界面上就会出现 "Up 20 小时 42 分" 这种半中半英。
+    """
     if not isinstance(seconds, (int, float)) or seconds < 0:
         return "–"
     s = int(seconds)
     d, s = divmod(s, 86400)
     h, s = divmod(s, 3600)
     m, s = divmod(s, 60)
+    if LANG == "en":
+        if d:
+            return f"{d} d {h} h"
+        if h:
+            return f"{h} h {m} min"
+        if m:
+            return f"{m} min {s} s"
+        return f"{s} s"
     if d:
         return f"{d} 天 {h} 小时"
     if h:
@@ -1524,54 +1649,18 @@ def _aa_photo(key, wpx, hpx, painter):
     return ph
 
 
-def _aa_corner_tiles(rpx, fill):
-    """生成四块 r×r 圆角角块（左上/右上/左下/右下），来自同一张 2r×2r 圆角图。
-
-    大卡片若整块 4 倍超采样，1500×500 要 ~190ms；四个小角块只要 ~1ms。
-    """
-    key = ("corner", round(rpx, 1), fill)
-    tiles = _AA_CACHE.get(key)
-    if tiles is not None:
-        return tiles
-    D = max(2, round(2 * rpx))
-    im = Image.new("RGBA", (D * AA_SS, D * AA_SS), (0, 0, 0, 0))
-    ImageDraw.Draw(im).rounded_rectangle(
-        [0, 0, D * AA_SS - 1, D * AA_SS - 1], radius=rpx * AA_SS, fill=_rgba(fill))
-    small = im.resize((D, D), Image.LANCZOS)
-    h = max(1, round(rpx))
-    tiles = (
-        ImageTk.PhotoImage(small.crop((0, 0, h, h))),
-        ImageTk.PhotoImage(small.crop((D - h, 0, D, h))),
-        ImageTk.PhotoImage(small.crop((0, D - h, h, D))),
-        ImageTk.PhotoImage(small.crop((D - h, D - h, D, D))),
-    )
-    _AA_CACHE[key] = tiles
-    _AA_ORDER.append(key)
-    if len(_AA_ORDER) > _AA_MAX:
-        _AA_CACHE.pop(_AA_ORDER.pop(0), None)
-    return tiles
-
-
 def aa_rrect(cv, x, y, w, h, r, fill=None, outline=None, ow=1):
     """抗锯齿圆角矩形（可只描边）。坐标与尺寸为逻辑像素。
 
-    大面积纯填充走九宫格（四角贴片 + 中部原生矩形），避免整块超采样拖慢首帧；
-    小尺寸或带描边的仍走整块超采样，保证边缘与描边精确。
+    一律整块超采样后缩放。早期用「四角贴片 + 中央矩形」的九宫格拼法是错的：
+    贴片由 2r×2r 的整圆角图裁切而来，裁切边自带半透明像素，与中央矩形硬接时
+    会沿圆角内侧露出一圈比填充色更亮的细线；即使把贴片按设备像素对齐，
+    也只是把这条线从直角边缘挪到圆角内侧。整块绘制的边缘只有一条等距线，
+    圆角与直边天然连续，不存在接缝。
+    缓存按 (尺寸, 半径, 颜色) 命中，同一按钮重绘不会重复超采样。
     """
     wpx, hpx = max(1, round(w * S)), max(1, round(h * S))
     rpx = max(0.0, min(r * S, wpx / 2, hpx / 2))
-    if (HAVE_PIL and fill and not outline and rpx >= 2
-            and (wpx > 8 * rpx or hpx > 8 * rpx)):
-        tiles = _aa_corner_tiles(rpx, fill)
-        rr = rpx / S
-        # 中间两条带（直边不需要抗锯齿，原生矩形零成本）
-        cv.create_rectangle(x + rr, y, x + w - rr, y + h, fill=fill, outline="")
-        cv.create_rectangle(x, y + rr, x + w, y + h - rr, fill=fill, outline="")
-        cv.create_image(x, y, image=tiles[0], anchor="nw")
-        cv.create_image(x + w - rr, y, image=tiles[1], anchor="nw")
-        cv.create_image(x, y + h - rr, image=tiles[2], anchor="nw")
-        cv.create_image(x + w - rr, y + h - rr, image=tiles[3], anchor="nw")
-        return
     key = ("rr", wpx, hpx, round(rpx, 1), fill, outline, ow)
 
     def paint(d, ss):
@@ -1844,7 +1933,14 @@ def meter(cv, x, y, w, pct, color=C.BLUE, h=6):
 
 
 def kv(cv, x, y, k, v, kw_=96, size=13):
-    """左标签右值的一行，标签用次要色。"""
+    """左标签右值的一行，标签用次要色。
+
+    kw_ 是标签列宽。调用方若按固定值给（例如 gw*0.36），英文标签比中文长，
+    "Uncached on SSD" 会溢出到值的起点上，看起来像 "SSD" 与 "None" 粘在一起。
+    这里按实际文字宽度兜底：给了 kw_ 但仍不够时自动右移，保证两者不重叠。
+    """
+    need = tw(str(k), size) + 12
+    kw_ = max(kw_, need)
     cv.create_text(x, y, text=k, anchor="w", font=F(size), fill=C.TEXT2)
     cv.create_text(x + kw_, y, text=str(v), anchor="w", font=F(size), fill=C.TEXT)
 
@@ -2910,6 +3006,11 @@ class App:
         self.watchdog_start_cmd = str(settings.get("watchdog_start_cmd") or "").strip()
         self.engine_proc = None
         self.engine_tree = False     # Windows 下经 shell 启动（.bat/.cmd）时为 True
+        # 用户是否主动要求停止（engine_stop 置位、engine_start 清除）。
+        # 「进程退出了」这件事有两条路径会观察到：_engine_reader 的 p.wait()
+        # 和 engine_stop 里 reap 线程的 p.wait()。两者返回顺序不定，
+        # 用这个独立标志判「是不是被停的」，不去读 engine_state 的瞬时值。
+        self.engine_stop_req = threading.Event()
         # idle / starting / running / ready / stopping / failed
         self.engine_state = "idle"
         self.engine_started_at = 0.0  # 本次启动的起始时间，用于「启动中 12s」秒表
@@ -3380,10 +3481,13 @@ class App:
     def _slots_note(self, eng_total):
         if not hasattr(self, "slots_note"):
             return
+        # 英文单数单独走一条文案，见 slots.noteOk1 的说明
+        _n = int(eng_total or 0)
         if eng_total == self.slots:
-            txt = tr("slots.noteOk", n=eng_total)
+            txt = tr("slots.noteOk1" if _n == 1 else "slots.noteOk", n=eng_total)
         else:
-            txt = tr("slots.noteDiff", n=eng_total, m=self.slots)
+            txt = tr("slots.noteDiff1" if _n == 1 else "slots.noteDiff",
+                     n=eng_total, m=self.slots)
         if txt != getattr(self, "_slots_note_txt", None):
             self._slots_note_txt = txt
             self.slots_note.configure(text=txt)
@@ -4140,7 +4244,7 @@ class App:
         # 一个单位被切掉半边比整列省略号更难看，也更难猜。
         # 「适配」给 74：中文表头"适配"两个字加上对勾图标正好到边。
         for c, k, w, anchor, stretch in (("model", "lib.col.model", 226, "w", True),
-                                         ("local", "lib.col.local", 72, "center", False),
+                                         ("local", "lib.col.local", 94, "center", False),
                                          ("size", "lib.col.size", 96, "e", False),
                                          ("fit", "lib.col.fit", 74, "center", False),
                                          ("speed", "lib.col.speed", 98, "center", False)):
@@ -5693,6 +5797,20 @@ class App:
         def sec(title, sub=None):
             """只要内容容器时的简写。"""
             return section(title, sub)[0]
+
+        # 0) 引擎版本提示条。默认不占位：查完确实是新版才 pack 进来，
+        #    已是最新或查询失败时整条不存在，避免每次打开都看到一句"无更新"。
+        self.eng_update_bar = tk.Frame(inner, bg=mix("#FFFFFF", C.ORANGE, 0.12))
+        self.eng_update_lbl = tk.Label(
+            self.eng_update_bar, text="", bg=mix("#FFFFFF", C.ORANGE, 0.12),
+            fg=mix(C.ORANGE, C.TEXT, 0.45), font=F(13), anchor="w", justify="left",
+            wraplength=P(760))
+        self.eng_update_lbl.pack(side="left", fill="x", expand=True,
+                                 padx=(P(G.PAGE), P(G.S2)), pady=P(G.S2))
+        self.eng_update_btn = Btn(self.eng_update_bar, tr("eng.updateGo"),
+                                  self._open_engine_release, kind="plain", h=26)
+        self.eng_update_btn.pack(side="right", padx=(0, P(G.PAGE)))
+        self.eng_update_shown = False
 
         # 1) 进程
         s1, h1 = section(tr("eng.proc"))
@@ -8309,12 +8427,19 @@ class App:
         # 有内容时再按行数长到 9 行，并允许滚动。
         self.tool_text = tk.Text(out_box.inner, height=1, bg=C.CARD, fg=C.TEXT,
                                  font=F(12, mono=True), relief="flat", padx=0, pady=0,
+                                 # 提示语是两行，若沿用默认行距，两行小字会紧贴成
+                                 # 一坨；给一点段后距让两行读得开，同时保持它比
+                                 # JSON 正文（行距 0）松、看就知道这是说明不是数据。
+                                 spacing3=P(3),
                                  wrap="none", state="disabled")
         self.tool_text.pack(fill="both", expand=True)
-        # 一进来就是个空框，谁都不知道该干什么 —— 先放一句提示
+        # 一进来就是个空框，谁都不知道该干什么 —— 先放一句提示。
+        # 高度按提示的行数给：固定 height=1 装两行时下半行会被裁掉一半，
+        # 看着像"行距不对"。有内容时 tools_show 会按实际行数重设高度。
         self.tool_text.configure(state="normal")
         self.tool_text.insert("end", tr("tools.endpointHint"))
-        self.tool_text.configure(state="disabled")
+        _hint_lines = tr("tools.endpointHint").count("\n") + 1
+        self.tool_text.configure(height=_hint_lines, state="disabled")
 
         # 引擎操作
         s3 = section(tr("tools.engine"))
@@ -8332,6 +8457,20 @@ class App:
             side="left", padx=(P(G.S3), 0))
         self.tool_msg = tk.Label(s3, text="", bg=C.CARD, fg=C.TEXT2, font=F(12), anchor="w")
         self.tool_msg.pack(fill="x", pady=(P(G.S2), 0))
+
+        # 关闭行为：勾过"不再询问"之后，用户要能在这里改回来
+        row = tk.Frame(s3, bg=C.CARD)
+        row.pack(fill="x", pady=(P(G.S3), 0))
+        tk.Label(row, text=tr("tools.closeTitle"), bg=C.CARD, fg=C.TEXT2,
+                 font=F(13)).pack(side="left", padx=(0, P(G.S2)))
+        self.close_seg = Seg(
+            row, [("ask", tr("tools.closeAsk")), ("exit", tr("tools.closeExit")),
+                  ("hide", tr("tools.closeHide"))],
+            value=self.settings.get("close_action") or "ask",
+            cmd=self._set_close_action)
+        self.close_seg.pack(side="left")
+        tk.Label(s3, text=tr("tools.closeHint"), bg=C.CARD, fg=C.TEXT3,
+                 font=F(12), anchor="w").pack(fill="x", pady=(P(G.S2), 0))
 
         # 定价
         s4 = section(tr("tools.pricing"))
@@ -8742,6 +8881,12 @@ class App:
                 kind, val = self.sq.get_nowait()
                 if kind == "status":
                     self.S_status = None if "__error__" in val else val
+                    # 拿到引擎版本后查一次上游是否有新版。只在首次拿到版本时发起，
+                    # 之后靠 _ENGINE_CHECK_TTL 缓存，不会反复联网。
+                    _v = (val or {}).get("version") if "__error__" not in val else None
+                    if _v and _v != getattr(self, "_eng_ver_seen", None):
+                        self._eng_ver_seen = _v
+                        self._check_engine_update(_v)
                 elif kind == "health":
                     self.S_health = None if "__error__" in val else val
                 elif kind == "props":
@@ -8876,6 +9021,7 @@ class App:
             self._eng_log(err or tr("eng.noStartCmd"), "error")
             return
         self._port_pid_cache = None
+        self.engine_stop_req.clear()     # 新一轮启动，清除上一轮的停止意图
         self.engine_state = "starting"
         self.engine_started_at = time.time()
         # 日志里把 api-key 遮掉：用户会把它截图发出来
@@ -8956,7 +9102,13 @@ class App:
         except Exception:
             pass
         code = p.wait()
-        stopped = self.engine_state == "stopping"
+        # 判「这次退出是不是用户主动停的」，不能用 engine_state == "stopping" 去猜。
+        # engine_stop() 里除本线程外还起了一个 reap() 线程同样 p.wait()，
+        # 两者谁先返回谁先写 engine_state：reap 先跑就先写成 idle，
+        # 本线程再读就是 "idle" ≠ "stopping" → 误判成崩溃，界面显示"已失败"。
+        # 用户点了停止却看到"失败"并弹橙色告警，就是这个竞态造成的。
+        # 改为读 engine_stop() 一开始就置位的停止意图标志，与谁先抢到无关。
+        stopped = self.engine_stop_req.is_set() or self.engine_state == "stopping"
         self.engine_state = "idle" if (code == 0 or stopped) else "failed"
         self._eng_log(tr("eng.exited", code=code),
                       "info" if (code == 0 or stopped) else "warn")
@@ -8964,12 +9116,16 @@ class App:
     def engine_stop(self):
         self._port_pid_cache = None
         if self.engine_stop_cmd:
+            self.engine_stop_req.set()
             self._eng_log(tr("eng.stopping", cmd=self.engine_stop_cmd))
             threading.Thread(target=self._run_stop_cmd, daemon=True).start()
             return
         p = self.engine_proc
         if not p or p.poll() is not None:
             return
+        # 先置停止意图，再改状态：_engine_reader 那边可能在同一刻被唤醒，
+        # 只要意图标志已置位，它就不会把这次退出当成崩溃。
+        self.engine_stop_req.set()
         self.engine_state = "stopping"
         self._eng_log(tr("eng.stoppingProc"))
         try:
@@ -9722,8 +9878,8 @@ class App:
                                text=tr("ov.tier." + TIER_NAME[t]))
                 cv.create_text(P_ + leg_w - 6, ly + 8, anchor="e", font=F(12),
                                fill=C.TEXT,
-                               text=("%s 个" % f"{int(round(ev)):,}") if c_
-                               else tr("ov.tierZero"))
+                               text=(tr("ov.tierCount", v=f"{int(round(ev)):,}") if c_
+                                     else tr("ov.tierZero")))
                 ly += row_gap
 
             # 结论行：占比最大的一层，一句话给结论，用户不必自己比四行数字
@@ -9760,14 +9916,15 @@ class App:
         y += expert_h + G.GAP
         rows = [
             (tr("ov.k.model"), model_display(eng.get("model")) or "–"),
-            (tr("ov.k.version"), (eng.get("version") or "?") +
+            (tr("ov.k.version"), (eng.get("version") or "–") +
              (f" · {eng['commit']}" if eng.get("commit") else "")),
             (tr("ov.k.quant"), eng.get("quant") or "–"),
             (tr("ov.k.context"), f"{kt(eng.get('context'))} / {kt(eng.get('max_context'))} tok"),
             # 槽位总数取不到时不能印 "?"：那是把"引擎这个版本没报这个字段"
             # 的实现细节直接摊给用户看。改为只说配置值，并标明"活跃 0"。
             (tr("ov.k.slots"),
-             (tr("ov.v.slots",
+             (tr("ov.v.slots1" if (sl.get("total") or eng.get("batch_slots")) == 1
+                 else "ov.v.slots",
                  n=sl.get("total") or eng.get("batch_slots"),
                  a=sl.get("active", eng.get("running", 0)))
               if (sl.get("total") or eng.get("batch_slots"))
@@ -9775,7 +9932,7 @@ class App:
              + f" · {tr('ov.v.slotsCfg', m=self.slots)}"),
             (tr("ov.k.spec"), tr("ov.v.spec", n=eng.get("spec"), m=eng.get("mtp_max", 0))
              if eng.get("spec") else tr("ov.v.off")),
-            (tr("ov.k.kv"), (eng.get("kv") or "?") +
+            (tr("ov.k.kv"), (eng.get("kv") or "–") +
              (" · " + tr("ov.v.resident") if eng.get("kv_resident") else "")),
             (tr("ov.k.expertCache"), tr("ov.v.cacheSlots", m=mib(eng.get("expert_cache_mib")),
                                         n=eng.get("expert_slots", 0))),
@@ -10119,7 +10276,7 @@ class App:
         # 之前缺字段时整行变成 "· None / None · None · CUDA None"，全是洞。
         _cbits = [x for x in (
             st.get("cpu_name"),
-            (f"{st.get('cores')} 核 / {st.get('threads')} 线程"
+            (tr("hw.cores", c=st.get("cores"), t=st.get("threads"))
              if (st.get("cores") or st.get("threads")) else None),
             st.get("driver"),
             (f"CUDA {st.get('cuda')}" if st.get("cuda") else None),
@@ -10167,10 +10324,188 @@ class App:
                                fill=C.TEXT3)
         cv.configure(scrollregion=(0, 0, W, y + H2 + 4))
 
-    def on_close(self):
+    # ---------------------------------------------------------------- 关闭窗口
+    def _open_engine_release(self):
+        """打开 Basalt 官方最新 release 页。"""
+        try:
+            webbrowser.open(ENGINE_RELEASES_PAGE)
+        except Exception:
+            pass
+
+    def _check_engine_update(self, local_ver):
+        """后台查一次上游版本，结果回主线程决定是否显示提示条。
+
+        只在 Engine 页已经是新版/正常时才会显示，所以这个函数本身不做任何
+        用户可见的输出；查询失败静默返回。
+        """
+        if not local_ver or getattr(self, "_eng_upd_busy", False):
+            return
+        now = time.time()
+        cached = getattr(self, "_eng_upd_cache", None)
+        if cached and now - cached[0] < _ENGINE_CHECK_TTL:
+            self._render_engine_update(cached[1])
+            return
+        self._eng_upd_busy = True
+
+        def work():
+            st = engine_update_state(local_ver)
+            st["at"] = local_ver
+            self._ui(lambda: self._on_engine_update(st))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _on_engine_update(self, st):
+        self._eng_upd_busy = False
+        self._eng_upd_cache = (time.time(), st)
+        self._render_engine_update(st)
+
+    def _render_engine_update(self, st):
+        """有新版才显示提示条。已是最新 / 未知一律隐藏。"""
+        bar = getattr(self, "eng_update_bar", None)
+        if bar is None or not self._alive(bar):
+            return
+        if st.get("state") == "outdated":
+            self.eng_update_lbl.configure(text=tr("eng.updateAvail",
+                                                  v=st.get("latest"),
+                                                  cur=st.get("local") or "–"))
+            if not self.eng_update_shown:
+                bar.pack(fill="x", pady=(0, P(G.S3)), before=bar.master.winfo_children()[0])
+                self.eng_update_shown = True
+        else:
+            if self.eng_update_shown:
+                bar.pack_forget()
+                self.eng_update_shown = False
+
+    # ---------------------------------------------------------------- 关闭窗口
+    def _set_close_action(self, key):
+        """记住点 × 时的行为（ask / exit / hide），写进配置文件。"""
+        if key not in ("ask", "exit", "hide"):
+            return
+        self.settings["close_action"] = key
+        self._save({"close_action": key})
+
+    def _engine_owned_alive(self):
+        """引擎是否由本程序启动且仍在运行。返回 PID 或 None。
+
+        区分"由我启动"和"外部已在跑"是关键：外部引擎不归本程序管，
+        关窗口时不该去动它，也不该弹确认打扰用户。
+        """
+        p = getattr(self, "engine_proc", None)
+        if p is None:
+            return None
+        try:
+            return p.pid if p.poll() is None else None
+        except Exception:
+            return None
+
+    def _close_dialog(self, pid):
+        """自绘的关闭确认框。返回 'exit' / 'hide' / None（取消）。
+
+        不用 tkinter.messagebox：系统对话框会破坏整窗的自绘风格，
+        且无法放"记住我的选择"这种本程序特有的选项。
+        """
+        top = tk.Toplevel(self.root)
+        top.title(tr("close.title"))
+        top.transient(self.root)
+        top.resizable(False, False)
+        top.configure(bg=C.BG)
+        try:
+            top.grab_set()
+        except tk.TclError:
+            pass
+
+        w, h = P(460), P(240)
+        r = self.root
+        x = r.winfo_rootx() + (r.winfo_width() - w) // 2
+        y = r.winfo_rooty() + (r.winfo_height() - h) // 3
+        top.geometry(f"{w}x{h}+{max(0, x)}+{max(0, y)}")
+
+        cv = tk.Canvas(top, bg=C.BG, highlightthickness=0, bd=0)
+        cv.pack(fill="both", expand=True)
+        cw, ch = w / S, h / S
+        card(cv, 12, 12, cw - 24, ch - 24, "")
+        # card() 返回的是标题基线之后的内容起点，这里不需要标题，直接自排
+        cv.create_text(30, 40, anchor="w", text=tr("close.title"),
+                       font=F(16, "bold"), fill=C.TEXT)
+        cv.create_text(30, 68, anchor="w", text=tr("close.running", pid=pid),
+                       font=F(13), fill=C.TEXT2)
+        cv.create_text(30, 90, anchor="w", text=tr("close.q"),
+                       font=F(13), fill=C.TEXT2)
+
+        remember = tk.BooleanVar(value=False)
+        chk = tk.Checkbutton(top, text=tr("close.remember"), variable=remember,
+                             bg=C.CARD, fg=C.TEXT2, font=F(12),
+                             activebackground=C.CARD, activeforeground=C.TEXT,
+                             selectcolor=C.CARD, bd=0, highlightthickness=0)
+        chk.place(x=P(30), y=P(112))
+
+        result = {"v": None}
+
+        def pick(v):
+            result["v"] = v
+            if remember.get():
+                self.settings["close_action"] = v
+                self._save({"close_action": v})
+            top.destroy()
+
+        # 两个动作都是"会丢东西"的，所以都不给主色；区别只在措辞
+        b_hide = Btn(top, tr("close.hide"), lambda: pick("hide"), kind="primary", h=32)
+        b_hide.place(x=P(30), y=P(150))
+        b_exit = Btn(top, tr("close.exit"), lambda: pick("exit"), kind="secondary", h=32)
+        b_exit.place(x=P(30) + P(b_hide._tw() + 12), y=P(150))
+
+        top.bind("<Escape>", lambda _e: top.destroy())
+        top.protocol("WM_DELETE_WINDOW", top.destroy)
+        self.root.wait_window(top)
+        return result["v"]
+
+    def _do_close(self, action):
+        """按 action 收尾：exit 先停引擎再销毁窗口；hide 只隐窗口。"""
+        if action == "hide":
+            # 隐藏窗口，但引擎与轮询线程继续跑。stop / chat_abort 都不能置位，
+            # 否则轮询停了，恢复窗口后各项数据会僵在旧值上。
+            self.root.withdraw()
+            return
+        # exit：引擎是本程序拉起的，必须一起停掉，否则会留下孤儿进程占着显存。
+        # engine_stop 内部会 taskkill /T /F（连子进程），但 reap 是在后台线程里等，
+        # 所以这里要自己同步确认进程真的没了再销毁窗口。
         self.stop.set()
         self.chat_abort.set()
+        p = getattr(self, "engine_proc", None)
+        try:
+            if self._engine_owned_alive():
+                self.engine_stop()
+                if p is not None:
+                    try:
+                        p.wait(timeout=8)
+                    except Exception:
+                        try:
+                            p.kill()
+                            p.wait(timeout=3)
+                        except Exception:
+                            pass
+        except Exception:
+            pass
         self.root.destroy()
+
+    def on_close(self):
+        """点窗口 ×。
+
+        引擎由本程序启动且仍在运行时，直接 destroy 会留下孤儿进程继续占显存，
+        而用户完全不知道；反过来若引擎是外部起的，弹确认又是多余的打扰。
+        所以这里先判断归属，再按 close_action 决定：ask / exit / hide。
+        """
+        pid = self._engine_owned_alive()
+        if pid is None:
+            # 没有本程序启动的引擎：关窗口就是纯关窗口，不需要任何提示
+            self._do_close("exit")
+            return
+        action = self.settings.get("close_action") or "ask"
+        if action == "ask":
+            action = self._close_dialog(pid)
+            if action is None:
+                return          # 用户取消，什么都不做
+        self._do_close(action)
 
 
 # ---------------------------------------------------------------- 入口

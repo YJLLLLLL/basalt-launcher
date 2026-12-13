@@ -32,7 +32,7 @@ def read_version():
 
 
 VERSION = read_version()
-# Windows 版本资源要求四段数字；1.0.1 → (1, 0, 1, 0)
+# Windows 版本资源要求四段数字，不足补 0（例：1.2.3 → (1, 2, 3, 0)）
 _parts = [int(p) for p in re.findall(r"\d+", VERSION)[:4]]
 while len(_parts) < 4:
     _parts.append(0)
