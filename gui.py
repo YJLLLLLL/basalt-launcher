@@ -252,6 +252,30 @@ STR = {
     "wiz.done": ("完成", "Done"),
     "wiz.reading": ("正在读取本机硬件…", "Reading local hardware…"),
 
+    # 角色选择必须排在最前：本机部署还是连接已有引擎，是两种完全不同的用法。
+    # 不先问就默认本机，等于替用户做了决定 —— 客户端用户会被迫看一遍安装引擎。
+    "wiz.roleTitle": ("打算怎么使用？", "How will you use this?"),
+    "wiz.roleSub": ("这一步决定后面要做什么。两种选择随时都能在窗口里改回来。",
+                    "This decides the setup steps. You can switch between them at any time."),
+    "wiz.roleLocal": ("在这台机器上部署引擎", "Run the engine on this machine"),
+    "wiz.roleLocalWhy": ("自己装引擎和模型，直接在本机推理。会读本机硬件，告诉你大概能跑多快。",
+                         "Install the engine and models here and run inference locally. "
+                         "Your hardware is checked so you know what to expect."),
+    "wiz.roleClient": ("连接已有的引擎", "Connect to an existing engine"),
+    "wiz.roleClientWhy": ("引擎在另一台机器上（局域网或公网）。只需要填地址和密钥，不装任何东西。",
+                          "The engine runs on another machine, on the LAN or the internet. "
+                          "Only an address and key are needed; nothing is installed."),
+    "wiz.roleGo": ("继续", "Continue"),
+    "wiz.rolePick": ("请先选择一种用法。", "Choose one of the options first."),
+    "wiz.roleBack": ("返回", "Back"),
+    "wiz.clientSub": ("引擎地址由部署方提供；填入后即可使用全部功能。",
+                      "The address is provided by whoever deployed the engine. "
+                      "Fill it in to use all features."),
+    "wiz.clientHint": ("这台机器不安装引擎，也不会显示「引擎」页。地址可随时在窗口顶部的"
+                       "「连接」里修改。",
+                       "No engine is installed here and the Engine page is hidden. "
+                       "The address can be changed at any time from Connection in the title bar."),
+
     "wiz.hwTitle": ("这台机器能跑什么", "What this machine can run"),
     "wiz.hwSub": ("先读取显卡与内存，据此判断可运行的模型与大致速度。这些数据本机直读，不需要引擎。",
                   "Reads the GPU and memory to judge which models fit and roughly how fast "
@@ -262,18 +286,30 @@ STR = {
     "wiz.hw.ram": ("内存", "Memory"),
     "wiz.hw.verdict": ("结论", "Verdict"),
     "wiz.hw.noGpu": ("未检测到 NVIDIA 显卡", "No NVIDIA GPU detected"),
-    "wiz.hw.verdictOk": ("{v} GiB 显存 + {r} GiB 内存可运行最小的模型，速度约 {s} tok/s。",
-                         "{v} GiB VRAM and {r} GiB memory will run the smallest model at about "
-                         "{s} tok/s."),
-    "wiz.hw.verdictTight": ("{v} GiB 显存 + {r} GiB 内存可以运行，多数专家会落盘，速度约 {s} tok/s。",
-                            "{v} GiB VRAM and {r} GiB memory will run it, with most experts on "
-                            "disk, at about {s} tok/s."),
-    "wiz.hw.verdictNo": ("{v} GiB 显存 + {r} GiB 内存不足以在本机运行，建议连接到有显卡的服务器。",
-                         "{v} GiB VRAM and {r} GiB memory is not enough to run locally; connect "
-                         "to a machine with a suitable GPU instead."),
-    "wiz.hw.verdictNoGpu": ("没有可用的 NVIDIA 显卡，无法在本机推理。可以继续安装，用于连接远端引擎。",
-                            "No usable NVIDIA GPU, so this machine cannot run inference. You can "
-                            "still continue and use it to connect to a remote engine."),
+    # 结论只陈述事实，不替用户决定去向。早期版本在显存偏小时写「建议连接到有显卡的
+    # 服务器」—— 那是替用户做决定，而且显存小本来就不影响能否运行。
+    "wiz.hw.verdictOk": ("{v} GiB 显存 + {r} GiB 内存可以在这台机器上运行，预计 {s} tok/s。",
+                         "{v} GiB VRAM and {r} GiB memory will run it on this machine, "
+                         "at about {s} tok/s."),
+    "wiz.hw.verdictTight": ("{v} GiB 显存 + {r} GiB 内存可以在这台机器上运行，预计 {s} tok/s。"
+                            "多数专家会放在固态盘上按需换入，所以比大显存机器慢。",
+                            "{v} GiB VRAM and {r} GiB memory will run it on this machine, "
+                            "at about {s} tok/s. Most experts stay on the SSD and are swapped "
+                            "in as needed, so it is slower than on a larger GPU."),
+    "wiz.hw.verdictSlow": ("{v} GiB 显存 + {r} GiB 内存可以在这台机器上运行，但内存只够放运行时，"
+                           "专家几乎全部要现读，预计 {s} tok/s。只适合偶尔使用。",
+                           "{v} GiB VRAM and {r} GiB memory will run it on this machine, but "
+                           "memory can hold little more than the runtime, so nearly every expert "
+                           "is read from disk: about {s} tok/s. Practical only for occasional use."),
+    "wiz.hw.verdictNoRam": ("{v} GiB 显存 + {r} GiB 内存不足以在这台机器上启动引擎："
+                            "内存要放下运行时与 KV 缓存。可以换用更小的模型，或连接到别的机器。",
+                            "{v} GiB VRAM and {r} GiB memory cannot start the engine here: "
+                            "memory has to hold the runtime and KV cache. Use a smaller model, "
+                            "or connect to another machine."),
+    "wiz.hw.verdictNoGpu": ("没有检测到 NVIDIA 显卡，引擎无法在这台机器上推理。"
+                            "这台机器仍可作为客户端连接别处的引擎。",
+                            "No NVIDIA GPU was detected, so the engine cannot run inference on "
+                            "this machine. It can still connect to an engine elsewhere."),
     "wiz.hw.readFailed": ("读取本机硬件失败：{e}", "Could not read local hardware: {e}"),
 
     "wiz.engTitle": ("安装推理引擎", "Install the inference engine"),
@@ -288,15 +324,23 @@ STR = {
                             "If it is on a remote machine, this application will connect to it "
                             "as a client."),
     "wiz.eng.missing": ("本机没有找到引擎。", "No engine found on this machine."),
-    "wiz.eng.missingHint": ("可以下载官方发行包（{v}，约 {s} MB）并安装到本程序目录下。\n"
-                            "网络较慢时也可以手动下载，程序会告诉你放到哪个目录。",
-                            "Download the official release ({v}, about {s} MB) and install it "
-                            "beside this application.\nOn a slow connection you can also "
-                            "download manually; the program will show where to put it."),
+    # 目标目录必须直接写在正文里，不能等用户点了「手动下载」才告诉他 ——
+    # 截图里那句「程序会告诉你放到哪」等于什么都没说。
+    "wiz.eng.missingHint": ("安装位置：{p}\n"
+                            "官方发行包约 {s} MB（{v}）。可以直接点下面的按钮下载并安装；"
+                            "网络慢时也可手动下载，把压缩包解压到上面的目录。\n"
+                            "暂时不想装可以跳过，稍后在「引擎」页再做。",
+                            "Install to: {p}\n"
+                            "The official package is about {s} MB ({v}). Use the button below "
+                            "to download and install it, or download manually and unpack the "
+                            "archive into the folder above.\n"
+                            "You can skip this and do it later from the Engine page."),
     "wiz.eng.download": ("下载并安装", "Download and install"),
     "wiz.eng.manual": ("手动下载", "Download manually"),
+    "wiz.eng.retry": ("重试查询版本", "Retry version check"),
+    "wiz.eng.rechecking": ("正在重新查询版本…", "Checking the version again…"),
     "wiz.eng.recheck": ("重新检测", "Check again"),
-    "wiz.eng.skip": ("跳过", "Skip"),
+    "wiz.eng.skip": ("跳过，稍后再装", "Skip for now"),
     "wiz.eng.downloading": ("正在下载引擎 {v}…", "Downloading engine {v}…"),
     "wiz.eng.dlHint": ("下载完成后会自动解压到程序目录。", "It will be unpacked beside this "
                                                           "application when the download finishes."),
@@ -429,9 +473,12 @@ STR = {
     "lib.col.arch": ("架构", "Arch"),
     "lib.col.ctx": ("上下文", "Context"),
     "lib.col.cmd": ("下载命令", "Download command"),
-    "lib.fit.ok": ("✓ 可运行", "✓ Fits"),
-    "lib.fit.tight": ("△ 勉强", "△ Tight"),
-    "lib.fit.no": ("✗ 不可行", "✗ Too big"),
+    "lib.fit.ok": ("✓ 可运行", "✓ Runs"),
+    "lib.fit.tight": ("△ 可运行，较慢", "△ Runs, slower"),
+    "lib.fit.slow": ("△ 可运行，很慢", "△ Runs, very slow"),
+    "lib.fit.no": ("✗ 无法在本机运行", "✗ Cannot run here"),
+    "lib.fit.noGpu": ("✗ 无显卡", "✗ No GPU"),
+    "lib.fit.noRam": ("✗ 内存不足", "✗ Not enough memory"),
     "lib.fit.unknown": ("未知", "Unknown"),
     # 「体积」列缺数时用同一个词，不要一列写杠、一列写字。
     "lib.unknown": ("未知", "Unknown"),
@@ -452,8 +499,17 @@ STR = {
     "lib.hwLine": ("本机：显存 {v} GB · 内存 {r} GB · 已装 {n} 个模型", "This machine: {v} GB VRAM · {r} GB RAM · {n} models installed"),
     "lib.delAskVerdict": ("该档位意味着：{v}\n\n仍要执行吗？", "Meaning: {v}\n\nProceed anyway?"),
     "lib.fit.ok.why": ("显存能常驻大部分专家，日常使用流畅", "Most experts stay in VRAM; smooth for daily use"),
-    "lib.fit.tight.why": ("专家需频繁自固态盘换入，生成速度明显下降", "Frequently reads experts from SSD; noticeably slower"),
-    "lib.fit.no.why": ("显存与内存都不足以支撑，加载会失败或极慢", "Not enough VRAM/RAM; load fails or crawls"),
+    "lib.fit.tight.why": ("能运行，但专家需频繁自固态盘换入，生成速度明显下降",
+                          "It runs, but experts are read from SSD often and generation is "
+                          "noticeably slower"),
+    "lib.fit.slow.why": ("能运行，但内存几乎无法缓存专家，速度会很慢",
+                         "It runs, but memory can barely cache experts, so it will be very slow"),
+    "lib.fit.no.why": ("内存不足以容纳运行时与 KV 缓存，无法在本机启动",
+                       "Not enough memory for the runtime and KV cache; it cannot start here"),
+    "lib.fit.noGpu.why": ("未检测到 NVIDIA 显卡，引擎无法在本机推理",
+                          "No NVIDIA GPU detected; the engine cannot run inference here"),
+    "lib.fit.noRam.why": ("内存不足以容纳运行时与 KV 缓存，无法在本机启动",
+                          "Not enough memory for the runtime and KV cache; it cannot start here"),
     "lib.sizeEst": ("体积为按参数量估算，下载后以实际为准", "Size estimated from parameter count"),
     "tab.svc": ("服务", "Service"),
     "tab.eng": ("引擎", "Engine"),
@@ -1464,19 +1520,22 @@ def model_alias(display_or_name):
 # ---------------------------------------------------------------- 本机体检与适配判断
 # 判断一个 .basalt 能否在本机跑，只需要三个数：文件大小、显存总量、内存总量。
 # basalt 的做法是把专家（experts）留在 SSD、按需换入显存，所以判定不是"文件必须塞进显存"，
-# 而是"显存能放下多少比例的专家 + 内存够不够放 KV 与运行时"。
-# 三档结论对应三套用户体验：可运行（直接建议加载）/ 勉强（能跑但慢、要压迫其他程序）/ 不可行。
-FIT_OK, FIT_TIGHT, FIT_NO = "fit.ok", "fit.tight", "fit.no"
+# 而是"内存够不够放 KV 与运行时（决定能不能启动）+ 显存能常驻多少专家（决定多快）"。
+# 关键：**显存小只是慢，不构成"跑不了"**。早期版本把 KV/运行时当成固定 8.42 GiB，
+# 把所有显存小于该值的机器判成"不可行"并劝人去连服务器 —— 那是错的，已修正。
+FIT_OK, FIT_TIGHT, FIT_SLOW, FIT_NO = "fit.ok", "fit.tight", "fit.slow", "fit.no"
 
 # 12GB 显存实测基准（开发机，Qwen4-35B-A3B 32GB 文件）：
 #   显存 11.94 GB · 专家缓存仅 2.28 GB · 1286/10240 槽位（驻留 12.6%）· 解码 45~65 tok/s
 # 关键：速度不跟"驻留比例"线性相关。MoE 的路由高度集中，少量热专家承担大部分命中，
-# 所以即使只驻留 12%，命中率也能到 70% 以上。真正决定生死的是"显存够不够放下
-# KV 缓存 + 运行时"，而不是"能装多少专家"。
+# 所以即使只驻留 12%，命中率也能到 70% 以上。真正决定生死的是"内存够不够放下
+# KV 缓存 + 运行时"，而不是"显存能装多少专家"。
 _FIT_BASELINE = {"vram": 11.94, "ram": 33.9, "size": 32.0, "ratio": 0.126}
-# 显存里放不进专家的部分（KV 缓存 2.12 GiB + 运行时/桌面 6.3 GiB ≈ 8.4 GiB）。
-# 该值由实测反解：11.94 - 8.4 = 3.54 GiB 可放专家，专家缓存实测 2.13 GiB 占比 12.6%。
-_VRAM_FLOOR = {"kv_runtime": 8.42, "desktop": 0.0}
+# 显存里留给 KV/运行时的**下限**（不是实测值）。引擎会按可用显存自己收缩上下文，
+# 所以显存小于 8.42 GiB 照样能跑 —— 早期把实测值当固定门槛是错的。
+_VRAM_FLOOR = {"kv_min": 2.5, "kv_runtime": 8.42, "desktop": 0.0}
+# 内存里留给运行时与 KV 的部分。扣掉之后剩下的才能当页缓存。
+_RAM_FLOOR = 6.0
 
 
 # ---------------------------------------------------------------- 本机硬件探测
@@ -1706,44 +1765,88 @@ def local_ram_total_gib():
 def fit_verdict(size_gib, vram_total_gib, ram_total_gib):
     """返回 (档位, 专家驻留比例, 说明键)。数据只来自本机硬件与文件大小，不联网。
 
-    判据按实测校准：本机 11.9 GB 显存跑 32 GB 模型属于「可运行」（12.6% 驻留仍 45+ tok/s），
-    所以门槛不是比例，而是显存扣掉 KV/运行时后还剩多少给专家，以及内存能否容纳页缓存。
+    判据分两件事，**不能混为一谈**：
+      · 能不能启动 —— 看内存。KV 缓存与页缓存要落在内存里，模型文件本身在固态盘上，
+        所以显存再小也只是慢，不构成"跑不了"。
+      · 跑多快 —— 看显存能常驻多少专家。
+
+    早期版本把「KV + 运行时」当成从 11.94 GiB 那台机器反解出来的固定 8.42 GiB，
+    于是任何显存小于 8.42 GiB 的机器都算得 0 驻留、被判成「不可行」，界面还劝人去连服务器。
+    这是错的：8 GiB 显存跑 32 GB 模型完全能跑，只是更慢。显存不足只降速，不否决。
     """
-    if not size_gib or not vram_total_gib:
+    if not size_gib:
         return None, None, None
-    vram_for_experts = max(0.0, vram_total_gib - _VRAM_FLOOR["kv_runtime"]
-                           - _VRAM_FLOOR["desktop"])
+    if not vram_total_gib:
+        # 没有显卡才是真的不能在本机推理（引擎需要 CUDA）
+        return FIT_NO, 0.0, "fit.noGpu"
+
+    # 显存里放不进专家的部分。引擎会按可用显存自己收缩 KV 与上下文，
+    # 所以这里给一个下限而不是实测值：低于它也能跑，只是 KV 更小、上下文更短。
+    floor = _VRAM_FLOOR["kv_min"]
+    vram_for_experts = max(0.0, vram_total_gib - floor)
     ratio = min(1.0, vram_for_experts / size_gib) if size_gib else 0.0
-    ram_headroom = ram_total_gib - 6.0
-    # 参照实测基准做缩放：驻留比例相对基准越低，掉速越狠（读盘换专家成为瓶颈）
+
+    # 内存要能放下 KV 与运行时，外加一部分页缓存；这是启动的硬条件。
+    ram_headroom = ram_total_gib - _RAM_FLOOR
+    if ram_headroom <= 0:
+        # 内存连运行时都放不下 —— 这才是真正的"跑不动"
+        return FIT_NO, ratio, "fit.noRam"
+
     ref = _FIT_BASELINE["ratio"]
-    if ratio >= ref * 0.6 and ram_headroom >= size_gib * 0.25:
+    # 基准机（约 12 GiB / 32 GB 模型）实测驻留 12.6% 对应 45~65 tok/s。
+    # 用 kv_min 反解会让基准机自己算出 29.5% → 误报 55~75，所以按实测值锚定：
+    # 显存达到基准水平即视为基准速度，超出部分才算更快。
+    # 注意 vram 来自 nvidia-smi 的 MiB 整数，11.94 GiB 那张卡读出来是 12.0；
+    # 先在函数入口取整到 0.1 GiB，跟界面显示的值保持一致 —— 否则界面写
+    # "11.9 GiB"、判定却按 12.0 算，结论速度会凭空快一档。
+    vram_shown = round(vram_total_gib, 1)
+    base_shown = round(_FIT_BASELINE["vram"], 1)   # 11.94 → 11.9
+    eff = min(ratio, ref) if vram_shown <= base_shown else ratio
+    if eff >= ref * 0.6 and ram_headroom >= size_gib * 0.25:
         # 显存能给出接近基准的专家空间，且内存能缓存相当一部分溢出专家
-        return FIT_OK, ratio, "fit.ok"
-    if ratio >= ref * 0.25 and ram_headroom >= size_gib * 0.12:
-        return FIT_TIGHT, ratio, "fit.tight"
-    return FIT_NO, ratio, "fit.no"
+        return FIT_OK, eff, "fit.ok"
+    if ram_headroom >= size_gib * 0.12:
+        # 跑得起来，只是专家大多要从固态盘换入，速度明显下降
+        return FIT_TIGHT, eff, "fit.tight"
+    # 内存太少、页缓存几乎为零：能启动但会慢到没有实用价值
+    return FIT_SLOW, eff, "fit.slow"
 
 
-def fit_speed_hint(ratio, vram_total_gib):
-    """按专家驻留比例给出解码速度区间。以本机实测（12.6% → 45~65 tok/s）为锚点外推。"""
-    if not ratio:
-        return ""
+def fit_speed_hint(ratio, vram_total_gib, ram_headroom_gib=None, size_gib=None):
+    """按专家驻留比例给出解码速度区间。以本机实测（12.6% → 45~65 tok/s）为锚点外推。
+
+    ratio 为 0（显存全被 KV/运行时占满）时仍有速度：引擎会收缩上下文继续跑，
+    只是每一步都要从固态盘取专家。早期版本这里返回空串，界面就显示不出速度。
+
+    给了 ram_headroom_gib 与 size_gib 时，内存不足也要压速度区间 ——
+    页缓存太小意味着连"从固态盘换入"都频繁失效，这比显存小更伤。
+    """
     ref = _FIT_BASELINE["ratio"]          # 0.126 对应 45~65
-    k = ratio / ref                       # 相对基准的倍数
+    k = (ratio or 0.0) / ref              # 相对基准的倍数
     if k >= 4.0:
-        return "90–140"
-    if k >= 2.4:
-        return "65–95"
-    if k >= 1.4:
-        return "55–75"
-    if k >= 0.85:
-        return "45–65"
-    if k >= 0.5:
-        return "20–40"
-    if k >= 0.25:
-        return "8–18"
-    return "<8"
+        lo, hi = 90, 140
+    elif k >= 2.4:
+        lo, hi = 65, 95
+    elif k >= 1.4:
+        lo, hi = 55, 75
+    elif k >= 0.85:
+        lo, hi = 45, 65
+    elif k >= 0.5:
+        lo, hi = 20, 40
+    elif k >= 0.25:
+        lo, hi = 8, 18
+    elif k > 0:
+        lo, hi = 4, 8
+    else:
+        lo, hi = 1, 4
+
+    # 内存扣掉运行时后，页缓存能覆盖模型的多大比例；覆盖不足要按比例压速度
+    if ram_headroom_gib is not None and size_gib:
+        cover = max(0.0, min(1.0, ram_headroom_gib / size_gib))
+        if cover < 0.25:
+            f = 0.25 + cover * 2.0       # 0 → 0.25，0.25 → 0.75
+            lo, hi = max(1, int(lo * f)), max(2, int(hi * f))
+    return "%d–%d" % (lo, hi)
 
 
 def parse_size_gib(nbytes):
@@ -2037,8 +2140,10 @@ def _ver_tuple(v):
 def engine_latest_version(timeout=6):
     """查询上游最新 release。返回 (tag, published_at) 或 (None, None)。
 
-    失败一律返回 None —— 这是个"锦上添花"的检查，断网、限流、被墙都不该
-    让主界面报错或卡住。调用方根据 None 静默跳过提示。
+    两条通道依次尝试，**不能只靠 API**：未认证的 api.github.com 每小时只有 60 次
+    配额，用完就 403，而首次运行的向导恰恰在这时需要版本号去拼下载地址 ——
+    实测就出现过版本查不到、下载按钮点了没反应。github.com/releases/latest
+    是 302 跳转，Location 里直接带着 tag，不占 API 配额，作为降级通道正合适。
     """
     url = f"https://api.github.com/repos/{ENGINE_REPO}/releases/latest"
     req = urllib.request.Request(url, headers={
@@ -2049,9 +2154,36 @@ def engine_latest_version(timeout=6):
         with urllib.request.urlopen(req, timeout=timeout) as r:
             d = json.loads(r.read().decode("utf-8", "replace"))
         tag = (d.get("tag_name") or "").strip()
-        return (tag or None), d.get("published_at")
+        if tag:
+            return tag, d.get("published_at")
     except Exception:
-        return None, None
+        pass
+
+    # 降级：/releases/latest 会 302 到 /releases/tag/vX.Y.Z，tag 就在 Location 里。
+    # **不能让它跟随跳转**：跟随会再发一次请求，实测那一次会超时；而我们要的
+    # 信息在第一个响应的头里已经有了。用不跟随的 handler 直接读 Location。
+    try:
+        class _NoRedirect(urllib.request.HTTPRedirectHandler):
+            def redirect_request(self, req, fp, code, msg, headers, newurl):
+                return None
+
+        req = urllib.request.Request(ENGINE_RELEASES_PAGE, method="HEAD", headers={
+            "User-Agent": "basalt-launcher/" + APP_VERSION,
+        })
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}),
+                                             _NoRedirect())
+        try:
+            with opener.open(req, timeout=timeout) as r:
+                loc = r.headers.get("Location") or r.geturl() or ""
+        except urllib.error.HTTPError as e:
+            # 302/301 被禁止跟随时会走到这里，Location 就在异常的头里
+            loc = e.headers.get("Location") or ""
+        m = re.search(r"/releases/tag/([^/?#]+)", loc or "")
+        if m:
+            return m.group(1), None
+    except Exception:
+        pass
+    return None, None
 
 
 def engine_update_state(local_ver):
@@ -3239,6 +3371,7 @@ class SetupWizard(tk.Toplevel):
         self.latest_tag = None
         self.latest_ver = None
         self.dl_busy = False
+        self.role = None                 # "local" / "client"，第一步由用户自己选
 
         self.title(tr("wiz.title"))
         sw, sh = self.winfo_screenwidth(), self.winfo_screenheight()
@@ -3277,7 +3410,7 @@ class SetupWizard(tk.Toplevel):
         # 首屏用宿主窗口调度，不用本 Toplevel 的 after：Toplevel 尚未映射时
         # 它自己的 after 队列不推进，向导会一直停在空白第一步（实测如此）。
         host = master if master is not None else self
-        host.after(60, self._step_hw)
+        host.after(60, self._step_role)
 
     # ---------- 骨架 ----------
     def _draw_dots(self):
@@ -3309,6 +3442,132 @@ class SetupWizard(tk.Toplevel):
 
     def _msg(self, text, col=None):
         self.foot_msg.configure(text=text, fg=col or C.TEXT3)
+
+    # ---------- 步骤 0：角色选择 ----------
+    def _step_role(self):
+        """先问用户要本机部署还是连接已有引擎。
+
+        这一步不能省：早期版本默认本机，客户端用户被迫看一遍"安装引擎"，
+        而结论行还会劝他"去连有显卡的服务器"—— 等于绕了一圈又回到原地。
+        """
+        self.step = -1                    # 步骤指示不点亮，下面单画两张卡
+        self._set_head(tr("wiz.roleTitle"), tr("wiz.roleSub"))
+        self._clear(self.body)
+        self._msg("")
+        self.role = None
+
+        choices = [
+            ("local", "wiz.roleLocal", "wiz.roleLocalWhy", C.GREEN),
+            ("client", "wiz.roleClient", "wiz.roleClientWhy", C.BLUE),
+        ]
+        self.role_cards = {}
+        for key, title_k, why_k, accent in choices:
+            card_ = RCard(self.body)
+            card_.pack(fill="x", pady=(0, P(G.S3)))
+            # 整张卡可点：点标题、点说明、点卡片都算选中
+            f = tk.Frame(card_.inner, bg=C.CARD, cursor="hand2")
+            f.pack(fill="x")
+            dot = tk.Canvas(f, bg=C.CARD, highlightthickness=0, bd=0,
+                            width=P(22), height=P(22))
+            dot.pack(side="left", anchor="n", pady=(P(2), 0))
+            txtf = tk.Frame(f, bg=C.CARD)
+            txtf.pack(side="left", fill="x", expand=True, padx=(P(G.S2), 0))
+            tk.Label(txtf, text=tr(title_k), bg=C.CARD, fg=C.TEXT,
+                     font=F(15, "bold"), anchor="w").pack(fill="x")
+            tk.Label(txtf, text=tr(why_k), bg=C.CARD, fg=C.TEXT2, font=F(12),
+                     anchor="w", justify="left", wraplength=P(600)).pack(
+                         fill="x", pady=(P(4), 0))
+            self.role_cards[key] = (f, dot, accent)
+
+            def pick(k=key):
+                self.role = k
+                self._paint_role()
+
+            for w in (f, dot, txtf):
+                w.bind("<Button-1>", lambda e, k=key: (setattr(self, "role", k),
+                                                       self._paint_role()))
+
+        self._buttons((tr("wiz.cancel"), self._close, "plain"),
+                      (tr("wiz.roleGo"), self._role_next, "primary"))
+        self._paint_role()
+
+    def _paint_role(self):
+        for key, (f, dot, accent) in self.role_cards.items():
+            on = key == self.role
+            dot.delete("all")
+            r = P(9)
+            if on:
+                dot.create_oval(P(2), P(2), P(2 + 2 * r), P(2 + 2 * r),
+                                outline=accent, width=P(2))
+                dot.create_oval(P(7), P(7), P(2 + 2 * r - 5), P(2 + 2 * r - 5),
+                                fill=accent, outline="")
+            else:
+                dot.create_oval(P(2), P(2), P(2 + 2 * r), P(2 + 2 * r),
+                                outline=C.SEP, width=P(1))
+
+    def _role_next(self):
+        if not self.role:
+            self._msg(tr("wiz.rolePick"), C.ORANGE_T)
+            return
+        if self.role == "local":
+            self._step_hw()
+        else:
+            self._step_client()
+
+    # ---------- 步骤 0b：客户端连接 ----------
+    def _step_client(self):
+        """客户端不需要引擎，只要地址和密钥。填完直接完成向导。"""
+        self.step = 0
+        self._set_head(tr("wiz.roleClient"), tr("wiz.clientSub"))
+        self._clear(self.body)
+        self._msg("")
+
+        box = RCard(self.body)
+        box.pack(fill="x")
+        inner = box.inner
+
+        def field(label, value, show=None):
+            tk.Label(inner, text=label, bg=C.CARD, fg=C.TEXT3, font=F(12),
+                     anchor="w").pack(fill="x", pady=(P(G.S2), P(2)))
+            e = tk.Entry(inner, bg=C.BG, fg=C.TEXT, font=F(13),
+                         relief="flat", highlightthickness=1, highlightbackground=C.SEP,
+                         highlightcolor=C.BLUE, insertbackground=C.TEXT, show=show)
+            e.insert(0, value or "")
+            e.pack(fill="x", ipady=P(6))
+            return e
+
+        self.c_url = field(tr("conn.url"), self.app.up.base or "")
+        self.c_key = field(tr("conn.key"), getattr(self.app.up, "key", "") or "", show="•")
+        tk.Label(inner, text=tr("wiz.clientHint"), bg=C.CARD, fg=C.TEXT2, font=F(12),
+                 anchor="w", justify="left", wraplength=P(620)).pack(
+                     fill="x", pady=(P(G.S3), 0))
+
+        self._buttons((tr("wiz.cancel"), self._close, "plain"),
+                      (tr("wiz.roleBack"), self._step_role, "secondary"),
+                      (tr("conn.save"), self._client_save, "primary"))
+
+    def _client_save(self):
+        url = self.c_url.get().strip().rstrip("/")
+        if not url:
+            self._msg(tr("conn.badUrl"), C.ORANGE_T)
+            return
+        if not url.startswith(("http://", "https://")):
+            url = "http://" + url
+        key = self.c_key.get().strip()
+        try:
+            self.app._save({"upstream": url, "api_key": key})
+            self.app.up = Upstream(url, key)
+            self.app.settings["upstream"] = url
+            self.app.settings["api_key"] = key
+            self.app.local = _is_loopback(url) or bool(self.app.engine_cmd
+                                                        or self.app.engine_config)
+            # 导航是启动时按 local 建的，这里不重建整棵树；conn.saved 已说明
+            # 重启后完全生效，不要假装改动立刻反映到所有页面。
+        except Exception as e:
+            self._msg(str(e), C.ORANGE_T)
+            return
+        self._msg(tr("conn.saved"))
+        self._close()
 
     # ---------- 步骤 1：识别本机 ----------
     def _step_hw(self):
@@ -3397,13 +3656,13 @@ class SetupWizard(tk.Toplevel):
     def _ver_done(self, tag):
         if not self.winfo_exists():
             return
+        self._ver_busy = False
         self.latest_tag = tag
         self.latest_ver = _ver_tuple(tag)
-        # 若已经停在「引擎未找到」这一步，把版本号补进提示里
-        if (hasattr(self, "eng_hint_lbl") and self.step == 1 and not self.engine_ok):
-            self.eng_hint_lbl.configure(
-                text=tr("wiz.eng.missingHint", v=(tag or tr("wiz.eng.verUnknown")),
-                        s=round(81687865 / 1048576, 1)))
+        # 若已经停在「引擎未找到」这一步，整页重画：版本号、目标目录、按钮都要更新
+        if (hasattr(self, "eng_hint_lbl") and self.step == 1 and not self.engine_ok
+                and not self.dl_busy):
+            self._eng_paint_missing()
 
     def _hw_done(self, d, err=""):
         if not self.winfo_exists():
@@ -3431,18 +3690,27 @@ class SetupWizard(tk.Toplevel):
 
         vt = max(((g.get("mem_total") or 0) for g in gpus), default=0) / 1073741824.0
         rt = (d.get("ram_total") or 0) / 1073741824.0
-        # 用编目里最小的模型大小做一次适配，给出"这台机器能不能跑"的正面回答
+        # 用编目里最小的模型大小做一次适配，给出"这台机器能不能跑"的正面回答。
+        # 结论只陈述这台机器的事实与速度，不替用户决定该去连服务器 —— 选本机还是
+        # 客户端是上一步用户自己选的，这里只负责把后果讲清楚。
         sizes = [parse_size_gib(c["size"]) for c in MODEL_CATALOG if c.get("size")]
         if sizes and vt:
-            v, ratio, key = fit_verdict(min(sizes), vt, rt)
-            sp = fit_speed_hint(ratio, vt)
-            self.hw_rows["verdict"].configure(
-                text=tr("wiz.hw.verdictOk" if v == FIT_OK else
-                        ("wiz.hw.verdictTight" if v == FIT_TIGHT else "wiz.hw.verdictNo"),
-                        v=round(vt, 1), r=round(rt, 1), s=sp),
-                fg=(C.RED if v == FIT_NO else C.TEXT))
+            size = min(sizes)
+            v, ratio, key = fit_verdict(size, vt, rt)
+            sp = fit_speed_hint(ratio, vt, rt - _RAM_FLOOR, size)
+            txt = {FIT_OK: "wiz.hw.verdictOk",
+                   FIT_TIGHT: "wiz.hw.verdictTight",
+                   FIT_SLOW: "wiz.hw.verdictSlow"}.get(v)
+            if txt:
+                self.hw_rows["verdict"].configure(
+                    text=tr(txt, v=round(vt, 1), r=round(rt, 1), s=sp),
+                    fg=(C.TEXT2 if v != FIT_OK else C.TEXT))
+            else:
+                self.hw_rows["verdict"].configure(
+                    text=tr("wiz.hw.verdictNoRam", v=round(vt, 1), r=round(rt, 1)),
+                    fg=C.ORANGE_T)
         else:
-            self.hw_rows["verdict"].configure(text=tr("wiz.hw.verdictNoGpu"), fg=C.RED)
+            self.hw_rows["verdict"].configure(text=tr("wiz.hw.verdictNoGpu"), fg=C.ORANGE_T)
 
         self._msg("")
         self._buttons((tr("wiz.cancel"), self._close, "plain"),
@@ -3483,11 +3751,32 @@ class SetupWizard(tk.Toplevel):
             self.engine_root = None
             self._eng_paint(tr("wiz.eng.running", v=rver), tr("wiz.eng.runningHint"), True)
         else:
-            self._eng_paint(tr("wiz.eng.missing"),
-                            tr("wiz.eng.missingHint",
-                               v=(self.latest_tag or tr("wiz.eng.verUnknown")),
-                               s=round(81687865 / 1048576, 1)),
-                            False)
+            self._eng_paint_missing()
+
+    def _eng_paint_missing(self, note=""):
+        """未安装状态。目标目录写进正文，版本查不到也照样给三条可走的路。"""
+        dest = engine_install_dir()
+        try:
+            os.makedirs(dest, exist_ok=True)
+        except Exception:
+            pass
+        state = tr("wiz.eng.missing")
+        if not self.latest_tag:
+            state += "  " + tr("wiz.eng.noRelease")
+        hint = tr("wiz.eng.missingHint",
+                  p=dest,
+                  v=(self.latest_tag or tr("wiz.eng.verUnknown")),
+                  s=round(81687865 / 1048576, 1))
+        if note:
+            hint = note + "\n" + hint
+        self._eng_paint(state, hint, False)
+        specs = [(tr("wiz.eng.skip"), self._step_model, "plain")]
+        if not self.latest_tag:
+            # 版本没查到时，把重试放在显眼位置；下载按钮保留但点了会提示先重试
+            specs.append((tr("wiz.eng.retry"), self._eng_retry_ver, "secondary"))
+        specs.append((tr("wiz.eng.manual"), self._eng_manual, "secondary"))
+        specs.append((tr("wiz.eng.download"), self._eng_download, "primary"))
+        self._buttons(*specs)
 
     def _eng_paint(self, main, hint, ok):
         self.eng_state_lbl.configure(text=main, fg=(C.TEXT if ok else C.TEXT))
@@ -3495,22 +3784,37 @@ class SetupWizard(tk.Toplevel):
         if ok:
             self._buttons((tr("wiz.cancel"), self._close, "plain"),
                           (tr("wiz.next"), self._step_model, "primary"))
-        else:
-            self._buttons((tr("wiz.cancel"), self._close, "plain"),
-                          (tr("wiz.eng.manual"), self._eng_manual, "secondary"),
-                          (tr("wiz.eng.download"), self._eng_download, "primary"))
+
+    def _eng_retry_ver(self):
+        """重新查版本。结果投递仍走队列，不在后台线程碰界面。"""
+        if getattr(self, "_ver_busy", False):
+            return
+        self._ver_busy = True
+        self.eng_state_lbl.configure(text=tr("wiz.eng.rechecking"), fg=C.TEXT3)
+
+        def work():
+            tag, _ = engine_latest_version()
+            self._q.put(("ver", tag, None))
+
+        threading.Thread(target=work, daemon=True).start()
 
     def _eng_download(self):
         if self.dl_busy:
             return
         if not self.latest_tag:
+            # 原来这里直接 return，按钮点了没反应。现在明确告诉用户下一步做什么。
             self._msg(tr("wiz.eng.noRelease"), C.ORANGE_T)
+            self._eng_retry_ver()
             return
         self.dl_busy = True
         dest = engine_install_dir()
-        self._buttons((tr("wiz.cancel"), self._close, "plain"))
-        self._eng_paint(tr("wiz.eng.downloading", v=self.latest_tag), tr("wiz.eng.dlHint"), True)
-        self.eng_state_lbl.configure(fg=C.TEXT)
+        # 直接改文字，不走 _eng_paint：后者会先把按钮换成"下一步"再被覆盖，
+        # 下载中的界面不该出现这个能跳过的入口。
+        self.eng_state_lbl.configure(text=tr("wiz.eng.downloading", v=self.latest_tag),
+                                     fg=C.TEXT)
+        self.eng_hint_lbl.configure(text=tr("wiz.eng.dlHint"))
+        self._buttons((tr("wiz.eng.skip"), self._step_model, "plain"),
+                      (tr("wiz.cancel"), self._close, "plain"))
 
         def prog(pct, got, total, channel):
             host = urllib.parse.urlparse(channel).hostname or ""
@@ -3549,7 +3853,9 @@ class SetupWizard(tk.Toplevel):
             self._eng_paint(tr("wiz.eng.installed", v=ver or self.latest_tag or "–"), "", True)
             self._msg(tr("wiz.eng.done"))
         else:
-            self._eng_paint(tr("wiz.eng.failed"), msg, False)
+            # 下载失败时不能直接调 _eng_paint —— 它会把按钮换成"下一步"，
+            # 用户就没有重试入口了。重画完整的未安装页，并把失败原因摆在正文。
+            self._eng_paint_missing(note=tr("wiz.eng.failed") + "  " + (msg or ""))
             self._msg(tr("wiz.eng.failedHint"), C.ORANGE_T)
 
     def _eng_manual(self):
@@ -4226,17 +4532,23 @@ class App:
         self.root.after(700, self._maybe_first_run)
 
     def _maybe_first_run(self):
-        """没有可用引擎时弹出首次设置向导。用户可在「引擎」页再次打开。"""
+        """首次使用时弹向导，让用户自己选本机部署还是连接已有引擎。
+
+        角色选择对两类人都必要。早期版本只在本机模式弹，还默认往"装引擎"
+        走 —— 客户端用户要么看到一堆用不上的安装步骤，要么被结论文案劝去
+        连一台他根本不知道在哪的服务器。现在两人都从同一道选择题开始。
+        """
         try:
             if getattr(self, "_wiz_shown", False):
+                return
+            # 配置里已明确指向远端，且用户在别处已经连上：不必再问
+            up = (self.settings.get("upstream") or "").strip()
+            if up and not _is_loopback(up) and self.M:
                 return
             root = engine_install_dir()
             has_bin = os.path.isfile(os.path.join(root, "bin", "basalt.exe"))
             running = bool((self.M or {}).get("engine", {}).get("version"))
             if has_bin or running or self.engine_cmd:
-                return
-            if not self.local:
-                # 客户端模式：没有引擎是正常的，不该弹安装向导
                 return
             self._wiz_shown = True
             self.open_setup()
@@ -5855,14 +6167,17 @@ class App:
         rows["size"].configure(text=sz)
         rows["fit"].configure(
             text={FIT_OK: tr("lib.fit.ok"), FIT_TIGHT: tr("lib.fit.tight"),
-                  FIT_NO: tr("lib.fit.no")}.get(r.get("fit"), tr("lib.fit.unknown")))
+                  FIT_SLOW: tr("lib.fit.slow"), FIT_NO: tr("lib.fit.no")}.get(
+                      r.get("fit"), tr("lib.fit.unknown")))
         # 适配一行给具体数字：显存能占多少比例、预计多少 tok/s
         vram, ram = self._lib_host_res()
         if r.get("fit"):
             pct = round((r.get("ratio") or 0) * 100)
             self.lib_p_metric.configure(
                 text=tr("lib.fit.detail", v=vram or "–", r=ram or "–", p=pct,
-                        s=fit_speed_hint(r.get("ratio"), None)))
+                        s=fit_speed_hint(r.get("ratio"), None,
+                                         (ram - _RAM_FLOOR) if ram else None,
+                                         r.get("size"))))
         else:
             self.lib_p_metric.configure(text="")
         note = []
@@ -5882,10 +6197,10 @@ class App:
         # 下载前把适配结论摆出来：装了跑不动，不如先知道
         cur = getattr(self, "lib_cur", {}) or {}
         ask = tr("lib.runAsk", cmd=cmd)
-        if cur.get("fit") == FIT_NO:
-            ask = tr("lib.delAskVerdict", v=tr("lib.fit.no.why")) + "\n\n" + ask
-        elif cur.get("fit") == FIT_TIGHT:
-            ask = tr("lib.delAskVerdict", v=tr("lib.fit.tight.why")) + "\n\n" + ask
+        _why = {FIT_NO: "lib.fit.no.why", FIT_TIGHT: "lib.fit.tight.why",
+                FIT_SLOW: "lib.fit.slow.why"}.get(cur.get("fit"))
+        if _why:
+            ask = tr("lib.delAskVerdict", v=tr(_why)) + "\n\n" + ask
         if not mb.askyesno(tr("lib.run"), ask):
             return
         self._eng_log(tr("lib.runAsk", cmd=cmd))
@@ -5961,10 +6276,10 @@ class App:
         """在 UI 线程弹确认：体积、适配结论、目标目录一次说清。"""
         dest = self.models_dir or "models"
         ask = tr("lib.pullAsk", repo=repo, dir=dest)
-        if verdict == FIT_NO:
-            ask += "\n\n⚠ " + tr("lib.fit.no.why")
-        elif verdict == FIT_TIGHT:
-            ask += "\n\n" + tr("lib.fit.tight.why")
+        _why = {FIT_NO: "lib.fit.no.why", FIT_TIGHT: "lib.fit.tight.why",
+                FIT_SLOW: "lib.fit.slow.why"}.get(verdict)
+        if _why:
+            ask += "\n\n" + ("⚠ " if verdict == FIT_NO else "") + tr(_why)
         ask += f"\n\n{target['name']}  ·  {parse_size_gib(target['size'])} GiB"
         if not mb.askyesno(tr("lib.pull"), ask):
             self.lib_pull_st.configure(text="", fg=C.TEXT3)
