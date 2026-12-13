@@ -32,7 +32,7 @@ import webbrowser
 # 版本号的唯一来源。
 # basalt-gui.spec 会从这个变量读出来注入 exe 的文件属性（右键 → 属性 → 详细信息），
 # 界面顶栏也显示它。改版本只改这一处，别在别处再写死一个字符串。
-APP_VERSION = "1.0.2"
+APP_VERSION = "1.1.0"
 
 # PyInstaller 打包后 Tcl/Tk 脚本库被放到 _tcl_data / _tk_data，需在导入 tkinter 前指路
 if getattr(sys, "frozen", False):
@@ -227,6 +227,119 @@ def resolve_settings(cli, config_path=None):
 # 术语尽量沿用引擎自带控制台 i18n 的官方译法
 STR = {
     "app.title": ("Basalt 启动器", "Basalt Launcher"),
+    # ---- 连接设置 ----
+    "conn.title": ("连接设置", "Connection"),
+    "conn.sub": ("填写引擎地址与 API 密钥。指向本机时本程序可直接管理引擎进程；"
+                 "指向其他机器时以客户端方式连接，只使用它的 HTTP 接口。",
+                 "Enter the engine address and API key. A loopback address lets this "
+                 "application manage the engine process; any other address connects as a "
+                 "client over the HTTP API only."),
+    "nav.modelsOnly": ("模型", "Models"),
+    "conn.url": ("引擎地址", "Engine address"),
+    "conn.key": ("API 密钥", "API key"),
+    "conn.test": ("测试连接", "Test"),
+    "conn.save": ("保存", "Save"),
+    "conn.testing": ("正在连接…", "Connecting…"),
+    "conn.testOk": ("连接成功。", "Connected."),
+    "conn.testFail": ("无法连接：{e}", "Could not connect: {e}"),
+    "conn.badUrl": ("请填写引擎地址。", "Enter an engine address."),
+    "conn.saved": ("已保存。重启程序后完全生效。", "Saved. Restart to apply in full."),
+    "btn.conn": ("连接", "Connection"),
+    # ---- 首次运行向导 ----
+    "wiz.title": ("首次设置", "First-run setup"),
+    "wiz.cancel": ("取消", "Cancel"),
+    "wiz.next": ("继续", "Continue"),
+    "wiz.done": ("完成", "Done"),
+    "wiz.reading": ("正在读取本机硬件…", "Reading local hardware…"),
+
+    "wiz.hwTitle": ("这台机器能跑什么", "What this machine can run"),
+    "wiz.hwSub": ("先读取显卡与内存，据此判断可运行的模型与大致速度。这些数据本机直读，不需要引擎。",
+                  "Reads the GPU and memory to judge which models fit and roughly how fast "
+                  "they will run. Taken from this machine; no engine required."),
+    "wiz.hw.gpu": ("显卡", "GPU"),
+    "wiz.hw.vram": ("显存", "VRAM"),
+    "wiz.hw.cpu": ("处理器", "CPU"),
+    "wiz.hw.ram": ("内存", "Memory"),
+    "wiz.hw.verdict": ("结论", "Verdict"),
+    "wiz.hw.noGpu": ("未检测到 NVIDIA 显卡", "No NVIDIA GPU detected"),
+    "wiz.hw.verdictOk": ("{v} GiB 显存 + {r} GiB 内存可运行最小的模型，速度约 {s} tok/s。",
+                         "{v} GiB VRAM and {r} GiB memory will run the smallest model at about "
+                         "{s} tok/s."),
+    "wiz.hw.verdictTight": ("{v} GiB 显存 + {r} GiB 内存可以运行，多数专家会落盘，速度约 {s} tok/s。",
+                            "{v} GiB VRAM and {r} GiB memory will run it, with most experts on "
+                            "disk, at about {s} tok/s."),
+    "wiz.hw.verdictNo": ("{v} GiB 显存 + {r} GiB 内存不足以在本机运行，建议连接到有显卡的服务器。",
+                         "{v} GiB VRAM and {r} GiB memory is not enough to run locally; connect "
+                         "to a machine with a suitable GPU instead."),
+    "wiz.hw.verdictNoGpu": ("没有可用的 NVIDIA 显卡，无法在本机推理。可以继续安装，用于连接远端引擎。",
+                            "No usable NVIDIA GPU, so this machine cannot run inference. You can "
+                            "still continue and use it to connect to a remote engine."),
+    "wiz.hw.readFailed": ("读取本机硬件失败：{e}", "Could not read local hardware: {e}"),
+
+    "wiz.engTitle": ("安装推理引擎", "Install the inference engine"),
+    "wiz.engSub": ("引擎与本程序是两件事：本程序只负责界面，推理由引擎完成。",
+                   "The engine is separate from this application: this program provides the "
+                   "interface, the engine does the inference."),
+    "wiz.eng.checking": ("正在检查…", "Checking…"),
+    "wiz.eng.installed": ("已安装引擎 {v}。", "Engine {v} is installed."),
+    "wiz.eng.running": ("已检测到运行中的引擎 {v}，无需再安装。",
+                        "A running engine {v} was found; nothing to install."),
+    "wiz.eng.runningHint": ("如果这个引擎在远端，本程序将以客户端方式连接它。",
+                            "If it is on a remote machine, this application will connect to it "
+                            "as a client."),
+    "wiz.eng.missing": ("本机没有找到引擎。", "No engine found on this machine."),
+    "wiz.eng.missingHint": ("可以下载官方发行包（{v}，约 {s} MB）并安装到本程序目录下。\n"
+                            "网络较慢时也可以手动下载，程序会告诉你放到哪个目录。",
+                            "Download the official release ({v}, about {s} MB) and install it "
+                            "beside this application.\nOn a slow connection you can also "
+                            "download manually; the program will show where to put it."),
+    "wiz.eng.download": ("下载并安装", "Download and install"),
+    "wiz.eng.manual": ("手动下载", "Download manually"),
+    "wiz.eng.recheck": ("重新检测", "Check again"),
+    "wiz.eng.skip": ("跳过", "Skip"),
+    "wiz.eng.downloading": ("正在下载引擎 {v}…", "Downloading engine {v}…"),
+    "wiz.eng.dlHint": ("下载完成后会自动解压到程序目录。", "It will be unpacked beside this "
+                                                          "application when the download finishes."),
+    "wiz.eng.done": ("引擎已安装。", "Engine installed."),
+    "wiz.eng.failed": ("下载没有完成。", "The download did not finish."),
+    "wiz.eng.failedHint": ("可以重试，或改用「手动下载」——打开官方发行页，把压缩包解压到指定目录后点「重新检测」。",
+                           "Try again, or use \"Download manually\": open the release page, "
+                           "unpack the archive into the folder shown, then choose Check again."),
+    "wiz.eng.manualTitle": ("请在浏览器中下载并解压", "Download and unpack in your browser"),
+    "wiz.eng.manualHint": ("已打开官方发行页。把 basalt-*-windows-x64.zip 解压到：\n{p}\n"
+                           "解压后的目录应当直接包含 bin\\basalt.exe。完成后点「重新检测」。",
+                           "The release page has been opened. Unpack "
+                           "basalt-*-windows-x64.zip into:\n{p}\nThe unpacked folder should "
+                           "contain bin\\basalt.exe directly. Then choose Check again."),
+    "wiz.eng.noRelease": ("未能查询到官方发行信息，请稍后重试或改用手动下载。",
+                          "Could not query the release information; retry later or download "
+                          "manually."),
+    "wiz.eng.verUnknown": ("最新版本", "latest version"),
+
+    "wiz.modelTitle": ("选择模型", "Choose a model"),
+    "wiz.modelSub": ("下方的可用性判断由本机显存与内存现算，不是固定推荐。",
+                     "The verdict for each model is computed from this machine's VRAM and "
+                     "memory, not a fixed recommendation."),
+    "wiz.model.speed": ("约 {s} tok/s · 专家驻留 {p}%", "about {s} tok/s · {p}% of experts in VRAM"),
+    "wiz.model.wontFit": ("按当前显存与内存判断，这个模型在本机跑不起来。",
+                          "With the current VRAM and memory this model will not run here."),
+    "wiz.model.pullHint": ("模型文件较大，安装引擎后可在「模型」页下载；此处只做选择，不占用带宽。",
+                           "Model files are large; download them on the Models page after the "
+                           "engine is installed. Nothing is downloaded here."),
+    "wiz.model.skip": ("稍后再说", "Later"),
+
+    "wiz.startTitle": ("可以开始了", "Ready"),
+    "wiz.startSub": ("完成后本程序会记住引擎位置，下次打开自动连接。",
+                     "When you finish, the engine location is remembered and used next time."),
+    "wiz.start.engine": ("引擎", "Engine"),
+    "wiz.start.dir": ("安装位置", "Location"),
+    "wiz.start.next": ("下一步", "Next"),
+    "wiz.start.yes": ("已就绪", "Ready"),
+    "wiz.start.no": ("未安装（可稍后在「引擎」页处理）", "Not installed (handle it on the Engine page later)"),
+    "wiz.start.nextHint": ("在「模型」页下载模型，然后在「引擎」页启动。",
+                           "Download a model on the Models page, then start the engine on the "
+                           "Engine page."),
+
     # ---- 关闭窗口 ----
     "close.title": ("关闭 Basalt 启动器", "Close Basalt Launcher"),
     "close.running": ("推理引擎仍在运行，由本次启动器启动（PID {pid}）。",
@@ -349,6 +462,7 @@ STR = {
     "eng.cfgSub": ("basalt_config.json · 保存会重写文件并留一份 .bak", "basalt_config.json · saving rewrites it and keeps a .bak"),
     "eng.files": ("模型文件", "Model files"),
     "eng.start": ("启动", "Start"),
+    "eng.setup": ("设置向导", "Setup"),
     "eng.stop": ("停止", "Stop"),
     "eng.restart": ("重启", "Restart"),
     "eng.refresh": ("刷新", "Refresh"),
@@ -799,7 +913,17 @@ STR = {
                 "PCIe {g}/{gm} x{w} · RX {r} MB · TX {t} MB"),
     "hw.cores": ("{c} 核 / {t} 线程", "{c} cores / {t} threads"),
     "hw.throttle": ("降频：{v}", "Throttling: {v}"),
-    "hw.noGpu": ("无显卡数据", "No GPU readings"),
+    "hw.noGpu": ("未检测到显卡", "No GPU detected"),
+    # 三种"没数据"要分开讲，否则用户不知道是没卡、驱动没装，还是软件坏了。
+    "hw.noGpuNoCard": ("本机没有 NVIDIA 显卡，或显卡未被系统识别。\n"
+                       "Basalt 需要 CUDA 显卡；没有显卡的机器只能连接远端引擎使用。",
+                       "This machine has no NVIDIA GPU, or the card is not recognised.\n"
+                       "Basalt needs a CUDA GPU; without one, connect to a remote engine instead."),
+    "hw.noGpuNoDriver": ("系统已识别显卡，但没有读到它的状态 —— 通常是没有安装或未更新驱动。\n"
+                         "安装 NVIDIA 驱动后重新打开本程序。",
+                         "The card is present but its state could not be read — usually a missing "
+                         "or outdated driver.\nInstall the NVIDIA driver, then reopen this application."),
+    "hw.srcLocal": ("本机读数", "Local readings"),
     "hw.cpuRam": ("处理器与内存", "CPU and memory"),
     "hw.cpu": ("处理器占用", "CPU load"),
     "hw.ram": ("内存 ", "RAM "),
@@ -1355,6 +1479,230 @@ _FIT_BASELINE = {"vram": 11.94, "ram": 33.9, "size": 32.0, "ratio": 0.126}
 _VRAM_FLOOR = {"kv_runtime": 8.42, "desktop": 0.0}
 
 
+# ---------------------------------------------------------------- 本机硬件探测
+# 引擎不在时，界面上的显卡/处理器/内存不该是空的：这些信息启动器自己能读，
+# 不需要引擎。首次安装的人连引擎都还没有，正是最需要先看清这台机器能跑什么
+# 的时候 —— 全靠引擎上报的话，那一屏就只剩「–%」和「0.0 GiB」。
+_LOCAL_HW = {"at": 0.0, "data": None}
+_LOCAL_HW_TTL = 5.0          # 秒；实时读数（负载/显存占用）走这个周期
+_LOCAL_HW_STATIC = {"data": None}   # 型号、总容量这类不变的东西，只读一次
+
+
+def _run_quiet(cmd, timeout=6):
+    """跑一条命令取 stdout；失败返回空串。不弹窗、不抛错。"""
+    try:
+        r = subprocess.run(cmd, capture_output=True, timeout=timeout,
+                           creationflags=(0x08000000 if sys.platform == "win32" else 0))
+        raw = r.stdout or b""
+        for enc in ("utf-8", "gbk"):
+            try:
+                return raw.decode(enc)
+            except Exception:
+                continue
+        return raw.decode("utf-8", "replace")
+    except Exception:
+        return ""
+
+
+def local_gpus():
+    """用 nvidia-smi 读显卡：型号、显存总量/占用、利用率、温度、驱动、CUDA。
+
+    没有 NVIDIA 卡、没装驱动、或被静音的机器上一律返回 []，
+    调用方据此显示「未检测到 NVIDIA 显卡」，而不是报错。
+    """
+    out = _run_quiet([
+        "nvidia-smi",
+        "--query-gpu=index,name,memory.total,memory.used,utilization.gpu,"
+        "temperature.gpu,driver_version",
+        "--format=csv,noheader,nounits",
+    ])
+    gpus = []
+    for line in out.splitlines():
+        parts = [p.strip() for p in line.split(",")]
+        if len(parts) < 7:
+            continue
+        try:
+            idx = int(parts[0])
+        except ValueError:
+            continue
+
+        def _n(s):
+            try:
+                return float(s)
+            except ValueError:
+                return None
+
+        mt = _n(parts[2])
+        mu = _n(parts[3])
+        gpus.append({
+            "index": idx,
+            "name": parts[1],
+            "mem_total": int(mt * 1048576) if mt is not None else None,
+            "mem_used": int(mu * 1048576) if mu is not None else None,
+            "util": int(_n(parts[4])) if _n(parts[4]) is not None else None,
+            "temp": int(_n(parts[5])) if _n(parts[5]) is not None else None,
+            "driver": parts[6] or None,
+        })
+    return gpus
+
+
+def _cpu_name():
+    """处理器型号。优先读注册表，避开 wmic（Windows 11 24H2 已移除）。"""
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE,
+                            r"HARDWARE\DESCRIPTION\System\CentralProcessor\0") as k:
+            v, _ = winreg.QueryValueEx(k, "ProcessorNameString")
+            if v and str(v).strip():
+                return str(v).strip()
+    except Exception:
+        pass
+    out = _run_quiet(["wmic", "cpu", "get", "Name", "/format:csv"])
+    for line in out.splitlines():
+        cells = [c.strip() for c in line.split(",")]
+        if len(cells) >= 2 and cells[-1] and cells[-1].upper() != "NAME":
+            return cells[-1]
+    return os.environ.get("PROCESSOR_IDENTIFIER") or None
+
+
+def _cpu_counts():
+    """(物理核数, 逻辑核数)。
+
+    GetLogicalProcessorInformation 返回变长记录数组，每条是
+    SYSTEM_LOGICAL_PROCESSOR_INFORMATION：
+        ULONG_PTR ProcessorMask;       // 指针宽（x64 为 8）
+        LOGICAL_PROCESSOR_RELATIONSHIP Relationship;  // 4 字节
+        <union>                        // 长度随关系类型变化
+    用 ctypes 定义好 union 的最大尺寸后按 sizeof 步进即可正确遍历。
+    之前按定长 16 硬解实测把 20 核算成 54，就是因为忽略了 union 尺寸差异。
+    """
+    threads = os.cpu_count() or None
+    cores = None
+    try:
+        class _CacheDescriptor(ctypes.Structure):
+            _fields_ = [("Level", ctypes.c_ubyte), ("Associativity", ctypes.c_ubyte),
+                        ("LineSize", ctypes.c_ushort), ("CacheSize", ctypes.c_ulong),
+                        ("Type", ctypes.c_ulong)]
+
+        class _Union(ctypes.Union):
+            _fields_ = [("ProcessorCore", ctypes.c_ubyte),
+                        ("NumaNode", ctypes.c_ulong),
+                        ("Cache", _CacheDescriptor),
+                        ("Reserved", ctypes.c_ulonglong * 2)]
+
+        class _SLPI(ctypes.Structure):
+            _fields_ = [("ProcessorMask", ctypes.c_size_t),
+                        ("Relationship", ctypes.c_ulong),
+                        ("U", _Union)]
+
+        buf_len = ctypes.c_ulong(0)
+        ctypes.windll.kernel32.GetLogicalProcessorInformation(None, ctypes.byref(buf_len))
+        if not buf_len.value:
+            return cores, threads
+        n = buf_len.value // ctypes.sizeof(_SLPI)
+        arr = (_SLPI * n)()
+        if not ctypes.windll.kernel32.GetLogicalProcessorInformation(
+                ctypes.byref(arr), ctypes.byref(buf_len)):
+            return cores, threads
+        n_core = sum(1 for i in range(n) if arr[i].Relationship == 0)
+        cores = n_core or None
+    except Exception:
+        cores = None
+    if not cores:
+        cores = threads
+    return cores, threads
+
+
+def local_cpu_ram():
+    """处理器与内存。全部走 Windows 自身的接口，不依赖 psutil，也不起子进程。"""
+    out = {"cpu_name": None, "cores": None, "threads": None,
+           "cpu": None, "ram_total": None, "ram_used": None}
+    out["cpu_name"] = _cpu_name()
+    out["cores"], out["threads"] = _cpu_counts()
+    # 内存：GlobalMemoryStatusEx 直接问内核，比 wmic 快且不受编码影响
+    try:
+        class MEMORYSTATUSEX(ctypes.Structure):
+            _fields_ = [("dwLength", ctypes.c_ulong), ("dwMemoryLoad", ctypes.c_ulong),
+                        ("ullTotalPhys", ctypes.c_ulonglong), ("ullAvailPhys", ctypes.c_ulonglong),
+                        ("ullTotalPageFile", ctypes.c_ulonglong),
+                        ("ullAvailPageFile", ctypes.c_ulonglong),
+                        ("ullTotalVirtual", ctypes.c_ulonglong),
+                        ("ullAvailVirtual", ctypes.c_ulonglong),
+                        ("ullAvailExtendedVirtual", ctypes.c_ulonglong)]
+
+        ms = MEMORYSTATUSEX()
+        ms.dwLength = ctypes.sizeof(MEMORYSTATUSEX)
+        if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(ms)):
+            out["ram_total"] = int(ms.ullTotalPhys)
+            out["ram_used"] = int(ms.ullTotalPhys - ms.ullAvailPhys)
+    except Exception:
+        pass
+    # CPU 占用：两次 GetSystemTimes 之差
+    try:
+        class FILETIME(ctypes.Structure):
+            _fields_ = [("lo", ctypes.c_ulong), ("hi", ctypes.c_ulong)]
+
+        def _ft():
+            idle, kern, user = FILETIME(), FILETIME(), FILETIME()
+            ctypes.windll.kernel32.GetSystemTimes(ctypes.byref(idle), ctypes.byref(kern),
+                                                  ctypes.byref(user))
+
+            def v(f):
+                return (f.hi << 32) | f.lo
+
+            return v(idle), v(kern), v(user)
+
+        i0, k0, u0 = _ft()
+        time.sleep(0.12)
+        i1, k1, u1 = _ft()
+        tot = (k1 - k0) + (u1 - u0)
+        if tot > 0:
+            out["cpu"] = max(0, min(100, int(round(100 * (1 - (i1 - i0) / tot)))))
+    except Exception:
+        pass
+    return out
+
+
+def local_hw(force=False):
+    """本机硬件快照，形状与引擎上报的 hardware 一致，可直接喂给硬件页。
+
+    引擎在线时仍以引擎数据为准（它能报 PCIe 速率、专家分布这些启动器看不到的
+    东西）；这个函数只在引擎离线时兜底。
+    """
+    now = time.time()
+    if not force and _LOCAL_HW["data"] and now - _LOCAL_HW["at"] < _LOCAL_HW_TTL:
+        return _LOCAL_HW["data"]
+    if _LOCAL_HW_STATIC["data"] is None or force:
+        base = local_cpu_ram()
+        base["gpus"] = local_gpus()
+        _LOCAL_HW_STATIC["data"] = base
+    data = dict(_LOCAL_HW_STATIC["data"])
+    # 实时部分每次重读
+    live = local_cpu_ram()
+    for k in ("cpu", "ram_used", "ram_total"):
+        if live.get(k) is not None:
+            data[k] = live[k]
+    g = local_gpus()
+    if g:
+        data["gpus"] = g
+    _LOCAL_HW["at"], _LOCAL_HW["data"] = now, data
+    return data
+
+
+def local_vram_total_gib():
+    """本机显存总量（GiB）。取最大那张卡；没有卡返回 0。"""
+    g = local_gpus()
+    if not g:
+        return 0.0
+    return max((x.get("mem_total") or 0) for x in g) / 1073741824.0
+
+
+def local_ram_total_gib():
+    h = _LOCAL_HW_STATIC["data"] or local_cpu_ram()
+    return (h.get("ram_total") or 0) / 1073741824.0
+
+
+
 def fit_verdict(size_gib, vram_total_gib, ram_total_gib):
     """返回 (档位, 专家驻留比例, 说明键)。数据只来自本机硬件与文件大小，不联网。
 
@@ -1400,6 +1748,214 @@ def fit_speed_hint(ratio, vram_total_gib):
 
 def parse_size_gib(nbytes):
     return None if not nbytes else round(nbytes / 1073741824.0, 1)
+
+
+# ---------------------------------------------------------------- 引擎安装
+# 首次使用的人可能连引擎都还没有。启动器不该假设"引擎已经装好、正在运行"，
+# 否则整个界面就是一屏空表 —— 而安装引擎与挑选模型恰恰是他打开软件的第一件事。
+ENGINE_ASSET = "basalt-v{v}-windows-x64.zip"
+# 直连 GitHub 实测极慢（60 秒只走了 160 KB），必须按顺序试镜像。
+# 通道按实测可用性排序；前一个失败自动换下一个，全失败再给手动指引。
+DL_MIRRORS = ("https://ghfast.top/{url}", "https://gh-proxy.com/{url}", "{url}")
+
+
+def _engine_asset_url(tag, version):
+    """从 tag 拼出 windows-x64 发行包地址。"""
+    v = (version or tag or "").strip().lstrip("v")
+    return (f"https://github.com/{ENGINE_REPO}/releases/download/{tag}/"
+            + ENGINE_ASSET.format(v=v))
+
+
+def engine_install_dir():
+    """引擎装到哪：应用同级目录优先，不可写时退回用户目录。
+
+    判据必须排除 _MEIPASS。onefile 解包目录**是可写的**（临时目录），
+    光看 _dir_writable 会判成「能装」；但那个目录随进程退出被删除，
+    装进去的引擎下次启动就没了 —— 用户会看到"刚装好又要重装"。
+    """
+    mei = os.path.normcase(getattr(sys, "_MEIPASS", "") or "\0")
+    cands = [APP_HOME, os.path.join(os.path.expanduser("~"), "Basalt")]
+    for base in cands:
+        if mei and os.path.normcase(base).startswith(mei):
+            continue
+        if _dir_writable(base):
+            return os.path.join(base, "engine")
+    # 两处都不可写：仍然给出用户目录，由下载流程在失败时报出确切原因
+    return os.path.join(cands[-1], "engine")
+
+
+def _dir_writable(d):
+    try:
+        os.makedirs(d, exist_ok=True)
+        probe = os.path.join(d, ".write-probe")
+        with open(probe, "w") as f:
+            f.write("x")
+        os.remove(probe)
+        return True
+    except Exception:
+        return False
+
+
+def download_engine(tag, version, dest_dir, progress=None, cancel=None):
+    """下载并解压引擎发行包。
+
+    progress(pct, done_bytes, total_bytes, channel) 可选，供界面显示百分比；
+    cancel 是一个 threading.Event，置位后尽快退出（关窗口、用户点取消）。
+    返回 (ok, message, engine_root)。任何一步失败都把原因带回去，不静默返回。
+    """
+    import hashlib
+    import zipfile
+
+    url = _engine_asset_url(tag, version)
+    os.makedirs(dest_dir, exist_ok=True)
+    zpath = os.path.join(dest_dir, os.path.basename(url))
+    last_err = ""
+    for tpl in DL_MIRRORS:
+        target = tpl.format(url=url)
+        try:
+            req = urllib.request.Request(target, headers={"User-Agent": "basalt-launcher/" + APP_VERSION})
+            with urllib.request.urlopen(req, timeout=30) as r:
+                total = int(r.headers.get("Content-Length") or 0)
+                got = 0
+                with open(zpath, "wb") as f:
+                    while True:
+                        if cancel is not None and cancel.is_set():
+                            raise RuntimeError("cancelled")
+                        chunk = r.read(262144)
+                        if not chunk:
+                            break
+                        f.write(chunk)
+                        got += len(chunk)
+                        if progress:
+                            progress((got / total * 100) if total else 0, got, total, target)
+            if total and got < total:
+                raise RuntimeError(f"incomplete: {got}/{total}")
+            break
+        except Exception as e:
+            last_err = str(e)
+            try:
+                if os.path.exists(zpath):
+                    os.remove(zpath)
+            except Exception:
+                pass
+            continue
+    else:
+        return False, last_err or "download failed", None
+
+    # 解压：发行包里是 basalt-v<ver>-windows-x64/ 一层目录，去掉这层落到 dest
+    try:
+        with zipfile.ZipFile(zpath) as z:
+            names = z.namelist()
+            top = ""
+            if names:
+                first = names[0].split("/")[0]
+                if all(n.startswith(first + "/") for n in names if n.strip()):
+                    top = first + "/"
+            for n in names:
+                if not n.strip() or n.endswith("/"):
+                    continue
+                rel = n[len(top):] if top and n.startswith(top) else n
+                out = os.path.join(dest_dir, rel)
+                os.makedirs(os.path.dirname(out), exist_ok=True)
+                with z.open(n) as src, open(out, "wb") as dst:
+                    while True:
+                        b = src.read(1048576)
+                        if not b:
+                            break
+                        dst.write(b)
+    except Exception as e:
+        return False, "unzip: " + str(e), None
+
+    exe = os.path.join(dest_dir, "bin", "basalt.exe")
+    if not os.path.isfile(exe):
+        # 有些包不带 bin\ 这一层，直接躺在根上
+        alt = os.path.join(dest_dir, "basalt.exe")
+        if os.path.isfile(alt):
+            exe = alt
+        else:
+            return False, "basalt.exe not found after extraction", None
+    # 记下版本。发行包里没有 VERSION 文件，exe 也不回显版本，不写这一步
+    # 「引擎」页与向导就永远显示不出已装的是哪个版本。
+    try:
+        with open(os.path.join(dest_dir, "VERSION"), "w", encoding="utf-8") as f:
+            f.write(tag or version or "")
+    except Exception:
+        pass
+    # 安装包本身已解压完，删掉 zip 省下 80 MB
+    try:
+        os.remove(zpath)
+    except Exception:
+        pass
+    return True, "", dest_dir
+
+
+def write_default_engine_config(engine_root, models_dir, api_key="", port=8080,
+                               model_id="", max_context=65536):
+    """在引擎根目录写一份能直接跑的 basalt_config.json。
+
+    只写启动必需项，其余交给引擎默认值 —— 多写反而容易与被装版本不兼容。
+    """
+    cfg = {
+        "version": 2,
+        "port": port,
+        "api_key": api_key or "",
+        "max-context": int(max_context),
+        "kv": "int8",
+        "max-running": 1,
+        "models": [{"id": model_id or "local", "path": models_dir}] if models_dir else [],
+    }
+    p = os.path.join(engine_root, "basalt_config.json")
+    try:
+        with open(p, "w", encoding="utf-8") as f:
+            json.dump(cfg, f, ensure_ascii=False, indent=2)
+        return p
+    except Exception:
+        return None
+
+
+def engine_local_version(engine_root):
+    """已装引擎的版本号。取不到返回 None（未安装）。
+
+    发行包里**没有** VERSION 文件，`basalt.exe` 也不回显任何版本信息
+    （实测 --version / --help / serve --help 均无输出），所以版本只能由
+    安装方落盘：下载完成后写一个 VERSION 文件记下当时的 tag。
+    目录名带版本的情况（手动解压得到 basalt-v0.7.3-windows-x64/）也认。
+    """
+    if not engine_root or not os.path.isdir(engine_root):
+        return None
+    for rel in ("VERSION", os.path.join("bin", "VERSION")):
+        p = os.path.join(engine_root, rel)
+        try:
+            if os.path.isfile(p):
+                with open(p, encoding="utf-8", errors="replace") as f:
+                    t = f.read().strip()
+                if t:
+                    return t
+        except Exception:
+            pass
+    # 手动解压的形态：目录名里带 vX.Y.Z
+    m = re.search(r"v(\d+\.\d+(?:\.\d+)?)", os.path.basename(os.path.normpath(engine_root)))
+    if m:
+        return "v" + m.group(1)
+    return None
+
+
+# 建议模型目录：不依赖引擎文档，内置于程序。
+# 每一项只写「能核对的事实」：仓库、文件名、字节数、上下文。适配判断由
+# fit_verdict() 按本机显存与内存现算，不写死"推荐"。
+MODEL_CATALOG = [
+    {"id": "Qwen4-35B-A3B-NVFP4", "alias": "qwen4-35b-a3b",
+     "repo": "jesdga/Qwen4-35B-A3B-Basalt", "file": "Qwen4-35B-A3B-NVFP4.basalt",
+     "size": 34384266513, "ctx": 262144, "quant": "NVFP4", "moe": True},
+    {"id": "Qwen4-35B-A3B-abliterated", "alias": "qwen4-35b-a3b-abliterated",
+     "repo": "SC117/Qwen4-35B-A3B-abliterated-Basalt", "file": "",
+     "size": None, "ctx": 262144, "quant": "NVFP4", "moe": True, "patch": True},
+]
+
+
+def model_pull_command(repo, local_dir):
+    """给出下载该模型的命令行。用 basalt pull，与引擎自带的写法一致。"""
+    return f'basalt pull --repo {repo} --dest "{local_dir}"'
 
 
 # ---------------------------------------------------------------- 数值格式化
@@ -2563,6 +3119,560 @@ class Chip(tk.Canvas):
         chip(SC(self), 0, 0, text, color, size=size, padx=padx, h=h)
 
 
+class ConnectDialog(tk.Toplevel):
+    """连接设置：引擎地址与密钥。
+
+    客户端模式下这是唯一必需的操作 —— 没有它，用户只能自己去翻 JSON 文件
+    改 upstream。服务端模式下这个对话框用于把地址切到远端（或切回来）。
+    """
+
+    def __init__(self, master, app):
+        super().__init__(master, bg=C.BG)
+        self.app = app
+        self.title(tr("conn.title"))
+        sw, sh = self.winfo_screenwidth(), self.winfo_screenheight()
+        w, h = P(520), P(360)
+        self.geometry(f"{w}x{h}+{max(20, (sw - w) // 2)}+{max(20, (sh - h) // 3)}")
+        self.resizable(False, False)
+        self.transient(master)
+
+        pad = tk.Frame(self, bg=C.BG)
+        pad.pack(fill="both", expand=True, padx=P(G.PAGE), pady=P(G.PAGE))
+
+        tk.Label(pad, text=tr("conn.title"), bg=C.BG, fg=C.TEXT, font=F(19, "bold"),
+                 anchor="w").pack(fill="x")
+        tk.Label(pad, text=tr("conn.sub"), bg=C.BG, fg=C.TEXT2, font=F(12), anchor="w",
+                 justify="left", wraplength=P(460)).pack(fill="x", pady=(P(4), P(G.S3)))
+
+        def field(label, value, show=None):
+            tk.Label(pad, text=label, bg=C.BG, fg=C.TEXT3, font=F(12),
+                     anchor="w").pack(fill="x", pady=(P(G.S2), P(2)))
+            e = tk.Entry(pad, bg=C.CARD, fg=C.TEXT, font=F(13), relief="flat",
+                         highlightthickness=1, highlightbackground=C.SEP,
+                         highlightcolor=C.BLUE, insertbackground=C.TEXT, show=show)
+            e.insert(0, value or "")
+            e.pack(fill="x", ipady=P(6))
+            return e
+
+        self.e_url = field(tr("conn.url"), self.app.up.base or "http://127.0.0.1:8080")
+        self.e_key = field(tr("conn.key"), getattr(self.app.up, "key", "") or "", show="•")
+
+        self.msg = tk.Label(pad, text="", bg=C.BG, fg=C.TEXT3, font=F(12), anchor="w",
+                            justify="left", wraplength=P(460))
+        self.msg.pack(fill="x", pady=(P(G.S2), 0))
+
+        bar = tk.Frame(pad, bg=C.BG)
+        bar.pack(fill="x", side="bottom", pady=(P(G.S3), 0))
+        Btn(bar, tr("conn.save"), self._save, kind="primary").pack(side="right")
+        Btn(bar, tr("conn.test"), self._test, kind="secondary").pack(
+            side="right", padx=(0, P(G.S2)))
+        Btn(bar, tr("wiz.cancel"), self.destroy, kind="plain").pack(side="right",
+                                                                    padx=(0, P(G.S2)))
+
+    def _read(self):
+        url = self.e_url.get().strip().rstrip("/")
+        if url and not url.startswith(("http://", "https://")):
+            url = "http://" + url
+        return url, self.e_key.get().strip()
+
+    def _test(self):
+        url, key = self._read()
+        self.msg.configure(text=tr("conn.testing"), fg=C.TEXT3)
+
+        def work():
+            ok, detail = False, ""
+            try:
+                up = Upstream(url, key)
+                d = up.get_json("/health", timeout=8)
+                ok = isinstance(d, dict)
+            except Exception as e:
+                detail = str(e)
+            self.after(0, lambda: self.msg.configure(
+                text=(tr("conn.testOk") if ok else tr("conn.testFail", e=detail)),
+                fg=(C.GREEN_T if ok else C.RED)))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _save(self):
+        url, key = self._read()
+        if not url:
+            self.msg.configure(text=tr("conn.badUrl"), fg=C.RED)
+            return
+        try:
+            self.app._save({"upstream": url, "api_key": key})
+        except Exception as e:
+            self.msg.configure(text=str(e), fg=C.RED)
+            return
+        self.app.up = Upstream(url, key)
+        self.app.settings["upstream"] = url
+        self.app.settings["api_key"] = key
+        # 本机/客户端身份可能变了：重算要不要显示「引擎」页
+        self.app.local = (_is_loopback(url) or bool(self.app.engine_cmd
+                                                    or self.app.engine_config))
+        try:
+            mb.showinfo(tr("conn.title"), tr("conn.saved"))
+        except Exception:
+            pass
+        self.destroy()
+
+
+class SetupWizard(tk.Toplevel):
+    """首次运行向导：识别本机 → 安装引擎 → 选择模型 → 启动。
+
+    为什么需要它：启动器原先假设引擎已装好并在运行，所有页面都从引擎取数。
+    一台刚拿到软件的机器上，界面就是一屏「–%」「0.0 GiB」，用户既不知道
+    自己能不能跑，也不知道该装什么。这个向导把这条路径补上，且每一步都
+    只依赖已经能拿到的信息（本机硬件读系统接口，引擎版本读发行页）。
+    """
+
+    STEPS = ("hw", "engine", "model", "start")
+
+    def __init__(self, master, app):
+        super().__init__(master, bg=C.BG)
+        self.app = app
+        self.step = 0
+        self.cancel_ev = threading.Event()
+        self._q = queue.Queue()          # 后台线程 → 主线程（见 _drain）
+        self.hwdata = None
+        self.engine_ok = False
+        self.engine_root = None
+        self.latest_tag = None
+        self.latest_ver = None
+        self.dl_busy = False
+
+        self.title(tr("wiz.title"))
+        sw, sh = self.winfo_screenwidth(), self.winfo_screenheight()
+        w, h = P(760), P(620)
+        self.geometry(f"{w}x{h}+{max(20, (sw - w) // 2)}+{max(20, (sh - h) // 3)}")
+        self.minsize(P(680), P(560))
+        self.transient(master)
+        self.protocol("WM_DELETE_WINDOW", self._close)
+
+        # 顶部：步骤指示
+        self.head = tk.Frame(self, bg=C.BG)
+        self.head.pack(fill="x", padx=P(G.PAGE), pady=(P(G.PAGE), 0))
+        self.title_lbl = tk.Label(self.head, text="", bg=C.BG, fg=C.TEXT,
+                                  font=F(21, "bold"), anchor="w")
+        self.title_lbl.pack(fill="x")
+        self.sub_lbl = tk.Label(self.head, text="", bg=C.BG, fg=C.TEXT2, font=F(13),
+                                anchor="w", justify="left", wraplength=P(700))
+        self.sub_lbl.pack(fill="x", pady=(P(4), 0))
+
+        self.dots = tk.Canvas(self.head, bg=C.BG, height=P(22), highlightthickness=0, bd=0)
+        self.dots.pack(fill="x", pady=(P(G.S2), 0))
+
+        # 中部：内容（每步重建）
+        self.body = tk.Frame(self, bg=C.BG)
+        self.body.pack(fill="both", expand=True, padx=P(G.PAGE), pady=(P(G.S2), 0))
+
+        # 底部：动作区
+        self.foot = tk.Frame(self, bg=C.BG)
+        self.foot.pack(fill="x", padx=P(G.PAGE), pady=P(G.PAGE))
+        self.btn_box = tk.Frame(self.foot, bg=C.BG)
+        self.btn_box.pack(side="right")
+        self.foot_msg = tk.Label(self.foot, text="", bg=C.BG, fg=C.TEXT3, font=F(12),
+                                 anchor="w", justify="left", wraplength=P(430))
+        self.foot_msg.pack(side="left", fill="x", expand=True)
+
+        # 首屏用宿主窗口调度，不用本 Toplevel 的 after：Toplevel 尚未映射时
+        # 它自己的 after 队列不推进，向导会一直停在空白第一步（实测如此）。
+        host = master if master is not None else self
+        host.after(60, self._step_hw)
+
+    # ---------- 骨架 ----------
+    def _draw_dots(self):
+        cv = self.dots
+        cv.delete("all")
+        n = len(self.STEPS)
+        x = 0
+        for i in range(n):
+            col = C.BLUE if i <= self.step else C.FILL2
+            cv.create_oval(P(x), P(6), P(x + 8), P(14), fill=col, outline="")
+            x += 16
+        cv.configure(scrollregion=(0, 0, P(x), P(22)))
+
+    def _set_head(self, title, sub):
+        self.title_lbl.configure(text=title)
+        self.sub_lbl.configure(text=sub)
+        self._draw_dots()
+
+    def _clear(self, box):
+        for w in box.winfo_children():
+            w.destroy()
+
+    def _buttons(self, *specs):
+        """specs: (text, cmd, kind) ；重建底部按钮行。"""
+        self._clear(self.btn_box)
+        for text, cmd, kind in specs:
+            b = Btn(self.btn_box, text, cmd, kind=kind)
+            b.pack(side="right", padx=(P(G.S2), 0))
+
+    def _msg(self, text, col=None):
+        self.foot_msg.configure(text=text, fg=col or C.TEXT3)
+
+    # ---------- 步骤 1：识别本机 ----------
+    def _step_hw(self):
+        self.step = 0
+        self._set_head(tr("wiz.hwTitle"), tr("wiz.hwSub"))
+        self._clear(self.body)
+        self._msg(tr("wiz.reading"), C.TEXT3)
+        self._buttons((tr("wiz.cancel"), self._close, "plain"))
+
+        box = RCard(self.body)
+        box.pack(fill="x")
+        self.hw_rows = {}
+        for key in ("gpu", "vram", "cpu", "ram", "verdict"):
+            r = tk.Frame(box.inner, bg=C.CARD)
+            r.pack(fill="x", pady=(0, P(6)))
+            tk.Label(r, text=tr("wiz.hw." + key), bg=C.CARD, fg=C.TEXT3, font=F(12),
+                     width=14, anchor="w").pack(side="left")
+            v = tk.Label(r, text="–", bg=C.CARD, fg=C.TEXT, font=F(13), anchor="w",
+                         justify="left", wraplength=P(520))
+            v.pack(side="left", fill="x", expand=True)
+            self.hw_rows[key] = v
+
+        def work_hw():
+            # 后台线程只把结果放进队列，绝不直接碰 Tk。
+            # 实测跨线程调 Toplevel.after / master.after 都不可靠：线程已经
+            # 跑完、回调却始终不执行，界面就永远停在"正在读取"。
+            err = ""
+            d = {}
+            try:
+                d = local_hw(force=True)
+            except Exception as e:
+                err = str(e)
+            self._q.put(("hw", d, err))
+
+        def work_ver():
+            # 版本查询单独一条线程：断网时它要等满 6 秒超时，不能把硬件读数
+            # 一起卡住 —— 硬件 0.35 秒就有，用户没必要盯着空表等 6 秒。
+            try:
+                tag, _ = engine_latest_version()
+            except Exception:
+                tag = None
+            self._q.put(("ver", tag, None))
+
+        threading.Thread(target=work_hw, daemon=True).start()
+        threading.Thread(target=work_ver, daemon=True).start()
+        self._drain()
+
+    def _drain(self):
+        """主线程轮询后台结果。40ms 一次，开销可以忽略。"""
+        try:
+            while True:
+                kind, a, b = self._q.get_nowait()
+                if kind == "hw":
+                    self._hw_done(a, b or "")
+                elif kind == "ver":
+                    self._ver_done(a)
+                elif kind == "prog":
+                    self._eng_prog(*a)
+                elif kind == "dl":
+                    self._eng_done(*a)
+                elif kind == "ui":
+                    a[0]()          # 后台线程托付的任意界面动作，见 _ui()
+        except queue.Empty:
+            pass
+        except Exception:
+            pass
+        try:
+            if self.winfo_exists():
+                # 续上下一轮轮询。同样走宿主窗口：本 Toplevel 未映射时它的
+                # after 不推进，轮询会在这里断掉，后台结果就再也取不出来。
+                host = self.master if self.master is not None else self
+                host.after(40, self._drain)
+        except Exception:
+            pass
+
+    def _ui(self, fn):
+        """后台线程 → 界面的安全投递：只入队，由 _drain 在主线程取出执行。
+
+        不能在这里调 after()。实测跨线程调用 Tk 的 after（Toplevel 的、
+        宿主窗口的都一样）会静默失败：线程已跑完、回调永远不执行，也不抛错，
+        界面就停在"正在读取"。入队是纯 Python 操作，绝不会失败；
+        _drain 本来就在主线程按 40ms 轮询，正好接着用。
+        """
+        self._q.put(("ui", (fn,), None))
+
+    def _ver_done(self, tag):
+        if not self.winfo_exists():
+            return
+        self.latest_tag = tag
+        self.latest_ver = _ver_tuple(tag)
+        # 若已经停在「引擎未找到」这一步，把版本号补进提示里
+        if (hasattr(self, "eng_hint_lbl") and self.step == 1 and not self.engine_ok):
+            self.eng_hint_lbl.configure(
+                text=tr("wiz.eng.missingHint", v=(tag or tr("wiz.eng.verUnknown")),
+                        s=round(81687865 / 1048576, 1)))
+
+    def _hw_done(self, d, err=""):
+        if not self.winfo_exists():
+            return
+        if err:
+            # 读不到硬件时要说清是读不到，而不是继续显示一排破折号
+            self._msg(tr("wiz.hw.readFailed", e=err), C.ORANGE_T)
+            self._buttons((tr("wiz.cancel"), self._close, "plain"),
+                          (tr("wiz.next"), self._step_engine, "primary"))
+            return
+        self.hwdata = d
+        gpus = d.get("gpus") or []
+        if gpus:
+            g0 = gpus[0]
+            self.hw_rows["gpu"].configure(
+                text=g0.get("name") or "–")
+            vt = (g0.get("mem_total") or 0) / 1073741824.0
+            self.hw_rows["vram"].configure(text=f"{vt:.1f} GiB" if vt else "–")
+        else:
+            self.hw_rows["gpu"].configure(text=tr("wiz.hw.noGpu"))
+            self.hw_rows["vram"].configure(text="–")
+        self.hw_rows["cpu"].configure(text=d.get("cpu_name") or "–")
+        rt = (d.get("ram_total") or 0) / 1073741824.0
+        self.hw_rows["ram"].configure(text=f"{rt:.1f} GiB" if rt else "–")
+
+        vt = max(((g.get("mem_total") or 0) for g in gpus), default=0) / 1073741824.0
+        rt = (d.get("ram_total") or 0) / 1073741824.0
+        # 用编目里最小的模型大小做一次适配，给出"这台机器能不能跑"的正面回答
+        sizes = [parse_size_gib(c["size"]) for c in MODEL_CATALOG if c.get("size")]
+        if sizes and vt:
+            v, ratio, key = fit_verdict(min(sizes), vt, rt)
+            sp = fit_speed_hint(ratio, vt)
+            self.hw_rows["verdict"].configure(
+                text=tr("wiz.hw.verdictOk" if v == FIT_OK else
+                        ("wiz.hw.verdictTight" if v == FIT_TIGHT else "wiz.hw.verdictNo"),
+                        v=round(vt, 1), r=round(rt, 1), s=sp),
+                fg=(C.RED if v == FIT_NO else C.TEXT))
+        else:
+            self.hw_rows["verdict"].configure(text=tr("wiz.hw.verdictNoGpu"), fg=C.RED)
+
+        self._msg("")
+        self._buttons((tr("wiz.cancel"), self._close, "plain"),
+                      (tr("wiz.next"), self._step_engine, "primary"))
+
+    # ---------- 步骤 2：引擎 ----------
+    def _step_engine(self):
+        self.step = 1
+        self._set_head(tr("wiz.engTitle"), tr("wiz.engSub"))
+        self._clear(self.body)
+        self._msg("")
+
+        box = RCard(self.body)
+        box.pack(fill="x")
+        self.eng_state_lbl = tk.Label(box.inner, text=tr("wiz.eng.checking"), bg=C.CARD,
+                                      fg=C.TEXT, font=F(14), anchor="w", justify="left",
+                                      wraplength=P(640))
+        self.eng_state_lbl.pack(fill="x")
+        self.eng_hint_lbl = tk.Label(box.inner, text="", bg=C.CARD, fg=C.TEXT3, font=F(12),
+                                     anchor="w", justify="left", wraplength=P(640))
+        self.eng_hint_lbl.pack(fill="x", pady=(P(6), 0))
+        self.eng_bar = tk.Canvas(box.inner, bg=C.CARD, height=P(8), highlightthickness=0, bd=0)
+        self.eng_bar.pack(fill="x", pady=(P(G.S2), 0))
+
+        self._buttons((tr("wiz.cancel"), self._close, "plain"))
+        # 检测已装引擎：看安装目录，再看运行中的引擎上报的版本
+        root = engine_install_dir()
+        ver = engine_local_version(root)
+        running = (self.app.M or {}).get("engine") or {}
+        rver = running.get("version")
+        if ver or os.path.isfile(os.path.join(root, "bin", "basalt.exe")):
+            self.engine_ok = True
+            self.engine_root = root
+            self._eng_paint(tr("wiz.eng.installed", v=ver or rver or "–"), "", True)
+        elif rver:
+            # 引擎在别处运行（或由用户自己启动），不需要再装
+            self.engine_ok = True
+            self.engine_root = None
+            self._eng_paint(tr("wiz.eng.running", v=rver), tr("wiz.eng.runningHint"), True)
+        else:
+            self._eng_paint(tr("wiz.eng.missing"),
+                            tr("wiz.eng.missingHint",
+                               v=(self.latest_tag or tr("wiz.eng.verUnknown")),
+                               s=round(81687865 / 1048576, 1)),
+                            False)
+
+    def _eng_paint(self, main, hint, ok):
+        self.eng_state_lbl.configure(text=main, fg=(C.TEXT if ok else C.TEXT))
+        self.eng_hint_lbl.configure(text=hint)
+        if ok:
+            self._buttons((tr("wiz.cancel"), self._close, "plain"),
+                          (tr("wiz.next"), self._step_model, "primary"))
+        else:
+            self._buttons((tr("wiz.cancel"), self._close, "plain"),
+                          (tr("wiz.eng.manual"), self._eng_manual, "secondary"),
+                          (tr("wiz.eng.download"), self._eng_download, "primary"))
+
+    def _eng_download(self):
+        if self.dl_busy:
+            return
+        if not self.latest_tag:
+            self._msg(tr("wiz.eng.noRelease"), C.ORANGE_T)
+            return
+        self.dl_busy = True
+        dest = engine_install_dir()
+        self._buttons((tr("wiz.cancel"), self._close, "plain"))
+        self._eng_paint(tr("wiz.eng.downloading", v=self.latest_tag), tr("wiz.eng.dlHint"), True)
+        self.eng_state_lbl.configure(fg=C.TEXT)
+
+        def prog(pct, got, total, channel):
+            host = urllib.parse.urlparse(channel).hostname or ""
+            self._q.put(("prog", (pct, got, total, host), None))
+
+        def work():
+            ok, msg, root = download_engine(self.latest_tag, self.latest_ver, dest,
+                                            progress=prog, cancel=self.cancel_ev)
+            self._q.put(("dl", (ok, msg, root), None))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _eng_prog(self, pct, got, total, host):
+        if not self.winfo_exists() or not hasattr(self, "eng_bar"):
+            return
+        cv = self.eng_bar
+        cv.delete("all")
+        w = max(1, cv.winfo_width() / S)
+        round_rect(cv, 0, 0, w, 8, 4, C.FILL)
+        if pct > 0:
+            round_rect(cv, 0, 0, max(8, w * min(1.0, pct / 100)), 8, 4, C.BLUE)
+        mb = got / 1048576.0
+        tm = total / 1048576.0 if total else 0
+        self.eng_hint_lbl.configure(
+            text=(f"{pct:.0f}%  ·  {mb:.1f} / {tm:.1f} MB  ·  {host}" if tm
+                  else f"{mb:.1f} MB  ·  {host}"))
+
+    def _eng_done(self, ok, msg, root):
+        self.dl_busy = False
+        if not self.winfo_exists():
+            return
+        if ok:
+            self.engine_ok = True
+            self.engine_root = root
+            ver = engine_local_version(root)
+            self._eng_paint(tr("wiz.eng.installed", v=ver or self.latest_tag or "–"), "", True)
+            self._msg(tr("wiz.eng.done"))
+        else:
+            self._eng_paint(tr("wiz.eng.failed"), msg, False)
+            self._msg(tr("wiz.eng.failedHint"), C.ORANGE_T)
+
+    def _eng_manual(self):
+        """打不下载得动的时候，给一条一定能走通的路：手动下载 + 放到哪。"""
+        try:
+            webbrowser.open(ENGINE_RELEASES_PAGE)
+        except Exception:
+            pass
+        dest = engine_install_dir()
+        try:
+            os.makedirs(dest, exist_ok=True)
+        except Exception:
+            pass
+        self._eng_paint(tr("wiz.eng.manualTitle"),
+                        tr("wiz.eng.manualHint", p=dest), False)
+        self._buttons((tr("wiz.cancel"), self._close, "plain"),
+                      (tr("wiz.eng.recheck"), self._step_engine, "secondary"),
+                      (tr("wiz.eng.skip"), self._step_model, "primary"))
+
+    # ---------- 步骤 3：模型 ----------
+    def _step_model(self):
+        self.step = 2
+        self._set_head(tr("wiz.modelTitle"), tr("wiz.modelSub"))
+        self._clear(self.body)
+        self._msg("")
+
+        vt = 0.0
+        rt = 0.0
+        if self.hwdata:
+            vt = max(((g.get("mem_total") or 0) for g in (self.hwdata.get("gpus") or [])),
+                     default=0) / 1073741824.0
+            rt = (self.hwdata.get("ram_total") or 0) / 1073741824.0
+
+        self.chosen = None
+        for c in MODEL_CATALOG:
+            g = parse_size_gib(c.get("size"))
+            verdict, ratio, key = fit_verdict(g, vt, rt) if (g and vt) else (None, None, None)
+            card_ = RCard(self.body)
+            card_.pack(fill="x", pady=(0, P(G.S2)))
+            top = tk.Frame(card_.inner, bg=C.CARD)
+            top.pack(fill="x")
+            tk.Label(top, text=c["id"], bg=C.CARD, fg=C.TEXT, font=F(15, "bold"),
+                     anchor="w").pack(side="left")
+            if verdict:
+                col = {FIT_OK: C.GREEN_T, FIT_TIGHT: C.ORANGE_T, FIT_NO: C.RED}.get(verdict, C.TEXT3)
+                Chip(top, tr(key), col).pack(side="right")
+            info = []
+            if g:
+                info.append(f"{g:.1f} GiB")
+            if c.get("ctx"):
+                info.append(f"{c['ctx'] // 1024}K ctx")
+            if c.get("quant"):
+                info.append(c["quant"])
+            sub = "  ·  ".join(info)
+            if verdict and ratio is not None:
+                sp = fit_speed_hint(ratio, vt)
+                sub += "  ·  " + tr("wiz.model.speed", s=sp, p=round(ratio * 100, 1))
+            tk.Label(card_.inner, text=sub, bg=C.CARD, fg=C.TEXT2, font=F(12),
+                     anchor="w", justify="left", wraplength=P(640)).pack(fill="x", pady=(P(4), 0))
+            if verdict == FIT_NO:
+                tk.Label(card_.inner, text=tr("wiz.model.wontFit"), bg=C.CARD, fg=C.RED,
+                         font=F(12), anchor="w", justify="left",
+                         wraplength=P(640)).pack(fill="x", pady=(P(4), 0))
+
+        hint = tk.Label(self.body, text=tr("wiz.model.pullHint"),
+                        bg=C.BG, fg=C.TEXT3, font=F(12), anchor="w", justify="left",
+                        wraplength=P(680))
+        hint.pack(fill="x", pady=(P(G.S2), 0))
+
+        self._buttons((tr("wiz.cancel"), self._close, "plain"),
+                      (tr("wiz.model.skip"), self._step_start, "secondary"),
+                      (tr("wiz.next"), self._step_start, "primary"))
+
+    # ---------- 步骤 4：启动 ----------
+    def _step_start(self):
+        self.step = 3
+        self._set_head(tr("wiz.startTitle"), tr("wiz.startSub"))
+        self._clear(self.body)
+        self._msg("")
+
+        box = RCard(self.body)
+        box.pack(fill="x")
+        rows = [
+            ("wiz.start.engine", tr("wiz.start.yes") if self.engine_ok else tr("wiz.start.no")),
+            ("wiz.start.dir", self.engine_root or "–"),
+            ("wiz.start.next", tr("wiz.start.nextHint")),
+        ]
+        for k, v in rows:
+            r = tk.Frame(box.inner, bg=C.CARD)
+            r.pack(fill="x", pady=(0, P(6)))
+            tk.Label(r, text=tr(k), bg=C.CARD, fg=C.TEXT3, font=F(12), width=14,
+                     anchor="w").pack(side="left")
+            tk.Label(r, text=v, bg=C.CARD, fg=C.TEXT, font=F(13), anchor="w",
+                     justify="left", wraplength=P(520)).pack(side="left", fill="x", expand=True)
+
+        self._buttons((tr("wiz.done"), self._finish, "primary"))
+
+    def _finish(self):
+        # 把引擎位置写进配置，主界面据此出现「引擎」页
+        try:
+            if self.engine_root:
+                exe = os.path.join(self.engine_root, "bin", "basalt.exe")
+                if os.path.isfile(exe):
+                    self.app.settings["engine_cmd"] = f'"{exe}" serve'
+                    self.app.settings["engine_cwd"] = self.engine_root
+                    self.app.settings["engine_config"] = os.path.join(
+                        self.engine_root, "basalt_config.json")
+                    self.app._save({k: self.app.settings[k] for k in
+                                    ("engine_cmd", "engine_cwd", "engine_config")})
+                    self.app.eng_load()
+        except Exception:
+            pass
+        self._close()
+
+    def _close(self):
+        self.cancel_ev.set()
+        try:
+            self.destroy()
+        except Exception:
+            pass
+
+
+
 # 专家分层的颜色语义。注意这是**点阵描边色**，不是告警色：
 # 一台 12GB 卡跑 35B MoE，绝大多数专家必然在盘/内存上，
 # 若用纯红(FF3B30)、纯橙去描 573 个格子，整块板会变成一片"报警墙"，
@@ -3106,6 +4216,56 @@ class App:
         self.show(self.tab if self.tab in self.tab_keys else "ov")
         # 重建后把缓存的文本放回去
         self._restore_texts()
+        # 其余页面在空闲时逐页预建。切页本身已经降到 8ms，但**第一次**进
+        # 某页仍要现建控件：实测服务页 1.1 秒、工具页 1.05 秒、引擎页 0.6 秒。
+        # 用 after_idle 逐页建，主界面先出、每建完一页让出一次事件循环，
+        # 用户点得比预建快也不会卡（没建好的页当场建）。
+        self._prebuild_rest()
+        # 首次运行：本机没有引擎、也没有在跑的引擎时，直接开向导。
+        # 否则用户打开看到的是一屏空表，且不知道下一步该干什么。
+        self.root.after(700, self._maybe_first_run)
+
+    def _maybe_first_run(self):
+        """没有可用引擎时弹出首次设置向导。用户可在「引擎」页再次打开。"""
+        try:
+            if getattr(self, "_wiz_shown", False):
+                return
+            root = engine_install_dir()
+            has_bin = os.path.isfile(os.path.join(root, "bin", "basalt.exe"))
+            running = bool((self.M or {}).get("engine", {}).get("version"))
+            if has_bin or running or self.engine_cmd:
+                return
+            if not self.local:
+                # 客户端模式：没有引擎是正常的，不该弹安装向导
+                return
+            self._wiz_shown = True
+            self.open_setup()
+        except Exception:
+            pass
+
+    def open_setup(self):
+        """打开首次设置向导（也可从引擎页手动打开）。"""
+        try:
+            SetupWizard(self.root, self)
+        except Exception as e:
+            mb.showerror(tr("wiz.title"), str(e))
+
+    def _prebuild_rest(self):
+        pending = [k for k in self.tab_keys
+                   if k not in self._built_pages and k != self.tab]
+
+        def step(i=0):
+            if i >= len(pending) or self.stop.is_set():
+                return
+            key = pending[i]
+            if key not in self._built_pages:
+                try:
+                    self._ensure_page(key)
+                except Exception:
+                    pass          # 预建失败不该影响主流程，进页时会再试
+            self.root.after(40, step, i + 1)
+
+        self.root.after(400, step)
 
     def _shell(self):
         """macOS 设置.app 式双栏：左侧固定分组导航，右侧内容区。"""
@@ -3125,6 +4285,10 @@ class App:
             keys = tuple(k for k in keys if k in self.tab_keys)
             if not keys:
                 continue
+            # 客户端模式下这一组只剩模型与模型库，叫「引擎与模型」会让人以为
+            # 能在这里启停引擎。按实际内容改名。
+            if label_key == "nav.engine" and not self.local:
+                label_key = "nav.modelsOnly"
             head = tk.Frame(nav, bg=mix(C.BG, C.SEP, 0.35))
             head.pack(fill="x", pady=(P(G.S4 if gi == 0 else G.S5), P(G.S2)))
             tk.Label(head, text=tr(label_key), bg=head.cget("bg"), fg=C.TEXT3,
@@ -3327,6 +4491,11 @@ class App:
         self.b_lang.pack(side="right", padx=(0, P(G.PAGE)))
         self.b_console = Btn(bar, tr("btn.console"), self.open_console, kind="secondary")
         self.b_console.pack(side="right", padx=(0, P(G.S2)))
+        # 连接设置对所有模式都必要：客户端首次使用要填地址和密钥，
+        # 服务端也可能要切到远端引擎。放的是一级入口，不是藏进某个页里。
+        self.b_conn = Btn(bar, tr("btn.conn"), lambda: ConnectDialog(self.root, self),
+                          kind="secondary")
+        self.b_conn.pack(side="right", padx=(0, P(G.S2)))
 
         self.stline = tk.Label(bar, text=tr("top.connecting"), bg=C.CARD, fg=C.TEXT2, font=F(13),
                                anchor="w")
@@ -3347,10 +4516,12 @@ class App:
         for it in getattr(self, "nav_items", {}).values():
             it.hover = False
         self._sync_nav()
-        for k, p in self.pages.items():
-            p.pack_forget()
-        self.pages[key].pack(fill="both", expand=True, padx=P(G.PAGE),
-                             pady=(P(G.S3), P(G.PAGE)))
+        # 页面切换用 place + lift，不用 pack/pack_forget。
+        # 13 个页面都挂在同一个 content 里，pack_forget 一次会让父容器把
+        # 剩下的子控件重新分配一遍空间；切到 tools 实测要 1.18 秒，体感就是
+        # "点了没反应"。place 把每页固定在 (0,0) 铺满，切页只改 z 序，
+        # 不触发重排 —— 同一批页面实测全部降到 8ms 以内。
+        self.pages[key].lift()
         self.redraw(force=True)
         if key in ("ov", "slots", "hw"):
             # 切页时回到顶部，不要沿用上一页的滚动位置
@@ -3389,8 +4560,13 @@ class App:
     def _pages(self):
         self.pages = {}
         self._built_pages = set()
+        # 每页铺满内容区，靠 z 序切换（见 show()）。内边距做在页面内部的
+        # 第一层 Frame 上，因为 place 没有 padx/pady。
         for key in self.tab_keys:
-            self.pages[key] = tk.Frame(self.content, bg=C.BG)
+            outer = tk.Frame(self.content, bg=C.BG)
+            outer.place(x=P(G.PAGE), y=P(G.S3), relwidth=1.0, relheight=1.0,
+                        width=-2 * P(G.PAGE), height=-(P(G.S3) + P(G.PAGE)))
+            self.pages[key] = outer
 
     def _ensure_page(self, key):
         """首次切到某页时构建它的控件；重复调用无副作用。"""
@@ -5864,6 +7040,9 @@ class App:
         self.b_eng_stop.pack(side="left", padx=(P(G.S2), 0))
         self.b_eng_restart = self.btn(r1, tr("eng.restart"), self.eng_restart, "secondary")
         self.b_eng_restart.pack(side="left", padx=(P(G.S2), 0))
+        # 装引擎 / 选模型这条路径要能随时再来一次：换机器、换模型、重装系统都用得上
+        self.btn(r1, tr("eng.setup"), self.open_setup, "plain").pack(side="left",
+                                                                    padx=(P(G.S2), 0))
         self.btn(h1, tr("eng.refresh"), self.eng_refresh, "plain").pack(side="right")
 
         # 2) 配置文件
@@ -10154,6 +11333,25 @@ class App:
         hw = M.get("hardware") or {}
         st = M.get("hardware_static") or {}
         eng = M.get("engine") or {}
+        # 引擎离线时用本机探测的数据补齐。这一页原本 100% 依赖引擎上报，
+        # 于是没装引擎的人看到的是一屏「–%」「0.0 GiB」—— 而"这台机器能跑什么"
+        # 恰恰是他在装引擎之前最需要知道的事。
+        # 引擎在线时仍以引擎为准：PCIe 速率、专家分布这些启动器看不到。
+        _local_used = False
+        if not hw.get("gpus") and not hw.get("ram_total"):
+            try:
+                _lh = local_hw()
+            except Exception:
+                _lh = {}
+            if _lh:
+                hw = dict(_lh)
+                _local_used = True
+                if not st.get("gpus"):
+                    st = {"gpus": [{"name": g.get("name")} for g in (_lh.get("gpus") or [])],
+                          "cpu_name": _lh.get("cpu_name"),
+                          "cores": _lh.get("cores"), "threads": _lh.get("threads"),
+                          "driver": next((g.get("driver") for g in (_lh.get("gpus") or [])
+                                          if g.get("driver")), None)}
         gpus = hw.get("gpus") or []
         names = [g.get("name") for g in (st.get("gpus") or [])]
         ghist = (M.get("history") or {}).get("gpus") or []
@@ -10297,8 +11495,18 @@ class App:
             y += HG + G.GAP
 
         if not gpus:
-            cv.create_text(W / 2, 100, text=tr("hw.noGpu"), font=F(15), fill=C.TEXT3)
-            y = 140
+            # 一句「无显卡数据」等于什么都没说：用户不知道是没卡、驱动没装，
+            # 还是软件坏了。这里把三种可能分开讲，每种给一个下一步动作。
+            _sm = next((x for x in (st.get("gpus") or []) if x.get("name")), None)
+            _why = (tr("hw.noGpuNoCard") if not _sm else tr("hw.noGpuNoDriver"))
+            cv.create_text(P_, 96, anchor="w", text=tr("hw.noGpu"), font=F(15, "bold"),
+                           fill=C.TEXT2)
+            _lines = []
+            for _i, _ln in enumerate(_why.split("\n")):
+                cv.create_text(P_, 128 + _i * 22, anchor="w", text=_ln, font=F(13),
+                               fill=C.TEXT3)
+                _lines.append(_ln)
+            y = 128 + max(1, len(_lines)) * 22 + 24
 
         # 第二张卡：CPU/内存圆环 + 磁盘柱状图。
         # 内容底由最下面那个元素决定：柱状图说明文字在 y0+100，
@@ -10314,8 +11522,12 @@ class App:
             st.get("driver"),
             (f"CUDA {st.get('cuda')}" if st.get("cuda") else None),
         ) if x]
+        # 数据来源要写清：引擎在线时这些数字来自引擎 /metrics，离线时是启动器
+        # 自己读的系统接口。两者数值接近但不是同一路，不标的话对比历史截图
+        # 时会以为某一方算错了。放右上角（card 的 right 位），与标题同一基线。
         card(cv, 0, y, W, H2, tr("hw.cpuRam"),
-             " · ".join(_cbits) if _cbits else None)
+             " · ".join(_cbits) if _cbits else None,
+             right=(tr("hw.srcLocal") if _local_used else None))
         y0 = y + 76
         ring(cv, P_ + 50, y0 + 52, 40, (hw.get("cpu") or 0) / 100, C.PURPLE)
         cv.create_text(P_ + 50, y0 + 52, text=num(hw.get("cpu"), 0) + "%", font=F(17, "bold"),
@@ -10402,7 +11614,20 @@ class App:
                                                   v=st.get("latest"),
                                                   cur=st.get("local") or "–"))
             if not self.eng_update_shown:
-                bar.pack(fill="x", pady=(0, P(G.S3)), before=bar.master.winfo_children()[0])
+                # 定位锚点必须找"已 pack 的兄弟"。原来取 winfo_children()[0]，
+                # 但那一项位于滚动画布内、本身没有 pack，Tk 会抛
+                # "window ... isn't packed" —— 提示条于是永远出不来。
+                anchor = None
+                for sib in bar.master.winfo_children():
+                    if sib is bar:
+                        continue
+                    if sib.winfo_manager() == "pack":
+                        anchor = sib
+                        break
+                if anchor is not None:
+                    bar.pack(fill="x", pady=(0, P(G.S3)), before=anchor)
+                else:
+                    bar.pack(fill="x", pady=(0, P(G.S3)))
                 self.eng_update_shown = True
         else:
             if self.eng_update_shown:

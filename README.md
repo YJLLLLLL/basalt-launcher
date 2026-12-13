@@ -13,14 +13,31 @@ The same binary serves two roles, chosen automatically from `upstream`:
 - **On the server**: `upstream` points to a loopback address, or engine paths are configured. An extra **Engine** page appears for starting and stopping the process, editing configuration and switching models.
 - **On a client machine**: `upstream` points to a remote address. Only the HTTP API is used, and engine management is hidden.
 
-Windows x64 users can download the single-file `basalt-launcher.exe` from [Releases](../../releases/latest); no installation required. On other platforms, run from source:
+The binary is self-contained. No installation, no external Python, no third-party packages: hardware detection reads Windows system interfaces directly, and engine management writes only beside the executable or, when that location is read-only, under the user profile.
+
+### First run
+
+On a machine without an installed engine, a four-step setup runs automatically:
+
+1. **What this machine can run** — GPU, VRAM, CPU and memory read locally, with a verdict for each model size and an estimated decode rate.
+2. **Install the inference engine** — checks for an existing installation and queries the latest release. The download is unpacked beside the application; manual download is offered when the network does not cooperate.
+3. **Choose a model** — models that fit the detected hardware are listed with their disk footprint, context length and quantization.
+4. **Ready** — starts the engine with the chosen model.
+
+The wizard can be reopened at any time from the **Engine** page.
+
+### Connecting to a remote engine
+
+In client mode there is no engine to install, so the wizard does not appear. Fill in the address and key under **Connect** in the title bar; the value is written to the configuration file.
+
+Windows x64 users can download the single-file `basalt-launcher.exe` from [Releases](../../releases/latest). On other platforms, run from source:
 
 ```bash
 pip install pillow   # optional, enables anti-aliased drawing
 python gui.py        # requires Python 3.9+; Linux also needs tkinter
 ```
 
-Copy `config.example.json` to `basalt-launcher.json` next to the binary and fill in the engine address and key. Command-line flags work too:
+Command-line flags work too:
 
 ```bash
 basalt-launcher.exe --upstream http://192.168.1.10:8080 --lang zh
