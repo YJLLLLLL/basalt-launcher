@@ -13,6 +13,13 @@ on:
     tags: ["v*"]
   workflow_dispatch:
 
+# 必须显式给 contents: write。从 2023 年起公共仓库新建的 workflow 默认是只读权限，
+# 不写这一段的话 softprops/action-gh-release 会报
+#   "Resource not accessible by integration" (403)，
+# 表现是打包成功、artifact 也传上去了，只有挂 Release 那一步失败。
+permissions:
+  contents: write
+
 jobs:
   windows:
     runs-on: windows-latest
