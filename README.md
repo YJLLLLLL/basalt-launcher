@@ -28,6 +28,8 @@ basalt-launcher.exe --upstream http://192.168.1.10:8080 --lang zh
 
 Available flags: `--upstream`, `--api-key`, `--lang zh|en`, `--slots`, `--config`, `--tab`. Configuration keys and environment variables are documented in `config.example.json`.
 
+The interface is in English by default. The language switch at the top of the window changes it to Chinese and the choice is remembered.
+
 ## Pages
 
 Thirteen pages in total; the **Engine** page is hidden in client mode.

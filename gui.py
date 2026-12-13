@@ -466,6 +466,15 @@ STR = {
     # 文件对话框的过滤器名与类型描述也显示在系统对话框里，必须随语言。
     "dlg.cfgFile": ("Basalt 配置", "Basalt config"),
     "dlg.allFiles": ("所有文件", "All files"),
+    # 附件贴进消息正文时的分隔写法。英文一侧用破折号围出的块，与正文段落区分开。
+    "chat.attachBlock": ("\n\n--- 附件：{n} ---\n{t}\n--- 附件结束 ---",
+                         "\n\n--- attachment: {n} ---\n{t}\n--- end of attachment ---"),
+    "chat.attachCount": ("  [{n} 附件]", "  [{n} attached]"),
+    # PCIe 链路一行的收发速率。英文侧沿用 RX/TX，与 hw.pcie 那条保持一致。
+    "hw.pcieRx": ("收 {v} MB/s", "RX {v} MB/s"),
+    "hw.pcieTx": ("发 {v} MB/s", "TX {v} MB/s"),
+    # 表格行首单元与其余单元之间的分隔（Markdown 表格在消息流里的紧凑写法）。
+    "md.tblName": ("{n}：", "{n}:"),
     "dlg.textImage": ("文本或图片", "Text or image"),
     "svc.constrained": ("约束解码", "constrained"),
     "svc.read": ("读", "read"),
@@ -7442,7 +7451,7 @@ class App:
         from tkinter import filedialog
         paths = filedialog.askopenfiles(multiple=True, filetypes=[
             (tr("dlg.textImage"), "*.txt *.md *.py *.json *.csv *.log *.png *.jpg *.jpeg *.gif *.webp"),
-            ("所有文件", "*.*")])
+            (tr("dlg.allFiles"), "*.*")])
         import base64
         for fh in paths:
             p = fh.name
@@ -7498,7 +7507,7 @@ class App:
         extra = ""
         for a in self.chat_attach:
             if a["kind"] == "text":
-                extra += f"\n\n--- 附件：{a['name']} ---\n{a['text']}\n--- 附件结束 ---"
+                extra += tr("chat.attachBlock", n=a["name"], t=a["text"])
             else:
                 parts.append({"type": "image_url",
                               "image_url": {"url": f"data:{a['mime']};base64,{a['data']}"}})
@@ -7559,7 +7568,8 @@ class App:
         self.chat_in.insert("end", tr("chat.ph"))
         self.chat_in.configure(fg=C.TEXT3)
         self._chat_append("u", tr("chat.you") + "\n")
-        self._chat_append("a", text + (f"  [{len(self.chat_attach)} 附件]" if self.chat_attach else "") + "\n\n")
+        self._chat_append("a", text + (tr("chat.attachCount", n=len(self.chat_attach))
+                                      if self.chat_attach else "") + "\n\n")
         self._chat_append("u", tr("chat.model") + "\n")
         self.chat_attach = []
         self._chat_attach_label()
@@ -8315,7 +8325,7 @@ class App:
                     _h = self._md_tbl_hdr
                     name = cells[0] or ""
                     vals = [c for c in cells[1:] if c]
-                    w.insert("end", ((name + "：") if name else ""), "tbl")
+                    w.insert("end", ((tr("md.tblName", n=name)) if name else ""), "tbl")
                     w.insert("end", " · ".join(vals) + "\n", "tbl")
                     continue
                 w.insert("end", "  ".join(cells) + "\n", "tbl")
@@ -10256,9 +10266,9 @@ class App:
                 _gen = f"{g['pcie_gen']}/{g.get('pcie_gen_max') or g['pcie_gen']}"
                 _pbits = [f"PCIe {_gen} x{g['pcie_width']}"]
                 if g.get("pcie_rx_mb") is not None:
-                    _pbits.append(f"收 {num(g.get('pcie_rx_mb'), 0)} MB/s")
+                    _pbits.append(tr("hw.pcieRx", v=num(g.get("pcie_rx_mb"), 0)))
                 if g.get("pcie_tx_mb") is not None:
-                    _pbits.append(f"发 {num(g.get('pcie_tx_mb'), 0)} MB/s")
+                    _pbits.append(tr("hw.pcieTx", v=num(g.get("pcie_tx_mb"), 0)))
                 cv.create_text(rx, _right_y, anchor="w", font=F(12), fill=C.TEXT2,
                                text=" · ".join(_pbits))
                 _right_y += 20
