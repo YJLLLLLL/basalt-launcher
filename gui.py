@@ -32,7 +32,7 @@ import webbrowser
 # 版本号的唯一来源。
 # basalt-gui.spec 会从这个变量读出来注入 exe 的文件属性（右键 → 属性 → 详细信息），
 # 界面顶栏也显示它。改版本只改这一处，别在别处再写死一个字符串。
-APP_VERSION = "1.1.3"
+APP_VERSION = "1.1.4"
 
 # PyInstaller 打包后 Tcl/Tk 脚本库被放到 _tcl_data / _tk_data，需在导入 tkinter 前指路
 if getattr(sys, "frozen", False):
@@ -453,14 +453,19 @@ STR = {
                       "launcher."),
     "close.q": ("关闭窗口要如何处理引擎？", "What should happen to the engine?"),
     "close.exit": ("退出并停止引擎", "Quit and stop the engine"),
-    "close.hide": ("最小化到后台，引擎继续运行", "Keep running in the background"),
+    "close.hide": ("缩到右下角，引擎继续运行", "Keep running in the system tray"),
     "close.remember": ("记住我的选择，不再询问", "Remember my choice and do not ask again"),
     "close.noEngQ": ("关闭窗口只关闭界面，不涉及引擎。",
                      "Closing the window only closes the interface."),
     "close.noEngHint": ("没有由本程序启动的引擎。", "No engine was started by this launcher."),
-    "close.hideTip": ("已最小化到后台，引擎继续运行（PID {pid}）。从任务栏图标恢复。",
-                      "Running in the background; the engine is still running (PID {pid}). "
-                      "Restore from the taskbar."),
+    "close.hideTip": ("已缩到右下角，引擎继续运行（PID {pid}）。双击托盘图标可恢复窗口。",
+                      "In the system tray; the engine is still running (PID {pid}). "
+                      "Double-click the tray icon to bring the window back."),
+    "tray.show": ("显示窗口", "Show window"),
+    "tray.quit": ("退出", "Quit"),
+    "tray.stillRunning": ("已缩到右下角，引擎仍在运行。双击托盘图标可恢复窗口。",
+                          "In the system tray and still running. "
+                          "Double-click the tray icon to bring the window back."),
     "close.restoreTip": ("窗口已恢复。", "Window restored."),
     "close.stopped": ("正在停止引擎…", "Stopping the engine…"),
     "close.cancel": ("取消", "Cancel"),
@@ -4991,6 +4996,270 @@ def _is_loopback(url):
     return host in ("127.0.0.1", "localhost", "::1", "0.0.0.0") or host.startswith("127.")
 
 
+def taskbar_show(root):
+    """强制主窗口在 Windows 任务栏里占一个按钮。
+
+    Tk 在 Windows 上建的主窗口默认不带 WS_EX_APPWINDOW。只要同一进程里
+    还有别的顶层窗口（首次设置向导就是个 Toplevel），Windows 就会把任务栏
+    按钮合并过去，或者干脆不给主窗口建按钮。这时选「保留后台」最小化，
+    窗口在任务栏里找不到 —— 用户的原话是"右下角任务栏里看不到"。
+
+    WS_EX_APPWINDOW 的语义就是"强制放进任务栏"，加上即可。其它平台没有
+    这个扩展样式，直接跳过；失败也不能影响启动（Tk 的 hwnd 在某些主题下
+    取不到，取不到就维持原样）。
+    """
+    if sys.platform != "win32":
+        return False
+    try:
+        import ctypes
+        import ctypes.wintypes as wt
+        u32 = ctypes.WinDLL("user32", use_last_error=True)
+        u32.GetAncestor.argtypes = [wt.HWND, ctypes.c_uint]
+        u32.GetAncestor.restype = wt.HWND
+        u32.GetWindowLongW.argtypes = [wt.HWND, ctypes.c_int]
+        u32.GetWindowLongW.restype = ctypes.c_long
+        u32.SetWindowLongW.argtypes = [wt.HWND, ctypes.c_int, ctypes.c_long]
+        u32.SetWindowLongW.restype = ctypes.c_long
+        root.update_idletasks()
+        # winfo_id() 给的是子窗口，要沿父链取真正的顶层窗口
+        top = u32.GetAncestor(root.winfo_id(), 2)      # GA_ROOT
+        if not top:
+            return False
+        GWL_EXSTYLE = -20
+        WS_EX_APPWINDOW = 0x00040000
+        WS_EX_TOOLWINDOW = 0x00000080
+        ex = u32.GetWindowLongW(top, GWL_EXSTYLE)
+        # 带 TOOLWINDOW 的窗口被排除在任务栏之外，必须去掉，否则加 APPWINDOW 无效
+        ex = (ex | WS_EX_APPWINDOW) & ~WS_EX_TOOLWINDOW
+        u32.SetWindowLongW(top, GWL_EXSTYLE, ex)
+        return bool(u32.GetWindowLongW(top, GWL_EXSTYLE) & WS_EX_APPWINDOW)
+    except Exception:
+        return False
+
+
+class TrayIcon:
+    """右下角通知区（托盘）常驻图标。
+
+    用户点「保留后台」时期望的是像微信那样缩到右下角，而不是留在任务栏
+    中间 —— 那里只能看到任务栏按钮，还要占一格。走 Shell_NotifyIcon，
+    带一个右键菜单：显示窗口 / 退出并停止引擎。
+
+    实现要点：
+      · 需要一个**隐藏的宿主窗口**来接收托盘消息（WM_TRAY 回调）。
+        用 Tk 自己的 hwnd 也行，但 Tk 的消息循环会吞掉我们关心的回调，
+        所以另建一个只带 WndProc 的隐藏窗口，消息在 WndProc 里直接处理。
+      · 图标直接取主窗口的 HICON，不额外读 ico 文件，避免打包后路径问题。
+      · 退出时必须 NIM_DELETE，否则图标会残留在托盘里直到鼠标划过。
+    """
+
+    WM_TRAY = 0x0400 + 20      # WM_USER + 20
+    NIM_ADD, NIM_MODIFY, NIM_DELETE = 0, 1, 2
+    NIF_MESSAGE, NIF_ICON, NIF_TIP = 0x01, 0x02, 0x04
+    WM_LBUTTONUP, WM_LBUTTONDBLCLK, WM_RBUTTONUP = 0x0202, 0x0203, 0x0205
+    TPM_LEFTALIGN, TPM_RETURNCMD = 0x0000, 0x0100
+    ID_SHOW, ID_QUIT = 1001, 1002
+
+    def __init__(self, root, tip, on_show, on_quit):
+        self.ok = False
+        self.root = root
+        self.on_show = on_show
+        self.on_quit = on_quit
+        self.tip = tip
+        self._hwnd = None
+        self._added = False
+        self._menu_show = tip
+        self._menu_quit = tip
+        if sys.platform != "win32":
+            return
+        try:
+            self._build(tip)
+            self.ok = True
+        except Exception:
+            self.ok = False
+
+    def set_menu_text(self, show_text, quit_text):
+        """语言切换时更新右键菜单文案。"""
+        self._menu_show = show_text
+        self._menu_quit = quit_text
+        if self.ok:
+            try:
+                self.set_tip(self.tip)
+            except Exception:
+                pass
+
+    # ---------- 内部 ----------
+    def _build(self, tip):
+        import ctypes
+        import ctypes.wintypes as wt
+        self.ct = ctypes
+        self.wt = wt
+        self.u32 = ctypes.WinDLL("user32", use_last_error=True)
+        self.k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        self.shell = ctypes.WinDLL("shell32", use_last_error=True)
+
+        u32 = self.u32
+        u32.GetAncestor.argtypes = [wt.HWND, ctypes.c_uint]
+        u32.GetAncestor.restype = wt.HWND
+        u32.SendMessageW.argtypes = [wt.HWND, ctypes.c_uint,
+                                     wt.WPARAM, wt.LPARAM]
+        u32.SendMessageW.restype = wt.LPARAM
+        u32.LoadIconW.argtypes = [wt.HINSTANCE, wt.LPCWSTR]
+        u32.LoadIconW.restype = wt.HANDLE
+        u32.CreatePopupMenu.restype = wt.HANDLE
+        u32.AppendMenuW.argtypes = [wt.HANDLE, ctypes.c_uint,
+                                    ctypes.c_size_t, wt.LPCWSTR]
+        u32.DestroyMenu.argtypes = [wt.HANDLE]
+        u32.SetForegroundWindow.argtypes = [wt.HWND]
+        u32.GetCursorPos.argtypes = [ctypes.POINTER(wt.POINT)]
+        u32.TrackPopupMenu.argtypes = [wt.HANDLE, ctypes.c_uint, ctypes.c_int,
+                                       ctypes.c_int, ctypes.c_int, wt.HWND,
+                                       ctypes.c_void_p]
+        u32.TrackPopupMenu.restype = ctypes.c_int
+        u32.PostMessageW.argtypes = [wt.HWND, ctypes.c_uint,
+                                     wt.WPARAM, wt.LPARAM]
+
+        # 图标：优先用主窗口当前的图标（exe 里已嵌入），取不到就退回资源 1
+        main = u32.GetAncestor(self.root.winfo_id(), 2)
+        self._main_hwnd = main
+        WM_GETICON, ICON_SMALL2, ICON_SMALL, ICON_BIG = 0x007F, 2, 0, 1
+        hicon = 0
+        for kind in (ICON_SMALL2, ICON_SMALL, ICON_BIG):
+            h = u32.SendMessageW(main, WM_GETICON, kind, 0)
+            if h:
+                hicon = h
+                break
+        if not hicon:
+            hicon = u32.LoadIconW(None, ctypes.cast(32512, wt.LPCWSTR))
+        self._hicon = hicon
+
+        class NOTIFYICONDATA(ctypes.Structure):
+            _fields_ = [("cbSize", wt.DWORD), ("hWnd", wt.HWND),
+                        ("uID", ctypes.c_uint), ("uFlags", ctypes.c_uint),
+                        ("uCallbackMessage", ctypes.c_uint),
+                        ("hIcon", wt.HANDLE), ("szTip", wt.WCHAR * 128),
+                        ("dwState", wt.DWORD), ("dwStateMask", wt.DWORD),
+                        ("szInfo", wt.WCHAR * 256),
+                        ("uTimeoutOrVersion", ctypes.c_uint),
+                        ("szInfoTitle", wt.WCHAR * 64),
+                        ("dwInfoFlags", wt.DWORD)]
+
+        class WNDCLASS(ctypes.Structure):
+            _fields_ = [("style", ctypes.c_uint), ("lpfnWndProc", ctypes.c_void_p),
+                        ("cbClsExtra", ctypes.c_int), ("cbWndExtra", ctypes.c_int),
+                        ("hInstance", wt.HINSTANCE), ("hIcon", wt.HANDLE),
+                        ("hCursor", wt.HANDLE), ("hbrBackground", wt.HANDLE),
+                        ("lpszMenuName", wt.LPCWSTR),
+                        ("lpszClassName", wt.LPCWSTR)]
+
+        WC = ctypes.WINFUNCTYPE(wt.LPARAM, wt.HWND, ctypes.c_uint,
+                                wt.WPARAM, wt.LPARAM)
+        u32.DefWindowProcW.argtypes = [wt.HWND, ctypes.c_uint,
+                                       wt.WPARAM, wt.LPARAM]
+        u32.DefWindowProcW.restype = wt.LPARAM
+        u32.RegisterClassW.argtypes = [ctypes.POINTER(WNDCLASS)]
+        u32.RegisterClassW.restype = wt.ATOM
+        u32.CreateWindowExW.argtypes = [
+            wt.DWORD, wt.LPCWSTR, wt.LPCWSTR, wt.DWORD, ctypes.c_int,
+            ctypes.c_int, ctypes.c_int, ctypes.c_int, wt.HWND, wt.HMENU,
+            wt.HINSTANCE, ctypes.c_void_p]
+        u32.CreateWindowExW.restype = wt.HWND
+        u32.DestroyWindow.argtypes = [wt.HWND]
+
+        _self = self
+
+        def proc(hwnd, msg, wp, lp):
+            if msg == _self.WM_TRAY:
+                ev = lp & 0xFFFF
+                if ev in (_self.WM_LBUTTONUP, _self.WM_LBUTTONDBLCLK):
+                    _self._safe(_self.on_show)
+                elif ev == _self.WM_RBUTTONUP:
+                    _self._popup(hwnd)
+                return 0
+            return u32.DefWindowProcW(hwnd, msg, wp, lp)
+
+        self._proc = WC(proc)         # 必须留引用，否则被 GC 后回调失效
+
+        clsname = "BasaltTrayWnd_%d" % os.getpid()
+        wc = WNDCLASS()
+        wc.lpfnWndProc = ctypes.cast(self._proc, ctypes.c_void_p)
+        wc.hInstance = self.k32.GetModuleHandleW(None)
+        wc.lpszClassName = clsname
+        u32.RegisterClassW(ctypes.byref(wc))
+        # 隐藏宿主窗口：没有它就没有消息循环去接托盘回调
+        self._hwnd = u32.CreateWindowExW(0, clsname, "basalt-tray", 0,
+                                         0, 0, 0, 0, 0, 0,
+                                         wc.hInstance, None)
+        if not self._hwnd:
+            raise RuntimeError("CreateWindowEx failed")
+
+        nid = NOTIFYICONDATA()
+        nid.cbSize = ctypes.sizeof(NOTIFYICONDATA)
+        nid.hWnd = self._hwnd
+        nid.uID = 1
+        nid.uFlags = (self.NIF_MESSAGE | self.NIF_ICON | self.NIF_TIP)
+        nid.uCallbackMessage = self.WM_TRAY
+        nid.hIcon = hicon
+        nid.szTip = (tip or "Basalt Launcher")[:127]
+        self._nid = nid
+        self.shell.Shell_NotifyIconW(self.NIM_ADD, ctypes.byref(nid))
+        self._added = True
+
+    def _safe(self, fn):
+        try:
+            fn()
+        except Exception:
+            pass
+
+    def _popup(self, hwnd):
+        u32 = self.u32
+        wt = self.wt
+        ct = self.ct
+        u32.PostMessageW(hwnd, 0x0000, 0, 0)      # WM_NULL：让菜单能正常关掉
+        menu = u32.CreatePopupMenu()
+        u32.AppendMenuW(menu, 0, self.ID_SHOW, self._menu_show)
+        u32.AppendMenuW(menu, 0x00000800, 0, None)   # MF_SEPARATOR
+        u32.AppendMenuW(menu, 0, self.ID_QUIT, self._menu_quit)
+        pt = wt.POINT()
+        u32.GetCursorPos(ct.byref(pt))
+        u32.SetForegroundWindow(hwnd)
+        cmd = u32.TrackPopupMenu(menu, self.TPM_LEFTALIGN | self.TPM_RETURNCMD,
+                                 pt.x, pt.y, 0, hwnd, None)
+        u32.DestroyMenu(menu)
+        if cmd == self.ID_SHOW:
+            self._safe(self.on_show)
+        elif cmd == self.ID_QUIT:
+            self._safe(self.on_quit)
+
+    # ---------- 对外 ----------
+    def set_tip(self, tip):
+        self.tip = tip
+        if not self.ok:
+            return
+        try:
+            self._nid.szTip = (tip or "Basalt Launcher")[:127]
+            self.shell.Shell_NotifyIconW(self.NIM_MODIFY,
+                                         self.ct.byref(self._nid))
+        except Exception:
+            pass
+
+    def remove(self):
+        """从托盘移除。退出时必须调用，否则图标会残留到鼠标划过为止。"""
+        if not self.ok or not self._added:
+            return
+        try:
+            self.shell.Shell_NotifyIconW(self.NIM_DELETE,
+                                         self.ct.byref(self._nid))
+        except Exception:
+            pass
+        self._added = False
+        try:
+            if self._hwnd:
+                self.u32.DestroyWindow(self._hwnd)
+                self._hwnd = None
+        except Exception:
+            pass
+
+
 # ---------------------------------------------------------------- 主程序
 class App:
     def __init__(self, root, up: Upstream, tab=None, settings=None, sources=None):
@@ -5019,6 +5288,19 @@ class App:
         self._ever_connected = False
         self.svc_idle = True
         self.ui = None
+
+        # 右下角托盘图标（懒建：只在用户真的选「保留后台」时才建）
+        self._tray = None
+        self._tray_hidden_tops = []
+        self._tray_tipped = False
+
+        # 让主窗口在任务栏里占一个按钮。首次设置向导是 Toplevel，它一出现，
+        # Windows 就可能把任务栏按钮归并到向导上；主窗口再最小化，用户在
+        # 任务栏里就找不到自己的窗口了（"保留后台"看起来像关掉了）。
+        try:
+            taskbar_show(root)
+        except Exception:
+            pass
 
         # 请求页
         self.req_view = "rec"
@@ -5330,6 +5612,15 @@ class App:
         self.settings["lang"] = lang
         self._save({"lang": lang})
         self.root.title(tr("app.title") + " " + APP_VERSION)
+        # 托盘图标的提示与右键菜单是 Windows 原生控件，不走 Tk 的文案重建，
+        # 必须单独刷一次，否则切成英文后托盘里还是中文。
+        try:
+            if self._tray is not None:
+                tip = "%s %s" % (tr("app.title"), APP_VERSION)
+                self._tray.set_menu_text(tr("tray.show"), tr("tray.quit"))
+                self._tray.set_tip(tip)
+        except Exception:
+            pass
         self.build()
 
     # ---------- 样式 ----------
@@ -12868,22 +13159,139 @@ class App:
         self.root.wait_window(top)
         return result["v"]
 
+    def _make_tray(self):
+        """建托盘图标。失败就把 _tray 留成 None，调用方退回任务栏最小化。"""
+        if self._tray is not None:
+            return
+        tooltip = "%s %s" % (tr("app.title"), APP_VERSION)
+        try:
+            self._tray = TrayIcon(self.root, tooltip, self._tray_show,
+                                  self._tray_quit)
+            self._tray.set_menu_text(tr("tray.show"), tr("tray.quit"))
+            self._tray.set_tip(tooltip)
+            if not self._tray.ok:
+                self._tray = None
+        except Exception:
+            self._tray = None
+
+    def _tray_tip_once(self):
+        """第一次缩到托盘时说一句，否则用户会以为程序被关掉了。"""
+        if getattr(self, "_tray_tipped", False):
+            return
+        self._tray_tipped = True
+        try:
+            if hasattr(self, "stline"):
+                self.stline.configure(text=tr("tray.stillRunning"), fg=C.TEXT2)
+        except Exception:
+            pass
+
+    def _tray_show(self):
+        """托盘图标双击/左键：把窗口还原出来。"""
+        try:
+            self.root.deiconify()
+            self.root.lift()
+            self.root.focus_force()
+        except Exception:
+            pass
+        for w in getattr(self, "_tray_hidden_tops", []):
+            try:
+                if w.winfo_exists():
+                    w.deiconify()
+                    w.lift()
+            except Exception:
+                pass
+        self._tray_hidden_tops = []
+
+    def _tray_quit(self):
+        """托盘菜单「退出」：与窗口 × 的退出同一条路径（会停自己的引擎）。"""
+        self._tray_hidden_tops = []
+        self._do_close("exit")
+
     def _do_close(self, action):
-        """按 action 收尾：exit 停掉本程序拉起的引擎再销毁窗口；hide 最小化。
+        """按 action 收尾：exit 停掉本程序拉起的引擎再销毁窗口；hide 缩到托盘。
 
         exit 只停**本程序启动的**引擎。外部已有引擎不动它 —— 用户的服务器
         不该因为关了一个客户端窗口就掉线。
         """
         if action == "hide":
-            # 真最小化到任务栏：用户点任务栏图标就能回来。
-            # 原来只有 withdraw()，窗口从屏幕上消失、任务栏里也没有条目，
-            # 等于把"继续在后台跑"做成了"关掉了但进程还在"，无从恢复。
+            # 缩到右下角通知区（托盘），不是留在任务栏中间。
+            # 用户的原话是"跟微信一样缩到右下角"：任务栏那一格要占用位置，
+            # 而且点开还得再找一次；托盘图标双击就直接回到窗口。
             # 注意不能停 stop / chat_abort，否则恢复窗口后数据会僵在旧值上。
+            #
+            # 托盘建不起来（非 Windows / Shell_NotifyIcon 失败）时退回
+            # 最小化到任务栏，不能什么都不做让窗口原地不动。
+            if self._tray is None:
+                self._make_tray()
+            if self._tray is not None and self._tray.ok:
+                # 隐藏而不是最小化：最小化的窗口仍占着任务栏一格，
+                # 用户要的是"只剩右下角一个图标"。
+                try:
+                    for w in self.root.winfo_children():
+                        if isinstance(w, tk.Toplevel) and w.winfo_ismapped():
+                            self._tray_hidden_tops.append(w)
+                            w.withdraw()
+                except Exception:
+                    pass
+                try:
+                    self.root.withdraw()
+                except Exception:
+                    pass
+                self._tray_tip_once()
+                return
+            gone = []
+            try:
+                for w in self.root.winfo_children():
+                    if isinstance(w, tk.Toplevel) and w.winfo_ismapped():
+                        gone.append(w)
+                        w.withdraw()
+            except Exception:
+                pass
             self.root.deiconify()
+            # iconify 对"还没映射过"的窗口不生效（状态会停在 normal 或
+            # withdrawn），必须先把这一帧的事件走完再最小化。
+            try:
+                self.root.update_idletasks()
+                self.root.update()
+            except Exception:
+                pass
             self.root.iconify()
+            # 从最小化恢复时把向导还回来（主窗口 restore 后才安全）
+            if gone and not getattr(self, "_restore_hooked", False):
+                self._restore_hooked = True
+                self._hidden_tops = gone
+
+                def _on_map(ev=None):
+                    if ev is not None and ev.widget is not self.root:
+                        return
+                    try:
+                        if self.root.state() == "normal":
+                            for w in getattr(self, "_hidden_tops", []):
+                                try:
+                                    if w.winfo_exists():
+                                        w.deiconify()
+                                        w.lift()
+                                except Exception:
+                                    pass
+                            self._hidden_tops = []
+                    except Exception:
+                        pass
+
+                try:
+                    self.root.bind("<Map>", _on_map, add="+")
+                except Exception:
+                    pass
             return
         self.stop.set()
         self.chat_abort.set()
+        # 托盘图标必须先摘掉：晚于 root.destroy() 时句柄已失效，
+        # 图标会一直留在右下角，直到鼠标划过去才消失。
+        try:
+            if self._tray is not None:
+                self._tray.remove()
+                self._tray = None
+        except Exception:
+            pass
         p = getattr(self, "engine_proc", None)
         if p is not None:
             # 停引擎要等进程真的退出（最多 8 秒），这期间界面不能是死的。
