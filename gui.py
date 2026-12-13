@@ -29,6 +29,11 @@ import urllib.parse
 import urllib.request
 import webbrowser
 
+# 版本号的唯一来源。
+# basalt-gui.spec 会从这个变量读出来注入 exe 的文件属性（右键 → 属性 → 详细信息），
+# 界面顶栏也显示它。改版本只改这一处，别在别处再写死一个字符串。
+APP_VERSION = "1.0.1"
+
 # PyInstaller 打包后 Tcl/Tk 脚本库被放到 _tcl_data / _tk_data，需在导入 tkinter 前指路
 if getattr(sys, "frozen", False):
     _base = getattr(sys, "_MEIPASS", os.path.dirname(sys.executable))
@@ -2939,7 +2944,7 @@ class App:
         # 工具
         self.tool_out = ""
 
-        root.title(tr("app.title"))
+        root.title(tr("app.title") + " " + APP_VERSION)
         sw = root.winfo_screenwidth()
         sh = root.winfo_screenheight()
         # 默认宽度按"侧栏 216 + 内容区 900"给足，否则模型库这类表格页右侧会被裁。
@@ -3076,7 +3081,7 @@ class App:
         LANG = lang
         self.settings["lang"] = lang
         self._save({"lang": lang})
-        self.root.title(tr("app.title"))
+        self.root.title(tr("app.title") + " " + APP_VERSION)
         self.build()
 
     # ---------- 样式 ----------
@@ -8372,6 +8377,7 @@ class App:
                            for m in (M.get("models") or [])) or "–"
         lines = [
             f"# Basalt 启动器诊断信息  {time.strftime('%Y-%m-%d %H:%M:%S')}",
+            f"version={APP_VERSION}",
             f"python={sys.version.split()[0]} platform={sys.platform} dpi_scale={S:.2f} "
             f"pillow={'yes' if HAVE_PIL else 'no'}",
             f"config_file={self.cfg_path or '(none)'}",

@@ -4,10 +4,39 @@
 Anaconda 环境下 tkinter 的运行时不在默认搜索路径，需显式打包：
   Library/bin/tcl86t.dll、tk86t.dll      -> 二进制
   Library/lib/tcl8.6、tk8.6（脚本库）      -> 数据，置于 _tcl_data / _tk_data
+
+版本号来自 gui.py 的 APP_VERSION（**唯一来源**）。这里读出来生成 Windows
+版本资源，exe 右键 → 属性 → 详细信息里就能看到版本，而不是一片空白。
 """
 
 import os
+import re
 import sys
+
+SPEC_DIR = os.path.dirname(os.path.abspath(SPEC))
+
+
+def read_version():
+    """从 gui.py 里读 APP_VERSION。
+
+    不 import gui（那会连带 import tkinter 并初始化窗口相关的环境），只用正则扫一行，
+    这样打包机不需要装 tkinter 也能读到版本号。
+    """
+    path = os.path.join(SPEC_DIR, "gui.py")
+    with open(path, "r", encoding="utf-8") as f:
+        for line in f:
+            m = re.match(r'^APP_VERSION\s*=\s*["\']([0-9][0-9A-Za-z.\-]*)["\']', line.strip())
+            if m:
+                return m.group(1)
+    raise SystemExit("basalt-gui.spec: gui.py 里找不到 APP_VERSION")
+
+
+VERSION = read_version()
+# Windows 版本资源要求四段数字；1.0.1 → (1, 0, 1, 0)
+_parts = [int(p) for p in re.findall(r"\d+", VERSION)[:4]]
+while len(_parts) < 4:
+    _parts.append(0)
+VERSION_TUPLE = tuple(_parts)
 
 # 打包环境根目录：默认取当前解释器所在环境（conda / venv 都适用，sys.prefix 即环境根），
 # 需要时用环境变量 BASALT_CONDA 手动指定，例如 D:\Program Files\Anaconda\envs\tcnatt
@@ -28,9 +57,38 @@ for lib, dest in ((TCL_LIB, "_tcl_data"), (TK_LIB, "_tk_data")):
     if os.path.isdir(lib):
         datas.append((lib, dest))
 
-ICO = os.path.join(os.path.dirname(os.path.abspath(SPEC)), 'basalt.ico')
+ICO = os.path.join(SPEC_DIR, "basalt.ico")
 if os.path.exists(ICO):
     datas.append((ICO, "."))
+
+# Windows 版本资源（PyInstaller 的 EXE(version=...) 需要一个 VSVersionInfo 文本文件）
+version_file = os.path.join(SPEC_DIR, "_version_info.txt")
+with open(version_file, "w", encoding="utf-8") as _f:
+    _f.write(
+        "# 由 basalt-gui.spec 自动生成，请勿手改；改版本号请改 gui.py 的 APP_VERSION\n"
+        "VSVersionInfo(\n"
+        "  ffi=FixedFileInfo(\n"
+        "    filevers=%r,\n"
+        "    prodvers=%r,\n"
+        "    mask=0x3f, flags=0x0, OS=0x40004, fileType=0x1, subtype=0x0, date=(0, 0)\n"
+        "  ),\n"
+        "  kids=[\n"
+        "    StringFileInfo([\n"
+        "      StringTable(\n"
+        "        u'080404b0',\n"
+        "        [StringStruct(u'FileDescription', u'Basalt 启动器'),\n"
+        "         StringStruct(u'FileVersion', u'%s'),\n"
+        "         StringStruct(u'InternalName', u'basalt-launcher'),\n"
+        "         StringStruct(u'OriginalFilename', u'basalt-launcher.exe'),\n"
+        "         StringStruct(u'ProductName', u'Basalt Launcher'),\n"
+        "         StringStruct(u'ProductVersion', u'%s'),\n"
+        "         StringStruct(u'LegalCopyright', u'MIT License')]\n"
+        "      )\n"
+        "    ]),\n"
+        "    VarFileInfo([VarStruct(u'Translation', [2052, 1200])])\n"
+        "  ]\n"
+        ")\n" % (VERSION_TUPLE, VERSION_TUPLE, VERSION, VERSION)
+    )
 
 a = Analysis(
     ['gui.py'],
@@ -69,4 +127,5 @@ exe = EXE(
     codesign_identity=None,
     entitlements_file=None,
     icon=ICO if os.path.exists(ICO) else None,
+    version=version_file,
 )

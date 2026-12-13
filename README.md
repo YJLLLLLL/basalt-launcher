@@ -21,10 +21,16 @@
 
 | 平台 | 怎么跑 |
 |---|---|
-| Windows x64 | 到 [Releases](../../releases) 下载 `basalt-launcher.exe`，单文件免安装，双击即可 |
+| Windows x64 | 到 [Releases](../../releases/latest) 下载 `basalt-launcher.exe`，**单文件免安装，双击即可**，不需要装 Python |
 | Linux / macOS | 仓库里只有源码，用 `python3 gui.py` 运行（见文末说明） |
 
-仓库本身不含 exe（构建产物不进版本库），exe 挂在 Release 里；推 tag 时 GitHub Actions 会自动重新打包。
+exe 是构建产物，**不进版本库**（否则每改一次代码就多 20 MB，clone 会越来越慢）。发布流程：打 tag → GitHub Actions 在 Windows runner 上自动打包并挂到对应 Release。
+
+```bash
+git tag v1.0.1 && git push origin v1.0.1
+```
+
+版本号只有一个来源：`gui.py` 的 `APP_VERSION`。`basalt-gui.spec` 会读它注入 exe 的文件属性，界面窗口标题也显示它。**改版本只改这一处。**
 
 ## 快速开始
 
