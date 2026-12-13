@@ -459,10 +459,18 @@ STR = {
     "svc.enabled": ("已启用", "Enabled"),
     "svc.disabled": ("未启用", "Disabled"),
     "svc.available": ("可用", "available"),
+    # 「已启用（可用）」里的括号写死成全角，英文界面会看到中文括号。
+    "svc.availParen": ("（{v}）", " ({v})"),
+    # 文件对话框的过滤器名与类型描述也显示在系统对话框里，必须随语言。
+    "dlg.cfgFile": ("Basalt 配置", "Basalt config"),
+    "dlg.allFiles": ("所有文件", "All files"),
+    "dlg.textImage": ("文本或图片", "Text or image"),
     "svc.constrained": ("约束解码", "constrained"),
     "svc.read": ("读", "read"),
     "svc.write": ("写", "write"),
     "svc.state": ("状态", "State"),
+    # 「状态：已就绪」这行的冒号必须跟语言走：全角「：」在英文界面里是中文标点。
+    "svc.stateSep": ("状态：{v}", "State: {v}"),
     "svc.st.idle": ("未运行", "Not running"),
     "svc.st.starting": ("启动中", "Starting"),
     "svc.st.running": ("运行中", "Running"),
@@ -523,7 +531,7 @@ STR = {
                     "One model is loaded at a time. A switch swaps the weights in place (~19s, stable with two "
                     "models configured);\nif that fails the launcher restarts the engine on the target model "
                     "(~25s). The model listed first in the engine config is the one loaded at startup —\n"
-                    "use 「boot」 on a row to change that order."),
+                    "use \"boot\" on a row to change that order."),
     "models.boot": ("设为启动模型", "Set as startup"),
     "models.bootTag": ("启动时加载", "Loads at startup"),
     "models.bootAsk": ("把 {m} 设为开机加载的模型？\n\n"
@@ -548,9 +556,10 @@ STR = {
     "models.unload": ("卸载", "Unload"),
     "models.switching": ("切换中…", "Switching…"),
     "models.busyLoad": ("正在切换到 {m}　已等待 {s} 秒　冷启动约 20–25 秒，请勿关闭窗口",
-                        "Switching to {m}　{s}s elapsed　cold start takes 20–25s, keep this window open"),
-    "models.busyUnload": ("正在卸载 {m}　已等待 {s} 秒", "Unloading {m}　{s}s elapsed"),
+                        "Switching to {m}, {s}s elapsed. Cold start takes 20–25s, keep this window open."),
+    "models.busyUnload": ("正在卸载 {m}　已等待 {s} 秒", "Unloading {m}, {s}s elapsed"),
     "models.busyDone": ("已切换到 {m}", "Switched to {m}"),
+    "models.busyNote": ("{note} · 已等待 {s} 秒", "{note} · {s}s elapsed"),
     "models.busySlow": ("切换比预期慢（已 {s} 秒），仍在等待引擎响应…",
                         "Taking longer than usual ({s}s), still waiting for the engine…"),
     "models.restarting": ("引擎内切换模型未成功，正在重启引擎并加载目标模型…",
@@ -559,6 +568,10 @@ STR = {
                             "Switch to {m} failed: restart the engine from the Engine page, or check the log"),
     "models.failedHint": ("该模型加载失败，重试前需先重启引擎进程",
                           "The engine failed to load this model; restart the engine before retrying"),
+    # 切换失败的原因分两种：引擎内部 swap 报错，或换完没变成 loaded。
+    # 这两句会直接显示在模型页的失败提示里，必须随语言。
+    "models.failSwap": ("引擎内部 swap 失败", "Engine swap failed internally"),
+    "models.failNotLoaded": ("加载后未变成 loaded", "Did not reach the loaded state"),
     "models.manual": ("手工添加", "Manual"),
     "models.unknown": ("引擎未列出", "Not listed"),
     "models.remove": ("移除", "Remove"),
@@ -887,6 +900,7 @@ STR = {
     "chat.attach": ("附件", "Attach"),
     "chat.clearAttach": ("清空附件", "Clear files"),
     "chat.export": ("导出", "Export"),
+    "chat.exportTitle": ("Basalt 对话", "Basalt conversation"),
     "chat.params": ("参数", "Params"),
     "chat.sampling": ("采样参数（当前生效值取自 /props，留空则用引擎默认）", "Sampling (defaults shown by /props)"),
     "chat.exported": ("已导出 {p}", "Exported {p}"),
@@ -1522,6 +1536,9 @@ def dur(seconds):
 
     单位必须跟随界面语言：这里是纯格式化函数，绕过 i18n 直接写中文单位，
     英文界面上就会出现 "Up 20 小时 42 分" 这种半中半英。
+
+    次级单位为 0 时省略：「1 h 0 min」「1 小时 0 分」都是把"零"读出来，
+    既啰嗦又容易让人以为还有位数没显示。整点时只保留最大那个单位。
     """
     if not isinstance(seconds, (int, float)) or seconds < 0:
         return "–"
@@ -1531,18 +1548,18 @@ def dur(seconds):
     m, s = divmod(s, 60)
     if LANG == "en":
         if d:
-            return f"{d} d {h} h"
+            return f"{d} d {h} h" if h else f"{d} d"
         if h:
-            return f"{h} h {m} min"
+            return f"{h} h {m} min" if m else f"{h} h"
         if m:
-            return f"{m} min {s} s"
+            return f"{m} min {s} s" if s else f"{m} min"
         return f"{s} s"
     if d:
-        return f"{d} 天 {h} 小时"
+        return f"{d} 天 {h} 小时" if h else f"{d} 天"
     if h:
-        return f"{h} 小时 {m} 分"
+        return f"{h} 小时 {m} 分" if m else f"{h} 小时"
     if m:
-        return f"{m} 分 {s} 秒"
+        return f"{m} 分 {s} 秒" if s else f"{m} 分"
     return f"{s} 秒"
 
 
@@ -3596,7 +3613,10 @@ class App:
             # 这时优先显示它，而不是通用的"已等待 N 秒"
             note = getattr(self, "_switch_note", "")
             if note:
-                txt = f"{note}　已等待 {waited} 秒"
+                # 拼接处也要按语言走：「{note}　已等待 12 秒」在英文界面上会把
+                # 半句英文和半句中文拼在一起。分隔符用半角，全角空格在英文
+                # 字体下会撑成异常宽的空档。
+                txt = tr("models.busyNote", note=note, s=waited)
             elif waited > 60:
                 txt = tr("models.busySlow", s=waited)
             elif kind == "unload":
@@ -3862,8 +3882,8 @@ class App:
                         if st == "loaded":
                             return True, ""
                         if st == "failed":
-                            return False, "引擎内部 swap 失败"
-            return False, "加载后未变成 loaded"
+                            return False, tr("models.failSwap")
+            return False, tr("models.failNotLoaded")
         except urllib.error.HTTPError as e:
             return False, f"HTTP {e.code}"
         except Exception as e:
@@ -4587,7 +4607,7 @@ class App:
             parts.append(tr("lib.sizeEst"))
         # 只在有内容时占位：空标签压在表格下面会留一条无解释的空白
         if parts:
-            self.lib_detail.configure(text="　·　".join(parts))
+            self.lib_detail.configure(text=" \u00b7 ".join(parts))
             self.lib_detail.pack(fill="x", pady=(P(G.S2), 0), before=self.lib_bar)
         else:
             self.lib_detail.pack_forget()
@@ -4661,7 +4681,7 @@ class App:
         note = []
         if r.get("est"):
             note.append(tr("lib.sizeEst"))
-        self.lib_p_note.configure(text="　".join(note))
+        self.lib_p_note.configure(text=" \u00b7 ".join(note))
 
     def lib_copy(self):
         cmd = (getattr(self, "lib_cur", {}) or {}).get("cmd") or ""
@@ -5158,7 +5178,8 @@ class App:
         vis = st.get("vision") or {}
         self.svc_kv["vision"].configure(
             text=(tr("svc.enabled") if vis.get("enabled") else tr("svc.disabled")) +
-                 (f"（{tr('svc.available')}）" if vis.get("available") else ""))
+                 (tr("svc.availParen", v=tr("svc.available"))
+                  if vis.get("available") else ""))
         so = st.get("structured_output") or {}
         self.svc_kv["struct"].configure(
             text=f"{so.get('method') or '–'}" +
@@ -5219,7 +5240,7 @@ class App:
             state = tr("svc.st." + (self.engine_state if self.engine_state in
                                     ("idle", "starting", "running", "stopping", "failed")
                                     else "idle"))
-            self.svc_eng.configure(text=f"{self.engine_cmd}\n{tr('svc.state')}：{state}"
+            self.svc_eng.configure(text=f"{self.engine_cmd}\n{tr('svc.stateSep', v=state)}"
                                         + (f"  ·  PID {self.engine_proc.pid}" if self.engine_alive() else ""))
         else:
             self.svc_eng.configure(text=tr("svc.noCmd") + "\n" + tr("svc.localOnly"))
@@ -5867,7 +5888,7 @@ class App:
         from tkinter import filedialog
         p = filedialog.askopenfilename(
             title=tr("eng.browse"),
-            filetypes=[("Basalt 配置", "*.json"), ("所有文件", "*.*")])
+            filetypes=[(tr("dlg.cfgFile"), "*.json"), (tr("dlg.allFiles"), "*.*")])
         if not p:
             return
         self.engine_config = p
@@ -7406,7 +7427,7 @@ class App:
         if not p:
             return
         try:
-            lines = ["# Basalt 对话", ""]
+            lines = ["# " + tr("chat.exportTitle"), ""]
             for tag, text in self.chat_log:
                 lines.append(("\n" if tag in ("u", "a") else "") + text.rstrip())
             with open(p, "w", encoding="utf-8") as f:
@@ -7418,7 +7439,7 @@ class App:
     def chat_attach_files(self):
         from tkinter import filedialog
         paths = filedialog.askopenfiles(multiple=True, filetypes=[
-            ("文本或图片", "*.txt *.md *.py *.json *.csv *.log *.png *.jpg *.jpeg *.gif *.webp"),
+            (tr("dlg.textImage"), "*.txt *.md *.py *.json *.csv *.log *.png *.jpg *.jpeg *.gif *.webp"),
             ("所有文件", "*.*")])
         import base64
         for fh in paths:
