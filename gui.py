@@ -108,7 +108,9 @@ CFG_USER = os.path.join(os.path.expanduser("~"), ".basalt-launcher.json")
 DEFAULTS = {
     "upstream": "http://127.0.0.1:8080",   # 引擎地址，本机默认端口 8080
     "api_key": "",                          # 引擎若开启鉴权才需要
-    "lang": "zh",                           # zh / en
+    # 界面语言。默认英文：本软件随引擎发布，使用者不限语种，
+    # 首次打开给英文更通用；中文可在顶栏切换，选择会写回配置。
+    "lang": "en",
     "slots": 3,                             # 期望的并发槽位数（引擎 --max-running）
     "models": [],                           # 手工补充的模型 ID（引擎 /v1/models 之外的）
     "bench": None,                          # 上次基准结果
@@ -140,7 +142,7 @@ ENV_KEYS = {
 }
 SLOTS_MIN, SLOTS_MAX = 1, 64                # 引擎 --max-running 的取值范围
 
-LANG = "zh"
+LANG = "en"
 _CFG = {}                                   # 当前生效的配置文件内容
 _CFG_PATH = None                            # 实际读到的配置文件路径
 
@@ -213,7 +215,7 @@ def resolve_settings(cli, config_path=None):
             out[key], src[key] = default, "default"
     out["slots"] = clamp_slots(out["slots"])
     if out["lang"] not in ("zh", "en"):
-        out["lang"] = "zh"
+        out["lang"] = DEFAULTS["lang"]      # 非法值回落到默认语言，不写死
     if out.get("close_action") not in ("ask", "exit", "hide"):
         out["close_action"] = "ask"
     if not isinstance(out.get("models"), list):

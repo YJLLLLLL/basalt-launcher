@@ -1,54 +1,54 @@
-# Basalt 启动器
+# Basalt Launcher
 
-Basalt 推理引擎的桌面控制台。原生窗口，不启动 HTTP 服务，不跳浏览器。用于查看引擎运行状态、管理模型与配置，以及和已加载的模型对话。
+A desktop console for the Basalt inference engine. Native window, no HTTP server, no browser. Inspect engine state, manage models and configuration, and chat with the loaded model.
 
-![各尺寸图标](docs/icon-sizes.png)
+![Icon sizes](docs/icon-sizes.png)
 
-启动器本身不是引擎：它不加载模型、不提供推理服务，只通过引擎的 HTTP 接口读写数据，在服务器本机模式下额外负责启停引擎进程。
+The launcher is not the engine itself: it loads no models and serves no inference. It reads and writes through the engine's HTTP API, and additionally starts or stops the engine process when running on the same machine.
 
-## 运行方式
+## Running
 
-同一个程序可装两处，按 `upstream` 指向的地址自动识别模式：
+The same binary serves two roles, chosen automatically from `upstream`:
 
-- **服务器本机**：`upstream` 指向回环地址或配置了引擎路径时，多出「引擎」页，可启停进程、改配置、切模型。
-- **局域网客户端**：`upstream` 指向远程地址时，只走 HTTP 接口，看不到引擎管理入口。
+- **On the server**: `upstream` points to a loopback address, or engine paths are configured. An extra **Engine** page appears for starting and stopping the process, editing configuration and switching models.
+- **On a client machine**: `upstream` points to a remote address. Only the HTTP API is used, and engine management is hidden.
 
-Windows x64 到 [Releases](../../releases/latest) 下载单文件 `basalt-launcher.exe`，免安装；其他平台运行源码：
-
-```bash
-pip install pillow   # 可选，装了才有抗锯齿
-python gui.py        # 需要 Python 3.9+，Linux 另需 tkinter
-```
-
-首次使用复制 `config.example.json` 为 `basalt-launcher.json`，与程序放在同一目录，按需填写引擎地址与密钥。也可直接用命令行参数：
+Windows x64 users can download the single-file `basalt-launcher.exe` from [Releases](../../releases/latest); no installation required. On other platforms, run from source:
 
 ```bash
-basalt-launcher.exe --upstream http://192.168.1.10:8080 --lang en
+pip install pillow   # optional, enables anti-aliased drawing
+python gui.py        # requires Python 3.9+; Linux also needs tkinter
 ```
 
-常用参数：`--upstream`、`--api-key`、`--lang zh|en`、`--slots`、`--config`、`--tab`。配置项与环境变量见 `config.example.json` 内的注释。
+Copy `config.example.json` to `basalt-launcher.json` next to the binary and fill in the engine address and key. Command-line flags work too:
 
-## 界面
+```bash
+basalt-launcher.exe --upstream http://192.168.1.10:8080 --lang zh
+```
 
-十三个页面，客户端模式隐藏「引擎」页：
+Available flags: `--upstream`, `--api-key`, `--lang zh|en`, `--slots`, `--config`, `--tab`. Configuration keys and environment variables are documented in `config.example.json`.
 
-| 页面 | 用途 |
+## Pages
+
+Thirteen pages in total; the **Engine** page is hidden in client mode.
+
+| Page | Contents |
 |---|---|
-| 概览 | 运行状态、性能趋势、专家在显存与内存间的分布、引擎参数 |
-| 槽位 | 每槽的上下文占用、专家查表、草稿接受率与首字延迟 |
-| 硬件 | 显卡、显存构成、PCIe 流量、CPU 与内存、磁盘读取 |
-| 模型 / 模型库 | 模型的加载、卸载与切换；可用模型清单与下载命令 |
-| 服务 | 服务状态、今日请求统计、三种接口协议（OpenAI / Anthropic / Responses）的接入地址 |
-| 请求 | 请求记录与实时指标 |
-| 日志 | 引擎与启动器的实时输出，可按级别与来源过滤 |
-| 对话 | 流式对话，支持图片附件、采样参数与推理强度 |
-| 基准 | 四个固定用例的测速，结果存本地 |
-| 文档 | 引擎自带文档的检索与阅读 |
-| 工具 | 分词、端点查看、诊断导出等 |
-| 引擎 | 仅服务器本机：进程与守护状态、配置编辑、模型文件管理 |
+| Overview | Run state, throughput trends, expert placement across VRAM and RAM, engine parameters |
+| Slots | Per-slot context usage, expert lookups, draft acceptance, first-token latency |
+| Hardware | GPUs, VRAM composition, PCIe traffic, CPU and memory, disk reads |
+| Models / Library | Load, unload and switch models; available models and download commands |
+| Service | Service state, today's request statistics, endpoint addresses for OpenAI, Anthropic and Responses |
+| Requests | Request records and live metrics |
+| Logs | Engine and launcher output, filterable by level and source |
+| Chat | Streaming chat with image attachments, sampling parameters and reasoning effort |
+| Benchmark | Four fixed cases; results stored locally |
+| Docs | Search and read the engine's bundled documentation |
+| Tools | Tokenizer, endpoint inspector, diagnostics export |
+| Engine | Server mode only: process and watchdog state, configuration editing, model files |
 
-关闭窗口时可选退出并停止引擎，或仅关闭窗口、保留引擎运行。
+Closing the window can either stop the engine or leave it running.
 
-## 许可
+## License
 
 MIT
