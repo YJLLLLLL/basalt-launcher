@@ -15,6 +15,9 @@ import struct
 import subprocess
 import threading
 import time
+import urllib.error
+import urllib.parse
+import urllib.request
 from pathlib import Path
 
 GiB = 1024 ** 3
@@ -522,22 +525,39 @@ def engine_scan(parents, active=None, registry=None):
 # ---------------------------------------------------------------- hub 榜单
 MS_API = "https://www.modelscope.cn/api/v1/models"
 MS_SITE = "https://www.modelscope.cn/models"
+# 国内可直连的镜像放第一，官方放第二；两者都不通（离线）时调用方给出明确文案。
 HF_APIS = ("https://hf-mirror.com", "https://huggingface.co")
 HF_SITE = "https://huggingface.co"
+_NO_PROXY = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+_hub_cache = {}
 
 
-def _get_json(url, timeout=25.0):
+def _hub_get(url, timeout=8.0):
     req = urllib.request.Request(url, headers={"User-Agent": "basalt-launcher",
                                                "Accept": "application/json"})
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        return json.loads(resp.read().decode("utf-8", "replace"))
+    with _NO_PROXY.open(req, timeout=timeout) as resp:
+        return resp.read()
+
+
+def _parse_ctx(text):
+    """把 "512K" / "1M" / "262144" 归一成整数；拿不到返回 0。"""
+    t = str(text or "").strip().upper()
+    m = re.search(r"(\d+(?:\.\d+)?)\s*([KM])?", t)
+    if not m:
+        return 0
+    v = float(m.group(1))
+    if m.group(2) == "M":
+        v *= 1_048_576
+    elif m.group(2) == "K":
+        v *= 1024
+    return int(v)
 
 
 def hub_huggingface(limit=10):
     err = ""
     for base in HF_APIS:
         try:
-            data = _get_json(f"{base}/api/models?search=basalt&sort=downloads&direction=-1&limit=30")
+            data = json.loads(_hub_get(f"{base}/api/models?search=basalt&sort=downloads&direction=-1&limit=40", 8).decode("utf-8", "replace"))
         except Exception as exc:
             err = "%s: %s" % (base, str(exc)[:90])
             continue
@@ -558,7 +578,8 @@ def hub_huggingface(limit=10):
             items.append({"id": ident, "name": name, "namespace": namespace,
                           "downloads": int(it.get("downloads") or 0),
                           "stars": int(it.get("likes") or 0),
-                          "url": "%s/%s" % (HF_SITE, ident)})
+                          "lib": str(it.get("library_name") or ""),
+                          "url": "%s/%s" % (HF_SITE, ident), "base": base})
         items.sort(key=lambda x: (x["downloads"], x["stars"]), reverse=True)
         return {"ok": True, "items": items[:limit], "source": "huggingface"}
     return {"ok": False, "items": [], "source": "huggingface", "error": err or "HuggingFace unavailable"}
@@ -567,13 +588,13 @@ def hub_huggingface(limit=10):
 def hub_modelscope(token, limit=10):
     payload = {"PageSize": 30, "PageNumber": 1, "SortBy": "Default",
                "Target": "", "SingleCriterion": [], "Name": "basalt"}
-    req = urllib.request.Request(
-        MS_API, data=json.dumps(payload).encode("utf-8"),
-        headers={"Content-Type": "application/json", "Accept": "application/json",
-                 "Authorization": "Bearer " + token, "User-Agent": "basalt-launcher"},
-        method="POST")
     try:
-        with urllib.request.urlopen(req, timeout=20) as resp:
+        req = urllib.request.Request(
+            MS_API, data=json.dumps(payload).encode("utf-8"),
+            headers={"Content-Type": "application/json", "Accept": "application/json",
+                     "Authorization": "Bearer " + token, "User-Agent": "basalt-launcher"},
+            method="POST")
+        with _NO_PROXY.open(req, timeout=8) as resp:
             data = json.loads(resp.read().decode("utf-8", "replace"))
     except Exception as exc:
         return {"ok": False, "items": [], "source": "modelscope", "error": str(exc)[:160]}
@@ -609,7 +630,8 @@ def hub_modelscope(token, limit=10):
         items.append({"id": ident, "name": name, "namespace": ns,
                       "downloads": int(m.get("Downloads") or 0),
                       "stars": int(m.get("Stars") or 0),
-                      "url": "%s/%s" % (MS_SITE, ident)})
+                      "lib": "basalt",
+                      "url": "%s/%s" % (MS_SITE, ident), "base": "https://www.modelscope.cn"})
     bl = [x for x in items if "basalt" in (x["id"]).lower()]
     if bl:
         items = bl
@@ -617,7 +639,15 @@ def hub_modelscope(token, limit=10):
     return {"ok": True, "items": items[:limit], "source": "modelscope"}
 
 
-def hub_hot(token="", source="huggingface", limit=10):
+def hub_hot(token="", source="huggingface", limit=10, force=False):
+    """抓社区榜单。只认真正声明了 basalt 库的仓库（basalt 权重）；旧条目没有
+    library_name 时仍按名称过滤。网络不可达时返回 ok=False 与明确 error。
+    结果缓存 10 分钟（force=True 强制刷新）。"""
+    now = time.time()
+    ck = (source, token[:8] if token else "", limit)
+    if not force and ck in _hub_cache and now - _hub_cache[ck][0] < 600:
+        c = dict(_hub_cache[ck][1]); c["cached"] = True
+        return c
     order = ["modelscope", "huggingface"] if source == "modelscope" else ["huggingface", "modelscope"]
     note = ""
     for cand in order:
@@ -629,9 +659,217 @@ def hub_hot(token="", source="huggingface", limit=10):
         else:
             res = hub_huggingface(limit)
         if res.get("ok") and res.get("items"):
+            # 只保留 basalt 权重：库名声明了 basalt，或名字里带 basalt 且不是其它库
+            lib_ok = [x for x in res["items"]
+                      if str(x.get("lib") or "").lower() == "basalt"
+                      or "basalt" in x["id"].lower()]
+            res["items"] = (lib_ok or res["items"])[:limit]
+            _hub_cache[ck] = (now, dict(res))
             return res
         note = note or res.get("error") or "no result"
     return {"ok": False, "items": [], "source": source, "error": note or "no source available"}
+
+
+def hub_repo_files(repo, timeout=8.0):
+    """列出一个 HF/ModelScope 仓库里可下载的 .basalt 文件（含体积）。
+    返回 (ok, files, error)。files 里每项 {name, size, url}；url 用于直连镜像下载。"""
+    if not repo or "/" not in repo:
+        return False, [], "bad repo"
+    last = ""
+    for base in HF_APIS:
+        try:
+            raw = _hub_get("%s/api/models/%s?blobs=true" % (base, urllib.parse.quote(repo)), timeout)
+            info = json.loads(raw.decode("utf-8", "replace"))
+            sib = info.get("siblings") or []
+            if not isinstance(sib, list) or not sib:
+                last = "empty"
+                continue
+            files = []
+            for s in sib:
+                if not isinstance(s, dict):
+                    continue
+                nm = str(s.get("rfilename") or "")
+                if not nm.lower().endswith(".basalt"):
+                    continue
+                size = int(s.get("size") or 0)
+                files.append({"name": nm, "size": size,
+                              "url": "%s/%s/resolve/main/%s" % (base, repo, urllib.parse.quote(nm))})
+            if files:
+                return True, files, ""
+            last = "no basalt file"
+            continue
+        except Exception as exc:
+            last = "%s: %s" % (base, str(exc)[:80])
+    return False, [], last or "unreachable"
+
+
+def disk_free_gb(path):
+    """目标目录所在盘的剩余空间（GiB）；取不到返回 0。目录不存在时向上找最近的祖先。"""
+    try:
+        p = os.path.abspath(path or ".")
+        while p and not os.path.exists(p):
+            np = os.path.dirname(p)
+            if np == p:
+                break
+            p = np
+        import shutil as _sh
+        return round(_sh.disk_usage(p).free / float(GiB), 1)
+    except Exception:
+        return 0.0
+
+
+def hub_download(url, out_path, total=0, have=0, stop=None, progress=None, timeout=30.0):
+    """HTTP Range 断点续传下载。返回 (ok, message)。
+    progress(have, total) 每隔约 1 MiB 调一次；stop 是 threading.Event，置位则中止。
+    先写 .part 临时文件，完成后原子改名，避免半截文件被当成完整 .basalt。"""
+    part = out_path + ".part"
+    if os.path.exists(part):
+        have = max(have, os.path.getsize(part))
+    elif os.path.exists(out_path):
+        try:
+            have = max(have, os.path.getsize(out_path))
+        except OSError:
+            pass
+    hdrs = {"User-Agent": "basalt-launcher"}
+    if have:
+        hdrs["Range"] = "bytes=%d-" % have
+    try:
+        req = urllib.request.Request(url, headers=hdrs)
+        with _NO_PROXY.open(req, timeout=timeout) as r:
+            status = getattr(r, "status", 200)
+            cl = r.headers.get("Content-Length")
+            if status == 206:
+                mode = "ab"
+            else:
+                mode = "wb"
+                have = 0
+                if total <= 0 and cl:
+                    total = int(cl)
+            with open(part, mode) as fh:
+                acc = 0
+                while True:
+                    if stop is not None and stop.is_set():
+                        return False, "stopped"
+                    chunk = r.read(1 << 18)
+                    if not chunk:
+                        break
+                    fh.write(chunk)
+                    have += len(chunk)
+                    acc += len(chunk)
+                    if progress and acc >= (1 << 20):
+                        acc = 0
+                        progress(have, total)
+    except Exception as exc:
+        return False, str(exc)[:200]
+    if total and have < total:
+        return False, "incomplete %d/%d" % (have, total)
+    try:
+        if os.path.exists(out_path):
+            os.remove(out_path)
+        os.replace(part, out_path)
+    except Exception as exc:
+        return False, str(exc)[:160]
+    if progress:
+        progress(have, total or have)
+    return True, ""
+
+
+
+def hub_repo_files_q(repo, timeout=8.0, force=False):
+    """带缓存与多源回退的仓库文件清单。
+
+    HF 镜像（hf-mirror.com）的仓库信息接口对部分仓库拿不到文件列表，
+    官方 huggingface.co 一般可以。hub_repo_files 遇到前者时会继续试下一个源。
+    返回 (ok, files, error)；files 每项 {name, size, url}。
+    """
+    now = time.time()
+    ck = repo
+    if not force and ck in _hub_cache and now - _hub_cache[ck][0] < 300:
+        return _hub_cache[ck][1]
+    res = hub_repo_files(repo, timeout=timeout)
+    if res[0]:
+        _hub_cache[ck] = (now, res)
+    return res
+
+
+def _ms_api_json(url, timeout=8.0):
+    req = urllib.request.Request(url, headers={"Accept": "application/json",
+                                               "User-Agent": "basalt-launcher"})
+    with _NO_PROXY.open(req, timeout=timeout) as resp:
+        return json.loads(resp.read().decode("utf-8", "replace"))
+
+
+def ms_repo_files(repo, timeout=8.0):
+    """ModelScope 仓库里的 .basalt 文件列表。返回 (ok, files, error)。
+    每项 {name, size, url}（url 为官方直链，下载时需用 Range 头续传）。"""
+    try:
+        d = _ms_api_json(
+            "%s/%s/repo/files?Revision=master&Recursive=true" % (MS_API, urllib.parse.quote(repo)),
+            timeout)
+    except Exception as exc:
+        return False, [], str(exc)[:120]
+    files = []
+    for it in ((d.get("Data") or {}).get("Files") or []):
+        nm = it.get("Path") or it.get("Name") or ""
+        if not nm.lower().endswith(".basalt"):
+            continue
+        size = int(it.get("Size") or 0)
+        files.append({"name": nm, "size": size,
+                      "url": "%s/%s/repo?Revision=master&FilePath=%s"
+                             % (MS_API, urllib.parse.quote(repo), urllib.parse.quote(nm))})
+    if not files:
+        return False, [], "no basalt file"
+    return True, files, ""
+
+
+def _ms_download(url, out_path, total=0, stop=None, progress=None, timeout=60.0):
+    """ModelScope 直链下载。只认 HTTP Range 头（查询参数会被忽略）。"""
+    part = out_path + ".part"
+    have = os.path.getsize(part) if os.path.exists(part) else 0
+    if total and have >= total:
+        try:
+            os.replace(part, out_path)
+            return True, ""
+        except Exception as exc:
+            return False, str(exc)[:160]
+    try:
+        hdrs = {"User-Agent": "basalt-launcher"}
+        if have:
+            hdrs["Range"] = "bytes=%d-" % have
+        req = urllib.request.Request(url, headers=hdrs)
+        with _NO_PROXY.open(req, timeout=timeout) as r:
+            status = getattr(r, "status", 200)
+            if status == 206:
+                mode = "ab"
+            else:
+                mode = "wb"
+                have = 0
+            with open(part, mode) as fh:
+                acc = 0
+                while True:
+                    if stop is not None and stop.is_set():
+                        return False, "stopped"
+                    chunk = r.read(1 << 18)
+                    if not chunk:
+                        break
+                    fh.write(chunk)
+                    have += len(chunk)
+                    acc += len(chunk)
+                    if progress and acc >= (1 << 20):
+                        acc = 0
+                        progress(have, total)
+    except Exception as exc:
+        return False, str(exc)[:200]
+    if total and have < total:
+        return False, "incomplete %d/%d" % (have, total)
+    try:
+        if os.path.exists(out_path):
+            os.remove(out_path)
+        os.replace(part, out_path)
+    except Exception as exc:
+        return False, str(exc)[:160]
+    return True, ""
+
 
 
 # ---------------------------------------------------------------- probe / 自检
