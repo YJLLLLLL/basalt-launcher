@@ -1,0 +1,879 @@
+# -*- coding: utf-8 -*-
+"""Toolkit: local analysis helpers ported from the reference design.
+
+Pure-Python, standard library only (ctypes on Windows).  Nothing in here
+touches Tk or does network I/O on import; callers run heavy calls on a
+worker thread.
+"""
+from __future__ import annotations
+
+import ctypes
+import json
+import os
+import re
+import struct
+import subprocess
+import threading
+import time
+from pathlib import Path
+
+GiB = 1024 ** 3
+CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0
+
+
+def _run(args, timeout=8.0):
+    try:
+        proc = subprocess.run(args, capture_output=True, text=True, encoding="mbcs",
+                              errors="replace", timeout=timeout,
+                              creationflags=CREATE_NO_WINDOW)
+        return proc.returncode, (proc.stdout or "") + (proc.stderr or "")
+    except FileNotFoundError:
+        return 127, ""
+    except subprocess.TimeoutExpired:
+        return 124, ""
+    except OSError:
+        return 1, ""
+
+
+# ---------------------------------------------------------------- packinfo
+MAGIC = b"BASALTMF"
+HEADER = struct.Struct("<8sIIQ40s")
+ENTRY = struct.Struct("<64sQQ32s16s")
+HEADER_BYTES = 64 << 10
+
+FIXED_PARTS = ("dense", "dense_i8", "head_i8", "hc_fp8", "dflash2",
+               "mtp/dense", "mtp/experts")
+TINY_PARTS = ("dense.index", "mtp/dense.index", "mtp/draft_vocab", "experts.layout",
+              "tokenizer/merges.txt", "tokenizer/token_type.json",
+              "tokenizer/tokenizer.json", "tokenizer/vocab.json")
+
+_PACK_CACHE = {}
+_PACK_LOCK = threading.Lock()
+
+KV_FACTOR = {"fp16": 2.0, "int8": 1.0625, "nvfp4": 0.5625, "q4_0": 0.5625,
+             "k8v4": 0.7969, "k8v5": 0.7070, "fp8": 0.6}
+
+
+def _read_head(path):
+    with open(path, "rb") as fh:
+        head = fh.read(HEADER_BYTES)
+    if len(head) < HEADER.size:
+        raise ValueError("file too short")
+    magic, version, count, total, _res = HEADER.unpack_from(head, 0)
+    if magic != MAGIC:
+        raise ValueError("not a .basalt archive")
+    sections = []
+    for i in range(min(count, 511)):
+        off = HEADER.size + i * ENTRY.size
+        if off + ENTRY.size > len(head):
+            break
+        name_b, soff, size, _digest, _extra = ENTRY.unpack_from(head, off)
+        name = name_b.split(b"\0", 1)[0].decode("utf-8", "replace")
+        if name:
+            sections.append({"name": name, "offset": soff, "size": size})
+    return {"version": version, "total": total, "sections": sections}
+
+
+def _read_meta(path, section):
+    try:
+        with open(path, "rb") as fh:
+            fh.seek(section["offset"])
+            raw = fh.read(section["size"])
+        return json.loads(raw.decode("utf-8"))
+    except Exception:
+        return {}
+
+
+def pack_load(path):
+    """Parse a .basalt archive. Returns ok=False + error on failure."""
+    p = Path(path)
+    try:
+        st = p.stat()
+    except OSError as exc:
+        return {"ok": False, "error": "cannot read: %s" % exc}
+    key = str(p).lower()
+    stamp = (st.st_mtime_ns, st.st_size)
+    with _PACK_LOCK:
+        hit = _PACK_CACHE.get(key)
+        if hit and hit["stamp"] == stamp:
+            return hit["data"]
+    try:
+        head = _read_head(p)
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}
+    sections = {s["name"]: s for s in head["sections"]}
+    meta = _read_meta(p, sections["meta"]) if "meta" in sections else {}
+    kv = meta.get("gguf_kv") or {}
+
+    def gib(name):
+        sec = sections.get(name)
+        return sec["size"] / GiB if sec else 0.0
+
+    fixed = sum(gib(n) for n in FIXED_PARTS) + sum(gib(n) for n in TINY_PARTS)
+    experts = gib("experts")
+    gguf = gib("gguf")
+    arch = {
+        "layers": kv.get("qwen4exp.block_count") or kv.get("general.block_count") or 0,
+        "experts": kv.get("qwen4exp.expert_count") or 0,
+        "experts_used": kv.get("qwen4exp.expert_used_count") or 0,
+        "embedding": kv.get("qwen4exp.embedding_length") or 0,
+        "expert_ff": kv.get("qwen4exp.expert_feed_forward_length") or 0,
+        "kv_heads": kv.get("qwen4exp.attention.head_count_kv") or 0,
+        "value_len": kv.get("qwen4exp.attention.value_length") or 0,
+        "recurrent": kv.get("qwen4exp.attention.recurrent_layers") or [],
+        "arch": kv.get("general.architecture") or "",
+    }
+    arch["attention_layers"] = sum(1 for v in arch["recurrent"] if v is False) or arch["layers"]
+    data = {
+        "ok": True,
+        "path": str(p),
+        "name": p.stem,
+        "size_gib": round(head["total"] / GiB, 2),
+        "version": head["version"],
+        "fixed_gib": round(fixed, 3),
+        "experts_gib": round(experts, 3),
+        "file_gib": round(gguf, 3),
+        "per_expert_mib": round(experts * 1024 / arch["experts"], 2) if arch["experts"] else 0,
+        "arch": arch,
+        "sections": [{"name": s["name"], "gib": round(s["size"] / GiB, 3)}
+                     for s in head["sections"]],
+        "meta": {
+            "format": meta.get("format", ""),
+            "name": meta.get("name", ""),
+            "expert_format": ((meta.get("checkpoint") or {}).get("experts") or {}).get("format", ""),
+        },
+    }
+    with _PACK_LOCK:
+        _PACK_CACHE[key] = {"stamp": stamp, "data": data}
+    return data
+
+
+def kv_gib(arch, ctx, kv_type="int8"):
+    """KV bytes for ctx tokens, full-attention layers only."""
+    layers = arch.get("attention_layers") or arch.get("layers") or 0
+    kv_heads = arch.get("kv_heads") or 0
+    vlen = arch.get("value_len") or 0
+    if not (layers and kv_heads and vlen):
+        return 0.0
+    per_value = KV_FACTOR.get(str(kv_type), 1.0625)
+    tokens = max(int(ctx or 0), 1)
+    return tokens * layers * kv_heads * vlen * 2 * per_value / GiB
+
+
+def model_file_info(path):
+    """Light validation for a .basalt file (version 2 expected)."""
+    p = Path(path)
+    try:
+        st = p.stat()
+    except OSError as exc:
+        return {"valid": False, "error": "not found: %s" % exc, "size": 0, "version": 0}
+    try:
+        head = _read_head(p)
+    except Exception as exc:
+        return {"valid": False, "error": str(exc), "size": st.st_size, "version": 0}
+    if head["version"] < 2:
+        return {"valid": False, "error": "version %s too old" % head["version"],
+                "size": st.st_size, "version": head["version"]}
+    return {"valid": True, "error": "", "size": st.st_size, "version": head["version"]}
+
+
+# ---------------------------------------------------------------- planner
+_GRAPH_MIB = 1536      # CUDA graph / scratch / head room, measured ~1.5 GiB
+_VRAM_OTHER_FLOOR = 700
+
+
+def _mem_info():
+    """Physical memory via GlobalMemoryStatusEx; no psutil."""
+    total = avail = 0
+    try:
+        class MEMORYSTATUSEX(ctypes.Structure):
+            _fields_ = [
+                ("dwLength", ctypes.c_ulong), ("dwMemoryLoad", ctypes.c_ulong),
+                ("ullTotalPhys", ctypes.c_ulonglong), ("ullAvailPhys", ctypes.c_ulonglong),
+                ("ullTotalPageFile", ctypes.c_ulonglong), ("ullAvailPageFile", ctypes.c_ulonglong),
+                ("ullTotalVirtual", ctypes.c_ulonglong), ("ullAvailVirtual", ctypes.c_ulonglong),
+                ("ullAvailExtendedVirtual", ctypes.c_ulonglong),
+            ]
+        st = MEMORYSTATUSEX()
+        st.dwLength = ctypes.sizeof(MEMORYSTATUSEX)
+        if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(st)):
+            total = st.ullTotalPhys
+            avail = st.ullAvailPhys
+    except Exception:
+        pass
+    return total, avail
+
+
+def _gpu_vram():
+    """(total_mib, used_mib) from nvidia-smi, -1 when unavailable."""
+    code, out = _run(["nvidia-smi", "--query-gpu=memory.total,memory.used",
+                      "--format=csv,noheader,nounits"], timeout=6)
+    if code != 0 or not out.strip():
+        return -1, -1
+    try:
+        parts = [p.strip() for p in out.strip().splitlines()[0].split(",")]
+        return int(float(parts[0])), int(float(parts[1]))
+    except Exception:
+        return -1, -1
+
+
+def _engine_ram_gib():
+    """RSS of all basalt.exe processes, GiB (psutil optional)."""
+    try:
+        import psutil
+        total = 0
+        for proc in psutil.process_iter(["name", "memory_info"]):
+            if (proc.info.get("name") or "").lower() == "basalt.exe":
+                info = proc.info.get("memory_info")
+                if info:
+                    total += info.rss
+        return total / GiB
+    except Exception:
+        return 0.0
+
+
+def plan(model_path, opts=None):
+    """Layered memory plan: fixed weights + experts split over VRAM / RAM / SSD.
+
+    opts keys: ctx, kv, max_running, vram_reserve_mib, ram_reserve_mib,
+    expert_cache, kv_resident, engine_vram_mib, engine_running, same_model.
+    Returns {"ok": True, "tiers": [...], "verdict": {...}, "model": {...}}.
+    """
+    info = pack_load(model_path)
+    if not info.get("ok"):
+        return {"ok": False, "error": info.get("error", "cannot read model file")}
+    o = opts or {}
+
+    def pick(key, default):
+        value = o.get(key)
+        return default if value in (None, "") else value
+
+    ctx = int(pick("ctx", 8192))
+    kv_type = str(pick("kv", "int8"))
+    vram_reserve = int(pick("vram_reserve_mib", 700))
+    ram_reserve = int(pick("ram_reserve_mib", 2048))
+    expert_cache_raw = str(pick("expert_cache", "auto"))
+    kv_resident = int(pick("kv_resident", 0) or 0)
+
+    arch = info["arch"]
+    n_experts = max(int(arch.get("experts") or 0), 1)
+    per_expert_gib = info["experts_gib"] / n_experts
+    fixed_gib = info["fixed_gib"]
+    kv_total = kv_gib(arch, ctx, kv_type)
+    resident_cells = min(max(kv_resident, 0), ctx) if kv_resident else 0
+    kv_vram = kv_gib(arch, resident_cells, kv_type) if resident_cells else kv_total
+    kv_ram = max(kv_total - kv_vram, 0.0)
+
+    vram_total_mib, vram_used_mib = _gpu_vram()
+    engine_mib = int(o.get("engine_vram_mib") or 0)
+    same_model = bool(o.get("same_model"))
+    other_mib = max(vram_used_mib - engine_mib, _VRAM_OTHER_FLOOR) \
+        if vram_total_mib > 0 else _VRAM_OTHER_FLOOR
+    vram_total = vram_total_mib / 1024 if vram_total_mib > 0 else 0.0
+    vram_budget = max(vram_total - other_mib / 1024 - vram_reserve / 1024 - _GRAPH_MIB / 1024, 0)
+
+    ram_total, ram_avail = _mem_info()
+    eng_ram = _engine_ram_gib() if same_model else 0.0
+    ram_avail_gib = ram_avail / GiB + eng_ram
+    ram_budget = max(ram_avail_gib - ram_reserve / 1024 - 1.0 - kv_ram, 0)
+
+    room = vram_budget - fixed_gib - kv_vram
+    experts_gpu = 0 if room <= 0 else min(n_experts, int(room // per_expert_gib))
+    requested_cache = None
+    if str(expert_cache_raw).lower() not in ("auto", "", "none"):
+        try:
+            requested_cache = int(expert_cache_raw)
+        except ValueError:
+            requested_cache = None
+        if requested_cache is not None:
+            experts_gpu = min(experts_gpu, max(requested_cache, 0))
+
+    remaining = n_experts - experts_gpu
+    experts_ram = min(remaining, int(ram_budget // per_expert_gib)) if per_expert_gib else remaining
+    experts_ram = max(experts_ram, 0)
+    experts_file = n_experts - experts_gpu - experts_ram
+
+    gpu_used = fixed_gib + experts_gpu * per_expert_gib + kv_vram
+    ram_used = experts_ram * per_expert_gib + ram_reserve / 1024
+    file_used = experts_file * per_expert_gib
+    ple_gib = info["file_gib"]
+
+    tips = []
+    level = "ok"
+    if experts_gpu == 0 and fixed_gib + kv_vram > vram_budget:
+        level = "fail"
+        title = "VRAM cannot fit fixed weights after restart"
+        message = ("need %.1f GiB (weights %.1f + KV %.1f), only %.1f GiB free"
+                   % (fixed_gib + kv_vram, fixed_gib, kv_vram, vram_budget))
+        tips.append("lower context or switch KV to int8/nvfp4")
+        tips.append("close programs holding VRAM (browsers, other servers)")
+    elif experts_file > 0:
+        level = "warn"
+        title = "%d experts left to read from file" % experts_file
+        message = ("VRAM holds %d, RAM holds %d, %d (%.1f GiB) only fit on disk"
+                   % (experts_gpu, experts_ram, experts_file, file_used))
+        tips.append("close programs using RAM/VRAM, or lower RAM reserve (now %d MiB)" % ram_reserve)
+        tips.append("lower context (now %s) to free VRAM for more experts" % f"{ctx:,}")
+    else:
+        title = "all experts fit in VRAM + RAM"
+        message = "VRAM %d, RAM %d, no expert file reads at run time" % (experts_gpu, experts_ram)
+    if requested_cache is not None and requested_cache > experts_gpu:
+        tips.append("expert cache %d exceeds VRAM capacity %d; using %d"
+                    % (requested_cache, experts_gpu, experts_gpu))
+
+    return {
+        "ok": True,
+        "model": {
+            "path": info["path"], "name": info["name"], "size_gib": info["size_gib"],
+            "fixed_gib": round(fixed_gib, 2), "experts_gib": round(info["experts_gib"], 2),
+            "expert_count": n_experts, "per_expert_mib": round(per_expert_gib * 1024, 1),
+            "layers": arch.get("layers"), "attention_layers": arch.get("attention_layers"),
+            "ple_gib": round(ple_gib, 2),
+            "expert_format": info["meta"].get("expert_format", ""),
+        },
+        "knobs": {"ctx": ctx, "kv": kv_type, "max_running": int(pick("max_running", 1)),
+                  "vram_reserve_mib": vram_reserve, "ram_reserve_mib": ram_reserve,
+                  "expert_cache": expert_cache_raw, "kv_resident": kv_resident},
+        "hw": {"vram_total_mib": vram_total_mib, "vram_other_mib": other_mib,
+               "ram_total_gib": round(ram_total / GiB, 1),
+               "ram_available_gib": round(ram_avail_gib, 1),
+               "engine_running": bool(o.get("engine_running")),
+               "engine_model_match": same_model},
+        "tiers": [
+            {"key": "gpu", "label": "GPU", "total_gib": round(vram_total, 1),
+             "used_gib": round(gpu_used, 2),
+             "parts": [
+                 {"label": "fixed weights", "gib": round(fixed_gib, 2)},
+                 {"label": "expert cache · %d" % experts_gpu,
+                  "gib": round(experts_gpu * per_expert_gib, 2)},
+                 {"label": "KV (%s · %s ctx)" % (kv_type, f"{ctx:,}"), "gib": round(kv_vram, 3)},
+                 {"label": "other programs / graph",
+                  "gib": round((other_mib + _GRAPH_MIB) / 1024, 2)},
+             ]},
+            {"key": "ram", "label": "RAM", "total_gib": round(ram_total / GiB, 1),
+             "used_gib": round(ram_used, 2),
+             "parts": [
+                 {"label": "resident experts · %d" % experts_ram,
+                  "gib": round(experts_ram * per_expert_gib, 2)},
+                 *([{"label": "KV streaming", "gib": round(kv_ram, 3)}] if kv_ram > 0.01 else []),
+                 {"label": "system reserve", "gib": round(ram_reserve / 1024, 2)},
+                 {"label": "other programs",
+                  "gib": round(max((ram_total - ram_avail) / GiB - eng_ram, 0), 2)},
+             ]},
+            {"key": "disk", "label": "Disk · on demand", "total_gib": info["size_gib"],
+             "used_gib": round(file_used + ple_gib, 2),
+             "parts": [
+                 {"label": "experts on disk · %d" % experts_file, "gib": round(file_used, 2)},
+                 {"label": "n-gram table (PLE)", "gib": round(ple_gib, 2)},
+             ]},
+        ],
+        "verdict": {"level": level, "title": title, "message": message, "tips": tips[:3]},
+    }
+
+
+# ---------------------------------------------------------------- recommend
+PRESETS = [{
+    "id": "qwen4-35b-a3b-16gb",
+    "label": "Qwen4-35B-A3B · 16 GB GPU",
+    "match": ("qwen4-35b-a3b",),
+    "vram_gib": (13.0, 20.5),
+    "min_ram_gib": 28.0,
+    "ple_ram_avail_gib": 19.0,
+    "settings": {"kv": "nvfp4", "kv_resident": 0, "ple_io": "direct", "max_running": 1,
+                 "max_context": 262144, "vram_reserve_mib": 512, "ram_reserve_mib": 1024,
+                 "spec": 4, "expert_cache": "auto", "vision": "dynamic"},
+    "measured": {"decode_tps": 183.3, "prompt_tps": 861.0, "ttft_ms": 227.4,
+                 "baseline_decode_tps": 171.1, "baseline_prompt_tps": 834.9,
+                 "baseline_ttft_ms": 236.1},
+    "note": "16 GB GPU measured: decode 183 tok/s, prompt 861 tok/s",
+}]
+
+
+def recommend_suggest(model_name, vram_gib, ram_gib, ram_avail_gib=None):
+    name = (model_name or "").lower()
+    for preset in PRESETS:
+        if not any(k in name for k in preset["match"]):
+            continue
+        lo, hi = preset["vram_gib"]
+        if not (lo <= vram_gib <= hi):
+            continue
+        settings = dict(preset["settings"])
+        note = preset["note"]
+        avail = ram_gib if ram_avail_gib is None else ram_avail_gib
+        if settings.get("ple_io") == "ram" and (ram_gib < preset["min_ram_gib"]
+                                                or avail < preset["ple_ram_avail_gib"]):
+            settings["ple_io"] = "direct"
+        return {"id": preset["id"], "label": preset["label"], "settings": settings,
+                "measured": preset["measured"], "note": note}
+    return None
+
+
+# ---------------------------------------------------------------- engines
+ENGINE_REPO = "jesdga95/basalt"
+_VERSION_RE = re.compile(r"v?(\d+)\.(\d+)\.(\d+)")
+
+
+def version_tuple(text):
+    m = _VERSION_RE.search(str(text or ""))
+    return tuple(int(x) for x in m.groups()) if m else (0, 0, 0)
+
+
+def _dir_size(path):
+    total = 0
+    for base, _dirs, files in os.walk(path):
+        for name in files:
+            try:
+                total += os.path.getsize(os.path.join(base, name))
+            except OSError:
+                pass
+    return total
+
+
+def engine_probe(path):
+    """Inspect an engine folder: valid flag, version, size_mb, error."""
+    p = Path(path)
+    info = {"path": str(p), "name": p.name, "valid": False, "version": "",
+            "size_mb": 0, "error": ""}
+    if not p.is_dir():
+        info["error"] = "dir missing"
+        return info
+    exe = p / "bin" / ("basalt.exe" if os.name == "nt" else "basalt")
+    if not exe.exists():
+        # allow repo root: resolve to the newest basalt* child with bin/basalt.exe
+        try:
+            children = [c for c in p.glob("basalt*") if (c / "bin" / "basalt.exe").is_file()]
+            if children:
+                children.sort(key=lambda c: version_tuple(c.name), reverse=True)
+                p = children[0]
+                info["path"] = str(p)
+                info["name"] = p.name
+                exe = p / "bin" / "basalt.exe"
+        except OSError:
+            pass
+    if not exe.exists():
+        info["error"] = "missing bin/basalt.exe"
+        return info
+    info["size_mb"] = round(_dir_size(p) / (1024 * 1024))
+    ver = _engine_version(p, exe)
+    if ver:
+        info["valid"] = True
+        info["version"] = ver
+    else:
+        info["error"] = "cannot determine version"
+    return info
+
+
+def _engine_version(p, exe):
+    """Version from VERSION file, folder name, or exe --version (in that order)."""
+    for rel in ("VERSION", os.path.join("bin", "VERSION")):
+        f = p / rel
+        try:
+            if f.is_file():
+                t = f.read_text(encoding="utf-8", errors="replace").strip()
+                if t:
+                    return t.lstrip("v")
+        except OSError:
+            pass
+    m = _VERSION_RE.search(p.name)
+    if m:
+        return m.group(0).lstrip("v")
+    code, out = _run([str(exe), "--version"], timeout=4)
+    if code == 0:
+        m = _VERSION_RE.search(out)
+        if m:
+            return m.group(0).lstrip("v")
+    return ""
+
+
+def engine_scan(parents, active=None, registry=None):
+    """Scan parent dirs for basalt* folders containing bin/.
+
+    Returns list sorted newest first with active/newest flags.
+    """
+    seen = {}
+    for base in parents:
+        try:
+            if not base or not os.path.isdir(base):
+                continue
+            for name in os.listdir(base):
+                child = os.path.join(base, name)
+                if name.lower().startswith("basalt") and os.path.isdir(os.path.join(child, "bin")):
+                    seen[os.path.normcase(os.path.realpath(child))] = child
+        except OSError:
+            continue
+    for extra in (registry or []):
+        if extra and os.path.isdir(extra) and os.path.isdir(os.path.join(extra, "bin")):
+            seen.setdefault(os.path.normcase(os.path.realpath(extra)), extra)
+    out = []
+    active_norm = os.path.normcase(os.path.realpath(active)) if active else ""
+    for path in seen.values():
+        info = engine_probe(path)
+        if not info["valid"]:
+            continue
+        info["active"] = os.path.normcase(os.path.realpath(info["path"])) == active_norm
+        info["newest"] = False
+        out.append(info)
+    out.sort(key=lambda x: version_tuple(x.get("version")), reverse=True)
+    if out:
+        out[0]["newest"] = True
+    return out
+
+
+# ---------------------------------------------------------------- hub 榜单
+MS_API = "https://www.modelscope.cn/api/v1/models"
+MS_SITE = "https://www.modelscope.cn/models"
+HF_APIS = ("https://hf-mirror.com", "https://huggingface.co")
+HF_SITE = "https://huggingface.co"
+
+
+def _get_json(url, timeout=25.0):
+    req = urllib.request.Request(url, headers={"User-Agent": "basalt-launcher",
+                                               "Accept": "application/json"})
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return json.loads(resp.read().decode("utf-8", "replace"))
+
+
+def hub_huggingface(limit=10):
+    err = ""
+    for base in HF_APIS:
+        try:
+            data = _get_json(f"{base}/api/models?search=basalt&sort=downloads&direction=-1&limit=30")
+        except Exception as exc:
+            err = "%s: %s" % (base, str(exc)[:90])
+            continue
+        if not isinstance(data, list):
+            continue
+        items = []
+        for it in data:
+            if not isinstance(it, dict):
+                continue
+            ident = str(it.get("id") or "")
+            if not ident:
+                continue
+            namespace, _, name = ident.partition("/")
+            if not name:
+                namespace, name = "", ident
+            if "basalt" not in (namespace + " " + name).lower():
+                continue
+            items.append({"id": ident, "name": name, "namespace": namespace,
+                          "downloads": int(it.get("downloads") or 0),
+                          "stars": int(it.get("likes") or 0),
+                          "url": "%s/%s" % (HF_SITE, ident)})
+        items.sort(key=lambda x: (x["downloads"], x["stars"]), reverse=True)
+        return {"ok": True, "items": items[:limit], "source": "huggingface"}
+    return {"ok": False, "items": [], "source": "huggingface", "error": err or "HuggingFace unavailable"}
+
+
+def hub_modelscope(token, limit=10):
+    payload = {"PageSize": 30, "PageNumber": 1, "SortBy": "Default",
+               "Target": "", "SingleCriterion": [], "Name": "basalt"}
+    req = urllib.request.Request(
+        MS_API, data=json.dumps(payload).encode("utf-8"),
+        headers={"Content-Type": "application/json", "Accept": "application/json",
+                 "Authorization": "Bearer " + token, "User-Agent": "basalt-launcher"},
+        method="POST")
+    try:
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            data = json.loads(resp.read().decode("utf-8", "replace"))
+    except Exception as exc:
+        return {"ok": False, "items": [], "source": "modelscope", "error": str(exc)[:160]}
+
+    def find(node):
+        if isinstance(node, list):
+            if node and isinstance(node[0], dict) and ("Name" in node[0] or "ModelName" in node[0]):
+                return node
+            for x in node:
+                r = find(x)
+                if r is not None:
+                    return r
+        elif isinstance(node, dict):
+            for x in node.values():
+                r = find(x)
+                if r is not None:
+                    return r
+        return None
+
+    models = find(data) or []
+    items = []
+    for m in models:
+        if not isinstance(m, dict):
+            continue
+        name = m.get("Name") or m.get("ModelName") or ""
+        ns = m.get("Path") or ""
+        if not ns:
+            org = m.get("Organization") or {}
+            ns = org.get("Name") or org.get("Path") or ""
+        ident = "%s/%s" % (ns, name) if ns else name
+        if not name:
+            continue
+        items.append({"id": ident, "name": name, "namespace": ns,
+                      "downloads": int(m.get("Downloads") or 0),
+                      "stars": int(m.get("Stars") or 0),
+                      "url": "%s/%s" % (MS_SITE, ident)})
+    bl = [x for x in items if "basalt" in (x["id"]).lower()]
+    if bl:
+        items = bl
+    items.sort(key=lambda x: (x["downloads"], x["stars"]), reverse=True)
+    return {"ok": True, "items": items[:limit], "source": "modelscope"}
+
+
+def hub_hot(token="", source="huggingface", limit=10):
+    order = ["modelscope", "huggingface"] if source == "modelscope" else ["huggingface", "modelscope"]
+    note = ""
+    for cand in order:
+        if cand == "modelscope":
+            if not token:
+                note = note or "ModelScope needs a token"
+                continue
+            res = hub_modelscope(token, limit)
+        else:
+            res = hub_huggingface(limit)
+        if res.get("ok") and res.get("items"):
+            return res
+        note = note or res.get("error") or "no result"
+    return {"ok": False, "items": [], "source": source, "error": note or "no source available"}
+
+
+# ---------------------------------------------------------------- probe / 自检
+def _port_free(port):
+    import socket
+    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        s.settimeout(0.8)
+        return s.connect_ex(("127.0.0.1", int(port))) != 0
+    except Exception:
+        return True
+    finally:
+        try:
+            s.close()
+        except Exception:
+            pass
+
+
+def _http_json(url, timeout=1.5):
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": "basalt-launcher"})
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        with opener.open(req, timeout=timeout) as r:
+            return json.loads(r.read().decode("utf-8", "replace"))
+    except Exception:
+        return {}
+
+
+def check_env(settings, model_path=""):
+    """Environment checklist. Each item: key/title/status(ok|warn|fail|info)/detail/hint.
+
+    status 只有四档；"可修复"的项额外带 fix 字段（fix = "python"|"cuda"|"engine"）。
+    """
+    items = []
+    gpus = []
+    code, out = _run(["nvidia-smi", "--query-gpu=index,name,memory.total,memory.used,"
+                      "memory.total,driver_version", "--format=csv,noheader,nounits"], timeout=6)
+    if code == 0 and out.strip():
+        for line in out.strip().splitlines():
+            parts = [p.strip() for p in line.split(",")]
+            if len(parts) >= 6:
+                try:
+                    gpus.append({"name": parts[1], "total_mib": int(float(parts[2])),
+                                 "used_mib": int(float(parts[3])), "driver": parts[5]})
+                except ValueError:
+                    pass
+    ram_total, ram_avail = _mem_info()
+
+    # 1 引擎
+    engine_dir = str(settings.get("engine_dir") or settings.get("engine_cwd") or "")
+    exe = os.path.join(engine_dir, "bin", "basalt.exe") if engine_dir else ""
+    if exe and os.path.isfile(exe):
+        items.append({"key": "engine", "title": "推理引擎", "status": "ok",
+                      "detail": exe, "hint": ""})
+    else:
+        items.append({"key": "engine", "title": "推理引擎", "status": "fail",
+                      "detail": exe or "未配置引擎目录",
+                      "hint": "在「引擎」页安装或指向 basalt-v*-windows-x64 目录"})
+
+    # 2 Python（引擎的 .venv）
+    py = ""
+    for cand in ("venv/Scripts/python.exe", ".venv/Scripts/python.exe"):
+        p = os.path.join(engine_dir, cand) if engine_dir else ""
+        if p and os.path.isfile(p):
+            py = p
+            break
+    if not py:
+        code2, out2 = _run(["python", "--version"], timeout=5)
+        py = "python" if code2 == 0 else ""
+    if py:
+        items.append({"key": "python", "title": "引擎依赖 · Python", "status": "ok",
+                      "detail": py, "hint": ""})
+    else:
+        items.append({"key": "python", "title": "引擎依赖 · Python", "status": "fail",
+                      "detail": "找不到可用的 Python", "hint": "安装 Python 3.12+ 并装好引擎依赖"})
+
+    # 3 显卡
+    if gpus:
+        g = gpus[0]
+        ok = True
+        items.append({"key": "gpu", "title": "显卡", "status": "ok" if ok else "warn",
+                      "detail": "%s · 显存 %d MiB · 驱动 %s" % (g["name"], g["total_mib"], g["driver"]),
+                      "hint": ""})
+    else:
+        items.append({"key": "gpu", "title": "显卡", "status": "fail",
+                      "detail": "nvidia-smi 不可用或没有 NVIDIA 显卡", "hint": ""})
+
+    # 4 显存 / 内存与模型体积
+    vram_total = sum(x["total_mib"] for x in gpus) * 1024 * 1024
+    vram_used = sum(x["used_mib"] for x in gpus) * 1024 * 1024
+    vram_free = max(vram_total - vram_used, 0)
+    # 判据：能不能跑看内存（KV + 运行时），跑多快才看显存驻留 —— 显存小只降速，
+    # 不构成「不能跑」（8 GiB 显存跑 32 GB 模型实测可用）。所以这里用 plan() 的结论，
+    # 而不是拿模型文件大小和 显存+内存 硬比。
+    if model_path and os.path.isfile(model_path):
+        try:
+            pl = plan(model_path, {"ctx": int(settings.get("max_context") or 262144),
+                                   "kv": str(settings.get("kv") or "int8")})
+            if pl.get("ok"):
+                vd = pl.get("verdict") or {}
+                lvl = vd.get("level") or "ok"
+                st = "ok" if lvl == "ok" else ("warn" if lvl == "warn" else "fail")
+                items.append({"key": "memory", "title": "显存 + 内存", "status": st,
+                              "detail": vd.get("message") or "", "hint": "  ".join(vd.get("tips") or [])})
+            else:
+                items.append({"key": "memory", "title": "显存 + 内存", "status": "info",
+                              "detail": "显存空闲 %.1f GiB · 内存可用 %.1f GiB"
+                                        % (vram_free / GiB, ram_avail / GiB), "hint": ""})
+        except Exception:
+            items.append({"key": "memory", "title": "显存 + 内存", "status": "info",
+                          "detail": "显存空闲 %.1f GiB · 内存可用 %.1f GiB"
+                                    % (vram_free / GiB, ram_avail / GiB), "hint": ""})
+    else:
+        items.append({"key": "memory", "title": "显存 + 内存", "status": "info",
+                      "detail": "显存空闲 %.1f GiB · 内存可用 %.1f GiB" % (vram_free / GiB, ram_avail / GiB),
+                      "hint": ""})
+
+    # 5 端口
+    port = int(settings.get("port") or 8080)
+    if _port_free(port):
+        items.append({"key": "port", "title": "服务端口", "status": "ok",
+                      "detail": "%d 空闲" % port, "hint": ""})
+    else:
+        h = _http_json("http://127.0.0.1:%d/health" % port)
+        if str(h.get("service") or "").lower() == "basalt":
+            items.append({"key": "port", "title": "服务端口", "status": "ok",
+                          "detail": "%d 由 Basalt 占用（%s）" % (port, h.get("model") or "–"),
+                          "hint": ""})
+        else:
+            items.append({"key": "port", "title": "服务端口", "status": "fail",
+                          "detail": "%d 被别的程序占用" % port, "hint": "在启动参数里换一个端口"})
+
+    good = sum(1 for i in items if i["status"] == "ok")
+    return {"items": items, "summary": {"ok": good, "total": len(items)},
+            "machine": {"ram_total": ram_total, "ram_avail": ram_avail, "gpus": gpus}}
+
+
+# ---------------------------------------------------------------- 省钱统计（本地定价）
+# 价格表存在本机 JSON（默认 ~/.basalt-prices.json），单位：元 / 百万 token，
+# 数值取自各官方定价页快照（2026-12 查证）。模型名做大小写无关的子串匹配，
+# 匹配不到时回退到 default 档（deepseek-flash）。
+DEFAULT_PRICES = {
+    "_note": "元/百万 token，2026-12 官方定价快照；可在省钱统计里改",
+    "default": {"in": 1.0, "out": 4.0, "cache_hit": 0.02},
+    "models": {
+        "deepseek-flash": {"in": 1.0, "out": 4.0, "cache_hit": 0.02},
+        "deepseek-v4-pro": {"in": 4.5, "out": 13.5, "cache_hit": 0.15},
+        "deepseek-v4-flash": {"in": 0.22, "out": 0.66, "cache_hit": 0.007},
+        "claude-sonnet": {"in": 21.0, "out": 105.0, "cache_hit": 2.1},
+        "claude-opus": {"in": 105.0, "out": 525.0, "cache_hit": 10.5},
+        "gpt-5": {"in": 9.0, "out": 72.0, "cache_hit": 0.9},
+        "glm-5": {"in": 0.5, "out": 2.0, "cache_hit": 0.1},
+        "kimi-k2": {"in": 1.0, "out": 4.0, "cache_hit": 0.1},
+        "minimax": {"in": 1.0, "out": 4.0, "cache_hit": 0.1},
+    },
+}
+
+
+def prices_path():
+    return str(Path.home() / ".basalt-prices.json")
+
+
+def load_prices(path=None):
+    p = Path(path or prices_path())
+    try:
+        if p.is_file():
+            data = json.loads(p.read_text(encoding="utf-8"))
+            if isinstance(data, dict) and isinstance(data.get("models"), dict):
+                return data
+    except Exception:
+        pass
+    return json.loads(json.dumps(DEFAULT_PRICES))
+
+
+def save_prices(data, path=None):
+    p = Path(path or prices_path())
+    try:
+        p.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        return True
+    except Exception:
+        return False
+
+
+def price_for(model, prices=None):
+    """按模型名找单价（子串匹配，长名优先），找不到用 default。"""
+    px = prices or load_prices()
+    name = (model or "").lower()
+    models = px.get("models") or {}
+    best = None
+    for key, val in models.items():
+        if key.lower() in name and isinstance(val, dict):
+            if best is None or len(key) > len(best[0]):
+                best = (key, val)
+    if best is None:
+        return dict(px.get("default") or {"in": 1.0, "out": 4.0, "cache_hit": 0.02})
+    return best[1]
+
+
+def _usage_nums(u):
+    return (int(u.get("prompt_tokens") or u.get("input_tokens") or 0),
+            int(u.get("completion_tokens") or u.get("output_tokens") or 0))
+
+
+def request_cost(row, prices=None):
+    """单条请求的「若走官方 API 要花多少钱」（元）。"""
+    u = row.get("usage") or {}
+    pin, pout = _usage_nums(u)
+    hit = int((u.get("prompt_tokens_details") or {}).get("cached_tokens")
+              or row.get("reused") or 0)
+    hit = max(0, min(hit, pin))
+    miss = pin - hit
+    px = price_for(row.get("model") or "", prices)
+    return (miss * px.get("in", 0) + hit * px.get("cache_hit", 0)
+            + pout * px.get("out", 0)) / 1e6
+
+
+def savings_daily(rows, prices=None, days=7):
+    """按自然日聚合：每天省多少、多少 token、多少请求。返回 dict。"""
+    px = prices if prices is not None else load_prices()
+    today = time.strftime("%Y-%m-%d")
+    by = {}
+    for r in (rows or []):
+        ts = r.get("started_at") or 0
+        try:
+            d = time.strftime("%Y-%m-%d", time.localtime(float(ts)))
+        except Exception:
+            continue
+        b = by.setdefault(d, {"day": d, "money": 0.0, "tokens": 0, "reqs": 0})
+        b["money"] += request_cost(r, px)
+        u = r.get("usage") or {}
+        pin, pout = _usage_nums(u)
+        b["tokens"] += pin + pout
+        b["reqs"] += 1
+    out = sorted(by.values(), key=lambda x: x["day"])
+    # 补齐最近 days 天（含今天），保证图表有连续刻度
+    t = time.time()
+    for i in range(days - 1, -1, -1):
+        d = time.strftime("%Y-%m-%d", time.localtime(t - i * 86400))
+        if d not in by:
+            out.append({"day": d, "money": 0.0, "tokens": 0, "reqs": 0})
+    out.sort(key=lambda x: x["day"])
+    days_map = {x["day"]: x for x in out}
+    return {"today": days_map.get(today, {"day": today, "money": 0.0, "tokens": 0, "reqs": 0}),
+            "total_money": sum(x["money"] for x in out),
+            "days": out[-days:] if days else out}
