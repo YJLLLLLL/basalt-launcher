@@ -59,18 +59,22 @@ Fourteen pages in total; the **Engine** page is hidden in client mode.
 | Overview | Run state, throughput trends, expert placement across VRAM and RAM, engine parameters |
 | Slots | Per-slot context usage, expert lookups, draft acceptance, first-token latency |
 | Hardware | GPUs, VRAM composition, PCIe traffic, CPU and memory, disk reads; four 60-second mini charts (utilization, power, temperature, VRAM) |
-| Models / Library | Load, unload and switch models; available models and download commands |
-| Service | Service state, today's request statistics, endpoint addresses for OpenAI, Anthropic and Responses |
+| Models / Library | Load, unload and switch models; available models and download commands; community leaderboard by downloads |
+| Service | Service state, today's request statistics, savings at official API prices with a 7-day chart (local price table), endpoint addresses for OpenAI, Anthropic and Responses |
 | Requests | Request records and live metrics |
 | Logs | Engine and launcher output, filterable by level and source |
 | Chat | Streaming chat with image attachments, sampling parameters and reasoning effort |
 | Benchmark | Four fixed cases; results stored locally |
 | Docs | Search and read the engine's bundled documentation |
-| Tools | Tokenizer, endpoint inspector, diagnostics export |
-| Engine | Server mode only: process and watchdog state, configuration editing, model files |
+| Tools | Tokenizer, endpoint inspector, pricing, diagnostics export |
+| Engine | Server mode only: process and watchdog state, configuration editing, model files, memory plan (weights and experts across VRAM/RAM/disk), environment check, installed engine versions |
 | Settings | Appearance (light/dark), language, window-close behaviour, start with Windows, auto-load model, connection summary, watchdog controls, footprint estimate, engine parameter suggestions |
 
 Closing the window can either stop the engine or leave it running; the behaviour is chosen on the **Settings** page.
+
+### Savings
+
+Every request recorded by the engine is priced against a local table of official API rates (`~/.basalt-prices.json`, yuan per million tokens; the table is editable from the Service page). The Service page shows today's total, token count and a 7-day bar chart; the Overview shows today's figure as a single row. Models are matched by name; unknown names fall back to the `default` entry.
 
 ## License
 

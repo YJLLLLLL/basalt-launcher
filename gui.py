@@ -30,10 +30,24 @@ import urllib.parse
 import urllib.request
 import webbrowser
 
+# 工具后端（引擎版本 / 自检 / 分层规划 / 模型解析 / 榜单），纯标准库模块，
+# 随 gui.py 同目录发布；打包时由 spec 的 pathex 带上。
+try:
+    import toolkit as _tk_backend
+except Exception:                     # 源码目录不在 sys.path 时兜底
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import toolkit as _tk_backend
+
+
+def tk_plan(model_path, opts=None):
+    """planner 入口：给 gui.py 用（延迟到调用时再解析，便于测试时替换）。"""
+    return _tk_backend.plan(model_path, opts)
+
+
 # 版本号的唯一来源。
 # basalt-gui.spec 会从这个变量读出来注入 exe 的文件属性（右键 → 属性 → 详细信息），
 # 界面顶栏也显示它。改版本只改这一处，别在别处再写死一个字符串。
-APP_VERSION = "1.1.5"
+APP_VERSION = "1.1.6"
 
 # PyInstaller 打包后 Tcl/Tk 脚本库被放到 _tcl_data / _tk_data，需在导入 tkinter 前指路
 if getattr(sys, "frozen", False):
@@ -1198,6 +1212,74 @@ STR = {
                  "These settings are stored in basalt-launcher.json beside the launcher (or ~/.basalt-launcher.json). Command-line flags and BASALT_* environment variables take precedence."),
 
     "nav.system": ("系统", "System"),
+    "nav.work": ("工作台", "Work"),
+
+    # ---- 环境自检（check_env）----
+    "chk.title": ("环境自检", "Environment check"),
+    "chk.sub": ("引擎、依赖、显存与端口", "Engine, dependencies, VRAM and port"),
+    "chk.rerun": ("重新检测", "Check again"),
+    "chk.again": ("重新检测", "Re-check"),
+    "chk.wait": ("正在检测…", "Checking…"),
+
+    # ---- 引擎版本（installed list + latest）----
+    "ev.title": ("引擎版本", "Engine versions"),
+    "ev.sub": ("已装引擎目录与最新发行版", "Installed engine folders and the latest release"),
+    "ev.rescan": ("重新扫描", "Rescan"),
+    "ev.none": ("未发现已安装的引擎目录", "No installed engine folder found"),
+    "ev.active": ("当前使用", "In use"),
+    "ev.newest": ("最新", "Newest"),
+    "ev.use": ("设为当前", "Use this"),
+    "ev.latest": ("上游最新", "Latest upstream"),
+    "ev.unknown": ("未知", "unknown"),
+    "ev.cur": ("当前 {v}", "current {v}"),
+    "ev.install": ("安装 {v}", "Install {v}"),
+    "ev.installing": ("正在安装 {v}…", "Installing {v}…"),
+    "ev.installedOk": ("已安装 {v}，可设为当前", "Installed {v}; switch to it anytime"),
+    "ev.installFail": ("安装失败：{e}", "Install failed: {e}"),
+    "ev.installingHint": ("升级前先停止引擎；安装完后在列表里把它设为当前。",
+                          "Stop the engine before upgrading; then choose the new folder as current."),
+
+    # ---- 省钱统计（savings）----
+    "sav.title": ("今日省下", "Saved today"),
+    "sav.ov": ("今日省下 ¥{v}", "Saved ¥{v} today"),
+    "sav.sub": ("按官方定价折成钱（价格表在本地）", "At official API prices (table stored locally)"),
+    "sav.unit": ("元", "CNY"),
+    "sav.week": ("近 7 天", "Last 7 days"),
+    "sav.tok": ("token", "tokens"),
+    "sav.req": ("次请求", "requests"),
+    "sav.reqs": ("次请求", "request(s)"),
+    "sav.none": ("今天还没有请求记录", "No requests recorded today"),
+    "sav.note": ("价格表位置：{p}（点右侧可编辑）", "Price table: {p} (edit on the right)"),
+    "sav.edit": ("编辑价格", "Edit prices"),
+    "sav.save": ("保存价格", "Save prices"),
+    "sav.saved": ("价格已保存", "Prices saved"),
+    "sav.bad": ("价格表 JSON 有误：{e}", "Invalid price JSON: {e}"),
+
+    # ---- 热门榜单（hub_hot）----
+    "hot.title": ("社区热门", "Popular in the community"),
+    "hot.sub": ("按下载量排序的 Basalt 模型仓库", "Basalt model repos ranked by downloads"),
+    "hot.refresh": ("刷新榜单", "Refresh"),
+    "hot.loading": ("正在抓取榜单…", "Fetching leaderboard…"),
+    "hot.none": ("暂无榜单数据", "No leaderboard data"),
+    "hot.off": ("离线或源不可达", "Offline or source unreachable"),
+    "hot.dl": ("下载", "downloads"),
+
+    # ---- 推荐预设（实测指标条）----
+    "set.presetNone": ("当前模型与显存档没有匹配的实测预设", "No measured preset for this model and VRAM tier"),
+    "set.presetDecode": ("解码", "Decode"),
+    "set.presetPrompt": ("预填充", "Prompt"),
+    "set.presetTtft": ("首 token 延迟", "TTFT"),
+    "set.presetBase": ("基线", "baseline"),
+
+    # ---- 占用预估（planner）----
+    "plan.title": ("占用预估", "Memory plan"),
+    "plan.sub": ("按当前参数把权重与专家分到显存 / 内存 / 硬盘", "Weights and experts across VRAM / RAM / disk"),
+    "plan.gpu": ("显卡", "GPU"),
+    "plan.ram": ("内存", "RAM"),
+    "plan.disk": ("硬盘 · 按需读取", "Disk · on demand"),
+    "plan.used": ("已占", "used"),
+    "plan.ctxUnit": ("上下文（k tokens）", "ctx (k tokens)"),
+    "plan.pick": ("选一个 .basalt 模型文件开始预估", "Pick a .basalt model file to estimate"),
 
     "ov.decode": ("解码", "Decode"),
     "ov.prefill": ("预填充", "Prefill"),
@@ -5080,6 +5162,15 @@ def draw_nav_icon(cv, key, x, y, color, size=20):
         line(15, 3, 10, 8); line(7, 7, 4, 10, 6, 12, 8, 10, 13, 15, 11, 17, 6, 12)
         cv.create_oval(x + 13 * s, y + 2 * s, x + 17 * s, y + 6 * s, outline=color,
                        width=max(1, round(1.5 * s)))
+    elif kind == "play":
+        # 播放三角：描边不填充，与线性图标同一视觉重量
+        cv.create_line(*pt(7, 4, 17, 10, 7, 16, 7, 4), fill=color,
+                       width=max(1, round(1.5 * s)), capstyle="round", joinstyle="round")
+    elif kind == "sliders":
+        for yy, xx in ((5, 7), (10, 13), (15, 9)):
+            line(3, yy, 17, yy)
+            cv.create_oval(x + (xx - 2) * s, y + (yy - 2) * s, x + (xx + 2) * s, y + (yy + 2) * s,
+                           fill="", outline=color, width=max(1, round(1.5 * s)))
 
 
 class NavItem(tk.Canvas):
@@ -5322,18 +5413,55 @@ def bench_row(fid, T):
             "len": sp["len"] if sp else None, "est": T["est"]}
 
 
+# 逻辑页（构建单元）：13 个内部 key 的构建逻辑保持不变，侧栏只露出 9 个主键。
 TAB_KEYS = ("ov", "slots", "hw", "models", "lib", "svc", "req", "logs", "chat", "bench", "docs", "tools", "set")
 # 「引擎」页只在能管到引擎进程与配置时出现（引擎在本机，或配置了 engine_cmd / engine_config）
 TAB_ENGINE = "eng"
 TAB_KEYS_ALL = TAB_KEYS[:5] + (TAB_ENGINE,) + TAB_KEYS[5:]
 
-# macOS 设置.app 式侧栏分组。顺序即显示顺序；eng 仅本机模式出现。
+# 侧栏主键：用户可见的 9 个一级入口。功能按「看着像一件事」合并，
+# 不重复出现：服务(svc→svc req logs)、引擎(eng)、模型(models lib)、运行(run→bench docs tools)、
+# 对话(chat)、硬件(hw)、槽位(slots)、概览(ov)、设置(set)。
+NAV_KEYS = ("ov", "slots", "hw", "eng", "models", "run", "chat", "svc", "set")
+# 主键 → 该页底下的子段（沿用原有构建函数，子段标签嵌在页面顶部）。
+NAV_TABS = {
+    "slots": ("slots",),
+    "hw": ("hw",),
+    "eng": ("eng",),
+    "models": ("models", "lib"),
+    "run": ("bench", "docs", "tools"),
+    "chat": ("chat",),
+    "svc": ("svc", "req", "logs"),
+    "set": ("set",),
+}
+# 客户端模式（连远端引擎）没有引擎页，其余不变。
+NAV_KEYS_CLIENT = ("ov", "slots", "hw", "models", "run", "chat", "svc", "set")
+
+# macOS 设置.app 式侧栏分组。顺序即显示顺序。
 NAV_GROUPS = (
-    ("nav.monitor", ("ov", "slots", "hw", "svc")),
-    ("nav.engine",  ("eng", "models", "lib")),
-    ("nav.tools",   ("req", "logs", "chat", "bench", "docs", "tools")),
-    ("nav.system",  ("set",)),
+    ("nav.monitor", ("ov", "slots", "hw")),
+    ("nav.engine",  ("eng", "models")),
+    ("nav.work",    ("run", "chat")),
+    ("nav.system",  ("svc", "set")),
 )
+NAV_GROUPS_CLIENT = (
+    ("nav.monitor", ("ov", "slots", "hw")),
+    ("nav.engine",  ("models",)),
+    ("nav.work",    ("run", "chat")),
+    ("nav.system",  ("svc", "set")),
+)
+# 主键标题（侧栏）。tab.* 仍给内部构建用；这里是一级入口的显示名。
+NAV_TITLES = {
+    "ov":     ("概览", "Overview"),
+    "slots":  ("槽位", "Slots"),
+    "hw":     ("硬件", "Hardware"),
+    "eng":    ("引擎", "Engine"),
+    "models": ("模型", "Models"),
+    "run":    ("运行", "Run"),
+    "chat":   ("对话", "Chat"),
+    "svc":    ("服务", "Service"),
+    "set":    ("设置", "Settings"),
+}
 
 # 侧栏图标：每个键一组 SVG 风格的路径点（在 20x20 的逻辑坐标里），用 Canvas 画线。
 # 全部为线性图标，1.5px 描边，和 SF Symbols 的视觉重量一致。
@@ -5351,7 +5479,18 @@ NAV_ICONS = {
     "bench":  ("gauge",),
     "docs":   ("doc",),
     "tools":  ("wrench",),
+    # 主键 run：播放三角，和 bench 的仪表盘区分
+    "run":    ("play",),
+    # 设置：齿轮外的圆环 + 三条横线（控件面板感）
+    "set":    ("sliders",),
 }
+
+
+def nav_title(key):
+    zh, en = NAV_TITLES.get(key, ("", ""))
+    if not zh:
+        return tr("tab." + key)
+    return en if LANG == "en" else zh
 
 
 def _is_loopback(url):
@@ -5740,7 +5879,13 @@ class App:
         # 能不能管到引擎：引擎在本机，或明确配置了启动命令 / 配置文件
         self.local = (_is_loopback(settings.get("upstream") or "")
                       or bool(self.engine_cmd or self.engine_config))
+        # 逻辑页（构建单元）：本机含引擎页
         self.tab_keys = TAB_KEYS_ALL if self.local else TAB_KEYS
+        # 一级入口（侧栏）：9 个，客户端模式少引擎
+        self.nav_keys = NAV_KEYS if self.local else NAV_KEYS_CLIENT
+        # 当前所在主键（初值）与子段标签（主键下的二级切页，如「模型」下的 本机/模型库）
+        self.nav_key = tab if tab in self.nav_keys else "ov"
+        self.sub_tab = None
 
         # 模型库
         self.lib_rows = []
@@ -5791,6 +5936,7 @@ class App:
         self._topbar()
         self._shell()
         self._pages()
+        # 启动时显示：记忆的主键 + 子段（self.tab 是逻辑页 key）
         self.show(self.tab if self.tab in self.tab_keys else "ov")
         # 重建后把缓存的文本放回去
         self._restore_texts()
@@ -5799,34 +5945,9 @@ class App:
         # 用 after_idle 逐页建，主界面先出、每建完一页让出一次事件循环，
         # 用户点得比预建快也不会卡（没建好的页当场建）。
         self._prebuild_rest()
-        # 首次运行：等主窗口首帧画完、预建任务让出一次主循环之后再弹向导。
-        # 原来固定 700ms 会和 _prebuild_rest 的定时器排在一起，两个都在建控件，
-        # 向导窗口出现的那一下正好撞上，表现为"弹出来了但卡一会儿才能点"。
-        self.root.after(1200, self._maybe_first_run)
+        # 不再自动弹首次设置向导：知道 Basalt 才会来找启动器，先问"本机还是远程"
+        # 是多余的。引擎页里的「安装向导」按钮仍可手动打开（换机器/重装时用得上）。
 
-    def _maybe_first_run(self):
-        """首次使用时弹向导，让用户自己选本机部署还是连接已有引擎。
-
-        角色选择对两类人都必要。早期版本只在本机模式弹，还默认往"装引擎"
-        走 —— 客户端用户要么看到一堆用不上的安装步骤，要么被结论文案劝去
-        连一台他根本不知道在哪的服务器。现在两人都从同一道选择题开始。
-        """
-        try:
-            if getattr(self, "_wiz_shown", False):
-                return
-            # 配置里已明确指向远端，且用户在别处已经连上：不必再问
-            up = (self.settings.get("upstream") or "").strip()
-            if up and not _is_loopback(up) and self.M:
-                return
-            root = engine_install_dir()
-            has_bin = os.path.isfile(os.path.join(root, "bin", "basalt.exe"))
-            running = bool((self.M or {}).get("engine", {}).get("version"))
-            if has_bin or running or self.engine_cmd:
-                return
-            self._wiz_shown = True
-            self.open_setup()
-        except Exception:
-            pass
 
     def open_setup(self):
         """打开首次设置向导（也可从引擎页手动打开）。"""
@@ -5886,15 +6007,21 @@ class App:
         nav.pack(side="left", fill="y")
         nav.pack_propagate(False)
 
-        self.content = tk.Frame(self.shell, bg=C.BG)
-        self.content.pack(side="left", fill="both", expand=True)
+        # 右栏分上下：子页分段器（subbar）+ 内容区。子页条只对多段主键显示。
+        self.main = tk.Frame(self.shell, bg=C.BG)
+        self.main.pack(side="left", fill="both", expand=True)
+        self.subbar = tk.Frame(self.main, bg=C.BG)
+        self._subbar_key = None
+        self._subbar_sig = None
+        self.content = tk.Frame(self.main, bg=C.BG)
+        self.content.pack(fill="both", expand=True)
 
         self.nav_items = {}
-        for gi, (label_key, keys) in enumerate(NAV_GROUPS):
-            keys = tuple(k for k in keys if k in self.tab_keys)
+        for gi, (label_key, keys) in enumerate(NAV_GROUPS if self.local else NAV_GROUPS_CLIENT):
+            keys = tuple(k for k in keys if k in self.nav_keys)
             if not keys:
                 continue
-            # 客户端模式下这一组只剩模型与模型库，叫「引擎与模型」会让人以为
+            # 客户端模式下这一组只剩「模型」，叫「引擎与模型」会让人以为
             # 能在这里启停引擎。按实际内容改名。
             if label_key == "nav.engine" and not self.local:
                 label_key = "nav.modelsOnly"
@@ -5903,17 +6030,42 @@ class App:
             tk.Label(head, text=tr(label_key), bg=head.cget("bg"), fg=C.TEXT3,
                      font=F(12, "bold"), anchor="w").pack(fill="x", padx=P(G.PAGE))
             for key in keys:
-                item = NavItem(nav, key, tr("tab." + key),
-                               key == self.tab, self.show, nav_w - 2 * G.S2)
+                item = NavItem(nav, key, nav_title(key),
+                               key == self.nav_key, self.show, nav_w - 2 * G.S2)
                 item.pack(fill="x", padx=P(G.S2), pady=1)
                 self.nav_items[key] = item
+
+        # 侧栏底部：语言 / 主题快捷开关（参考对方侧栏的 q-locale / q-theme 下拉）。
+        self._nav_footer(nav)
+
+    def _nav_footer(self, nav):
+        """侧栏底部快捷区：语言与主题，两个分段胶囊。
+
+        和「设置」页里的同一项绑定同一个状态（LANG / _CFG['theme']），
+        切换后两处同时保持一致。
+        """
+        foot = tk.Frame(nav, bg=mix(C.BG, C.SEP, 0.35))
+        foot.pack(side="bottom", fill="x", pady=(P(G.S2), P(G.S3)), padx=P(G.S2))
+        self.nav_lang = Seg(foot, [("zh", "中文"), ("en", "EN")],
+                            value=("en" if LANG == "en" else "zh"),
+                            cmd=lambda k: self.set_lang(k), h=28, padx=10, font=F(12))
+        self.nav_lang.pack(fill="x")
+        try:
+            theme = (_CFG.get("theme") or self.settings.get("theme") or "light")
+        except Exception:
+            theme = "light"
+        self.nav_theme = Seg(foot, [("light", "浅色" if LANG == "zh" else "Light"),
+                                    ("dark", "深色" if LANG == "zh" else "Dark")],
+                             value=("dark" if theme == "dark" else "light"),
+                             cmd=lambda k: self._set_theme(k), h=28, padx=10, font=F(12))
+        self.nav_theme.pack(fill="x", pady=(P(6), 0))
 
     def _sync_nav(self):
         for key, item in getattr(self, "nav_items", {}).items():
             # hover 状态可能与画出来的不一致（切页时被清掉过），
             # 强制重画一次，保证视觉与 self.hover 同步。
             item.hover = False
-            item.set_selected(key == self.tab)
+            item.set_selected(key == self.nav_key)
             item._draw()
 
     @staticmethod
@@ -6139,11 +6291,31 @@ class App:
         self.dot.delete("all")
         self.dot.create_oval(0, 0, P(10), P(10), fill=m, outline="")
 
-    def show(self, key):
-        if key not in self.tab_keys:
-            key = "ov"
-        self._ensure_page(key)
-        self.tab = key
+    def show(self, key, sub=None):
+        """切到某个页面。key 可以是主键（9 个入口）或逻辑页键（13 个单元）。
+
+        - 主键（ov/slots/hw/eng/models/run/chat/svc/set）→ 显示该主键的子页；
+          子页由 sub 指定默认段（如 models 下：models / lib；run 下：bench / docs / tools）。
+        - 逻辑页键（lib/req/logs/bench/docs/tools）→ 直接显示它所在的主键及其子页。
+        """
+        # 逻辑键 → 所属主键 + 子段
+        owner = {"lib": ("models", "lib"), "req": ("svc", "req"), "logs": ("svc", "logs"),
+                 "bench": ("run", "bench"), "docs": ("run", "docs"), "tools": ("run", "tools")}
+        if key in owner:
+            nk, default_sub = owner[key]
+            key, sub = nk, (sub or default_sub)
+        elif key not in self.nav_keys:
+            key, sub = "ov", None
+        # 默认子段：该主键下的第一段
+        subs = NAV_TABS.get(key, (key,))
+        if not sub or sub not in subs:
+            sub = subs[0]
+        if sub not in self.tab_keys:
+            sub = subs[0]
+        self.nav_key = key
+        self.sub_tab = sub
+        self._ensure_page(sub)
+        self.tab = sub
         # 滚轮滚动或窗口失焦时收不到 <Leave>，灰色 hover 块会残留在上一次
         # 划过的项上（看起来像选中了两项）。切页时统一清掉。
         for it in getattr(self, "nav_items", {}).values():
@@ -6154,31 +6326,70 @@ class App:
         # 剩下的子控件重新分配一遍空间；切到 tools 实测要 1.18 秒，体感就是
         # "点了没反应"。place 把每页固定在 (0,0) 铺满，切页只改 z 序，
         # 不触发重排 —— 同一批页面实测全部降到 8ms 以内。
-        self._place_page(key)
-        self.pages[key].lift()
+        self._place_page(sub)
+        self.pages[sub].lift()
+        # 子页条：多段主键在页面顶部显示分段器
+        self._subbar_paint(key, sub)
         self.redraw(force=True)
-        if key in ("ov", "slots", "hw"):
+        if sub in ("ov", "slots", "hw"):
             # 切页时回到顶部，不要沿用上一页的滚动位置
             try:
-                getattr(self, "cv_" + key).yview_moveto(0)
+                getattr(self, "cv_" + sub).yview_moveto(0)
             except Exception:
                 pass
-        if key == "models":
+        if sub == "models":
             self._models_sig = None
             self._models_draw()
-        elif key == "lib":
+        elif sub == "lib":
             if not self.lib_rows and not self.lib_fetching:
                 self.lib_refresh()
-        elif key == "svc":
+        elif sub == "svc":
             self._svc_refresh()
-        elif key == "eng":
+        elif sub == "eng":
             self.eng_refresh()
-        elif key == "req":
+        elif sub == "req":
             self._mon_draw_list()
-        elif key == "bench":
+        elif sub == "bench":
             self._bench_draw()
-        elif key == "tools":
+        elif sub == "tools":
             self._tools_models()
+
+    def _subbar_paint(self, key, sub):
+        """主键下多段时，在内容区顶部画一条分段器（macOS 偏好设置习惯）。"""
+        bar = getattr(self, "subbar", None)
+        if bar is None:
+            return
+        subs = NAV_TABS.get(key, (key,))
+        if len(subs) <= 1:
+            bar.pack_forget()
+            self._subbar_key = None
+            return
+        seg = getattr(self, "subbar_seg", None)
+        labels = [("models", "本机模型" if LANG == "zh" else "Local"),
+                  ("lib", "模型库" if LANG == "zh" else "Library"),
+                  ("bench", "基准" if LANG == "zh" else "Benchmark"),
+                  ("docs", "文档" if LANG == "zh" else "Docs"),
+                  ("tools", "工具" if LANG == "zh" else "Tools"),
+                  ("svc", "服务" if LANG == "zh" else "Service"),
+                  ("req", "请求" if LANG == "zh" else "Requests"),
+                  ("logs", "日志" if LANG == "zh" else "Logs")]
+        want = tuple(k for k, _ in labels if k in subs)
+        want_lbl = tuple(lbl for k, lbl in labels if k in subs)
+        sig = (want, want_lbl)
+        if getattr(self, "_subbar_sig", None) != sig:
+            if seg is not None:
+                seg.destroy()
+            self.subbar_seg = Seg(bar, list(zip(want, want_lbl)), value=sub,
+                                  cmd=lambda k: self.show(self.nav_key, k), h=28, padx=12)
+            self.subbar_seg.pack(side="left")
+            self._subbar_sig = sig
+        elif seg is not None and seg.value != sub:
+            seg.set_value(sub)
+        if not bar.winfo_ismapped():
+            # 在 main 里排在 content 之前；content 也是 pack，按 before 锚点插入
+            bar.pack(fill="x", padx=(P(G.PAGE), P(G.PAGE)), pady=(P(G.S3), 0),
+                     before=self.content)
+        # 分段器与页面左对齐：条内左侧留白由 padx 处理
 
     # ---------- 页面骨架 ----------
     # 页面按需构建：启动时只建首页，切到某页时才构建它。
@@ -6216,6 +6427,7 @@ class App:
         """首次切到某页时构建它的控件；重复调用无副作用。"""
         if key in self._built_pages:
             return
+        # 有些一级入口没有独立构建器：直接复用其内容构建器（它们只是主键的壳）
         builder = getattr(self, self.PAGE_BUILDERS.get(key, "_page_canvas"), None)
         if builder is None:
             return
@@ -7198,8 +7410,26 @@ class App:
                                     font=F(12), anchor="w")
         self.lib_pull_st.pack(fill="x", pady=(P(G.S1), 0))
 
+        # ---- 社区热门：按下载量的横向条形榜（hub_hot）
+        hot = RCard(f)
+        hot.pack(fill="x", pady=(P(G.S3), 0))
+        hh = tk.Frame(hot.inner, bg=C.CARD)
+        hh.pack(fill="x", pady=(0, P(G.S2)))
+        tk.Label(hh, text=tr("hot.title"), bg=C.CARD, fg=C.TEXT, font=F(17, "bold"),
+                 anchor="w").pack(side="left")
+        tk.Label(hh, text=tr("hot.sub"), bg=C.CARD, fg=C.TEXT3, font=F(12),
+                 anchor="w").pack(side="left", padx=(P(G.S2), 0))
+        self.btn(hh, tr("hot.refresh"), self._hot_refresh, "plain").pack(side="right")
+        self.hot_cv = tk.Canvas(hot.inner, bg=C.CARD, highlightthickness=0, height=P(56), width=1)
+        self.hot_cv.pack(fill="x")
+        self.hot_cv.bind("<Configure>", lambda e: self._hot_paint())
+        self.hot_data = None
+        self.hot_busy = False
+        self.hot_box = hot.inner
+
         self._lib_fill()
         self.lib_scan_local()
+        self._hot_refresh()
 
     def _lib_host_res(self):
         """从最近一次状态里取显存与内存总量（GiB）。没有就返回 None。"""
@@ -7873,6 +8103,29 @@ class App:
         self.svc_today_note = tk.Label(s3, text="", bg=C.CARD, fg=C.TEXT3, font=F(12), anchor="w")
         self.svc_today_note.pack(fill="x", pady=(P(G.S2), 0))
 
+        # 3b) 省钱统计：今日省下（大数字）+ 近 7 天柱状图 + 价格表编辑
+        s3b = section(tr("sav.title"), tr("sav.sub"))
+        sav_top = tk.Frame(s3b, bg=C.CARD)
+        sav_top.pack(fill="x")
+        self.sav_today = tk.Label(sav_top, text="0.00 " + tr("sav.unit"), bg=C.CARD,
+                                  fg=C.GREEN_T, font=F(28, "bold"), anchor="w")
+        self.sav_today.pack(side="left")
+        self.sav_meta = tk.Label(sav_top, text="", bg=C.CARD, fg=C.TEXT3, font=F(12),
+                                 anchor="w")
+        self.sav_meta.pack(side="left", padx=(P(G.S3), 0))
+        self.btn(sav_top, tr("sav.edit"), self._sav_edit, "plain").pack(side="right")
+        self.sav_cv = tk.Canvas(s3b, bg=C.CARD, highlightthickness=0, height=P(84), width=1)
+        self.sav_cv.pack(fill="x", pady=(P(G.S2), 0))
+        self.sav_cv.bind("<Configure>", lambda e: self._sav_paint())
+        self.sav_edit_box = tk.Frame(s3b, bg=C.CARD)
+        self.sav_edit_vis = False
+        self.sav_edit_in = tk.Text(s3b, height=9, width=1, bg=C.FILL, fg=C.TEXT,
+                                   font=F(11, mono=True), relief="flat", bd=0,
+                                   highlightthickness=0)
+        tk.Label(s3b, text=tr("sav.note", p=_tk_backend.prices_path()), bg=C.CARD,
+                 fg=C.TEXT3, font=F(11), anchor="w").pack(fill="x", pady=(P(G.S1), 0))
+        self._sav_recalc()
+
         # 4) 接入指南
         s4 = section(tr("svc.connect"))
         self.svc_urls = {}
@@ -8069,6 +8322,9 @@ class App:
         dn, da = lt.get("draft_n") or 0, lt.get("draft_n_accepted") or 0
         self.svc_kv["draft"].configure(
             text=(f"{round(da / dn * 100)}%  ({da}/{dn})" if (loaded and dn) else ("–" if loaded else ND)))
+
+        # 省钱统计（今日/7 天，依赖 self.mon）
+        self._sav_recalc()
 
         # 今日统计
         t = self._svc_today_stats()
@@ -8756,9 +9012,483 @@ class App:
         self.eng_files_box = tk.Frame(s3, bg=C.CARD)
         self.eng_files_box.pack(fill="x")
 
+        # 4) 占用预估（planner）：选一个 .basalt，按当前参数算三层预算。
+        #    图形化：三层横向堆叠条 + 每段图例 + 结论色带 + 两个可调旋钮。
+        sp, hp = section(tr("plan.title"), tr("plan.sub"))
+        self.plan_cv = tk.Canvas(sp, bg=C.CARD, highlightthickness=0, height=P(190), width=1)
+        self.plan_cv.pack(fill="x")
+        self.plan_cv.bind("<Configure>", lambda e: self._plan_paint())
+        pr = tk.Frame(sp, bg=C.CARD)
+        pr.pack(fill="x", pady=(P(G.S2), 0))
+        self.plan_model = tk.StringVar(value="")
+        self.plan_model_box = ttk.Combobox(pr, textvariable=self.plan_model, state="readonly",
+                                           font=F(13), width=44)
+        self.plan_model_box.pack(side="left")
+        self.plan_model_box.bind("<<ComboboxSelected>>", lambda e: self._plan_recalc())
+        self.plan_ctx = Slider(pr, 2, 512, 256, cmd=lambda v: self._plan_recalc(), w=230, h=42)
+        self.plan_ctx.pack(side="left", padx=(P(G.S3), 0))
+        self.plan_kv = Seg(pr, [("nvfp4", "nvfp4"), ("int8", "int8"), ("fp16", "fp16")],
+                           value="int8", cmd=lambda k: self._plan_recalc(), h=28, padx=10)
+        self.plan_kv.pack(side="left", padx=(P(G.S3), 0))
+        self.plan_note = tk.Label(pr, text=tr("plan.ctxUnit"), bg=C.CARD, fg=C.TEXT3, font=F(12))
+        self.plan_note.pack(side="left", padx=(P(G.S2), 0))
+        self.plan_verdict = tk.Label(sp, text="", bg=C.CARD, fg=C.TEXT2, font=F(13),
+                                     anchor="w", justify="left", wraplength=P(860))
+        self.plan_verdict.pack(fill="x", pady=(P(G.S2), 0))
+        self.plan_result = None
+        self._plan_sig = None
+
+        # 5) 环境自检：图形化清单（状态点 + 标题 + 细项 + 提示），后台跑 check_env
+        sc, hc = section(tr("chk.title"), tr("chk.sub"))
+        self.chk_cv = tk.Canvas(sc, bg=C.CARD, highlightthickness=0, height=P(60), width=1)
+        self.chk_cv.pack(fill="x")
+        self.chk_cv.bind("<Configure>", lambda e: self._chk_paint())
+        self.chk_res = None
+        self.btn(hc, tr("chk.rerun"), self._chk_rerun, "plain").pack(side="right")
+        self._chk_rerun()
+
         self.eng_load()
         self.eng_scan_models()
         self.eng_refresh()
+        self._plan_refresh_models()
+        # 自检卡建得比 _plan_refresh_models 早：选好模型后补看一次显存/内存
+        # 与模型体积的匹配（用实选的模型路径），否则 memory 项停在 info
+        path = self._plan_path()
+        if path:
+            self._chk_rerun()
+
+        # 6) 引擎版本：已装版本列表 + 上游最新 + 一键安装到新目录
+        #    （别人家的 engines.py 做的是「多版本并存、切换、删除」，这里只留
+        #    简洁的两件事：看得见装了哪些 / 装最新版并切过去）
+        sv, hv = section(tr("ev.title"), tr("ev.sub"))
+        self.ev_cv = tk.Canvas(sv, bg=C.CARD, highlightthickness=0, height=P(56), width=1)
+        self.ev_cv.pack(fill="x")
+        self.ev_cv.bind("<Configure>", lambda e: self._ev_paint())
+        self.btn(hv, tr("ev.rescan"), self._ev_rescan, "plain").pack(side="right")
+        self.ev_latest_lbl = tk.Label(sv, text="", bg=C.CARD, fg=C.TEXT2, font=F(12),
+                                      anchor="w", justify="left", wraplength=P(860))
+        self.ev_latest_lbl.pack(fill="x", pady=(P(G.S1), 0))
+        self.ev_btn_box = tk.Frame(sv, bg=C.CARD)
+        self.ev_btn_box.pack(fill="x", pady=(P(G.S2), 0))
+        self.ev_install_btn = Btn(sv, tr("ev.install", v="…"), self._ev_install, "primary", h=28)
+        self.ev_install_btn.pack(anchor="w", pady=(P(G.S2), 0))
+        self.ev_install_btn.pack_forget()   # 没有可装的版本时不占位
+        self.ev_ver = None                   # {"latest": "v0.9.0", ...}
+        self.ev_inst = None
+        self.ev_busy = False
+        self._ev_rescan()
+
+    # ---------- 占用预估（planner 图形化） ----------
+    # ---------- 环境自检（check_env 图形化） ----------
+    _CHK_COLORS = {"ok": None, "warn": None, "fail": None, "info": None}
+
+    def _chk_rerun(self):
+        """在后台线程跑 check_env；完成后回主线程重画。"""
+        cv = getattr(self, "chk_cv", None)
+        if cv is None or not App._alive(cv):
+            return
+        # 自检卡建得比 eng_load 早，先探一次引擎目录（只读磁盘，很快）
+        if not self.eng_engine_dir:
+            try:
+                self.eng_load()
+            except Exception:
+                pass
+        self._chk_paint()
+        settings = dict(self.settings or {})
+        settings.setdefault("port", self.settings.get("port") or 8080)
+        path = self._plan_path()
+        engine_dir = self.eng_engine_dir or ""
+        self._chk_busy = True
+
+        def work():
+            # 后台线程只做纯计算：绝不读 tk 变量（_plan_path 走 self.eng_files 可以，
+            # 但 _plan_model.get() 在非主线程会抛 main thread is not in main loop）
+            ed = engine_dir
+            if not ed:
+                try:
+                    _, ed, _ = self.eng_detect()
+                except Exception:
+                    ed = ""
+            s = dict(settings)
+            if ed:
+                s["engine_dir"] = ed
+            try:
+                res = _tk_backend.check_env(s, path)
+            except Exception as ex:
+                res = {"items": [], "summary": {"ok": 0, "total": 0}, "error": str(ex)}
+            self._ui(lambda: self._chk_done(res))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _chk_done(self, res):
+        self._chk_busy = False
+        self.chk_res = res
+        self._chk_paint()
+
+    def _chk_paint(self):
+        cv = getattr(self, "chk_cv", None)
+        if cv is None or not App._alive(cv):
+            return
+        cv.delete("all")
+        W = max(cv.winfo_width() / S if cv.winfo_width() > 1 else 760, 420)
+        g = SC(cv)
+        x0, x1 = 12, W - 12
+        res = self.chk_res
+        if not res:
+            cv.configure(height=P(44))
+            g.create_text(x0, 20, text=tr("chk.wait"), anchor="w", fill=C.TEXT3, font=F(13))
+            return
+        items = res.get("items") or []
+        if not items:
+            cv.configure(height=P(44))
+            g.create_text(x0, 20, text=(res.get("error") or tr("chk.wait")),
+                          anchor="w", fill=C.TEXT3, font=F(13))
+            return
+        st_color = {"ok": C.GREEN, "warn": C.ORANGE, "fail": C.RED, "info": C.TEXT3}
+        st_text = {"ok": C.GREEN_T, "warn": C.ORANGE_T, "fail": C.RED, "info": C.TEXT2}
+        # 右上角：通过数 / 总数 + 比例条
+        okc = sum(1 for i in items if i.get("status") == "ok")
+        total = len(items)
+        g.create_text(x1, 14, text="%d / %d" % (okc, total), anchor="e",
+                      fill=(C.GREEN_T if okc == total else C.ORANGE_T), font=F(12, "bold"))
+        y = 30
+        for it in items:
+            st = it.get("status") or "info"
+            col = st_color.get(st, C.TEXT3)
+            # 状态点（用 smooth 圆）
+            g.create_oval(x0, y + 3, x0 + 8, y + 11, fill=col, outline="")
+            g.create_text(x0 + 16, y + 6, text=it.get("title") or "", anchor="w",
+                          fill=C.TEXT, font=F(13, "bold"))
+            rtitle = tw(it.get("title") or "", 13, "bold")
+            g.create_text(x0 + 16 + rtitle + 12, y + 6, text=it.get("detail") or "",
+                          anchor="w", fill=st_text.get(st, C.TEXT2), font=F(12))
+            y += 22
+            hint = it.get("hint") or ""
+            if hint:
+                g.create_text(x0 + 24, y + 4, text=hint, anchor="w", fill=C.ORANGE_T, font=F(12))
+                y += 20
+        need = int(y + 6)
+        cv.configure(height=P(need), scrollregion=(0, 0, W, need))
+
+    # ---------- 引擎版本（已装列表 + 上游最新） ----------
+    def _ev_rescan(self):
+        """后台同时做两件事：扫描已装引擎目录 + 查上游最新版本。"""
+        cv = getattr(self, "ev_cv", None)
+        if cv is None or not App._alive(cv):
+            return
+        if getattr(self, "_ev_scanning", False):
+            return
+        self._ev_scanning = True
+        active = getattr(self, "eng_engine_dir", "") or ""
+        parents = []
+        try:
+            parents.append(os.path.dirname(active.rstrip("\\/")))
+        except Exception:
+            pass
+        for p in (os.path.join(APP_HOME, "engine"), os.path.join(os.path.expanduser("~"), "Basalt"),
+                  os.path.join(os.path.dirname(active), "engine")):
+            if p and p not in parents:
+                parents.append(p)
+        parents = [p for p in parents if p and os.path.isdir(p)]
+
+        def work():
+            try:
+                found = _tk_backend.engine_scan(parents, active=active)
+            except Exception:
+                found = []
+            try:
+                tag, ver = engine_latest_version()
+            except Exception:
+                tag, ver = None, None
+            self._ui(lambda: self._ev_done(found, tag, ver))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _ev_done(self, found, tag, ver):
+        self._ev_scanning = False
+        self.ev_inst = found or []
+        self.ev_ver = {"latest": tag, "ver": ver}
+        self._ev_paint()
+        # 上游版本文案
+        lbl = getattr(self, "ev_latest_lbl", None)
+        btn = getattr(self, "ev_install_btn", None)
+        if lbl is not None and App._alive(lbl):
+            cur = ""
+            try:
+                cur = engine_local_version(self.eng_engine_dir or "") or ""
+            except Exception:
+                cur = ""
+            if tag:
+                lbl.configure(text="%s：%s  ·  %s" % (tr("ev.latest"), tag,
+                                                     tr("ev.cur", v=cur or tr("ev.unknown"))))
+            else:
+                # 查不到上游时整行不印（那是每次开页都冒的噪声）；已装列表本身
+                # 已经能看，用户不需要看见「检查更新失败」这种与操作无关的字。
+                lbl.configure(text="")
+            if btn is not None and App._alive(btn):
+                same = False
+                try:
+                    same = bool(cur) and _ver_tuple(cur) >= _ver_tuple(tag or "")
+                except Exception:
+                    same = False
+                if tag and not same:
+                    btn.set_text(tr("ev.install", v=tag))
+                    btn.pack(anchor="w", pady=(P(G.S2), 0))
+                else:
+                    btn.pack_forget()
+
+    def _ev_use(self, path):
+        """把某个已装引擎设为当前（写 engine_dir 设置并重建检测）。"""
+        if not path or not os.path.isdir(path):
+            return
+        self.eng_engine_dir = path
+        self.engine_cwd = path
+        self._save({"engine_dir": path, "engine_cwd": path})
+        self.settings["engine_dir"] = path
+        self.settings["engine_cwd"] = path
+        self.eng_reload()
+        self._ev_rescan()
+        self._chk_rerun()
+        self._toast(tr("ev.active") + " → " + os.path.basename(path.rstrip("\\/")))
+
+    def _ev_install(self):
+        """下载并安装上游最新引擎到一个新目录（不覆盖现有版本）。"""
+        if getattr(self, "ev_busy", False):
+            return
+        tag = ((self.ev_ver or {}).get("latest") or "").strip()
+        if not tag:
+            return
+        ver = (self.ev_ver or {}).get("ver") or tag.lstrip("v")
+        btn = getattr(self, "ev_install_btn", None)
+        if btn is not None and App._alive(btn):
+            btn.set_text(tr("ev.installing", v=tag)); btn.set_enabled(False)
+        self.ev_busy = True
+        dest = os.path.join(engine_install_dir(), "basalt-" + tag)
+
+        def work():
+            try:
+                ok, msg, root = download_engine(tag, ver, dest)
+            except Exception as ex:
+                ok, msg, root = False, str(ex), None
+            self._ui(lambda: self._ev_install_done(ok, msg, root, tag))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _ev_install_done(self, ok, msg, root, tag):
+        self.ev_busy = False
+        btn = getattr(self, "ev_install_btn", None)
+        if btn is not None and App._alive(btn):
+            btn.set_enabled(True); btn.set_text(tr("ev.install", v=tag))
+        if ok:
+            self._toast(tr("ev.installedOk", v=tag))
+            self._ev_rescan()
+        else:
+            self._toast(tr("ev.installFail", e=(msg or "")[:120]))
+
+    def _ev_paint(self):
+        """画已装引擎列表：版本 / 大小 / 当前 / 最新 标记 + 每行一个「设为当前」。"""
+        cv = getattr(self, "ev_cv", None)
+        if cv is None or not App._alive(cv):
+            return
+        cv.delete("all")
+        W = max(cv.winfo_width() / S if cv.winfo_width() > 1 else 760, 420)
+        g = SC(cv)
+        x0, x1 = 12, W - 12
+        inst = getattr(self, "ev_inst", None) or []
+        if not inst:
+            cv.configure(height=P(40))
+            g.create_text(x0, 18, text=tr("ev.none"), anchor="w", fill=C.TEXT3, font=F(13))
+            return
+        y = 6
+        for it in inst:
+            ver = it.get("version") or "–"
+            name = it.get("name") or ""
+            size_mb = it.get("size_mb") or 0
+            g.create_text(x0, y + 4, text="v" + str(ver), anchor="w",
+                          fill=C.TEXT, font=F(14, "bold"))
+            g.create_text(x0 + 64, y + 4, text=name, anchor="w", fill=C.TEXT3, font=F(12))
+            if it.get("active"):
+                g.create_text(x0 + 64 + tw(name, 12) + 12, y + 4,
+                              text="● " + tr("ev.active"), anchor="w",
+                              fill=C.GREEN_T, font=F(12, "bold"))
+            elif it.get("newest"):
+                g.create_text(x0 + 64 + tw(name, 12) + 12, y + 4,
+                              text=tr("ev.newest"), anchor="w",
+                              fill=C.BLUE, font=F(12))
+            if size_mb:
+                g.create_text(x1 - 86, y + 4, text="%.0f MB" % size_mb, anchor="e",
+                              fill=C.TEXT3, font=F(12))
+            y += 26
+        # 每行的「设为当前」是控件，画在列表下面的行里由 pack 管理：
+        # 这里只负责文字行，按钮在 ev_cv 下方复用 _ev_paint_buttons
+        need = int(y + 4)
+        cv.configure(height=P(need), scrollregion=(0, 0, W, need))
+        self._ev_paint_buttons(inst)
+
+    def _ev_paint_buttons(self, inst):
+        """每行一个「设为当前」（只在非当前行上出现）。"""
+        box = getattr(self, "ev_btn_box", None)
+        if box is None or not App._alive(box):
+            return
+        for w in box.winfo_children():
+            w.destroy()
+        for it in inst:
+            if it.get("active"):
+                continue
+            path = it.get("path") or ""
+            b = Btn(box, tr("ev.use") + " · " + str(it.get("version") or "–"),
+                    lambda p=path: self._ev_use(p), "plain", h=26)
+            b.pack(side="left", padx=(0, P(G.S2)))
+
+    def _plan_refresh_models(self):
+        """把扫到的 .basalt 填进下拉框。"""
+        box = getattr(self, "plan_model_box", None)
+        if box is None or not self._alive(box):
+            return
+        # eng_scan_models 跑在后台线程，界面线程这里只读一次缓存
+        names = []
+        for f in (self.eng_files or []):
+            names.append(f.get("name") or "")
+        names = [n for n in names if n]
+        if not names:
+            # 还没扫完：用配置里已登记的模型路径兜底
+            try:
+                for m in ((self.eng_cfg or {}).get("models") or []):
+                    n = os.path.basename(str(m.get("model") or ""))
+                    if n.lower().endswith(".basalt"):
+                        names.append(n)
+            except Exception:
+                pass
+        if names and tuple(box.cget("values")) != tuple(names):
+            box.configure(values=names)
+        cur = self.plan_model.get()
+        if (not cur or cur not in names) and names:
+            self.plan_model.set(names[0])
+            self._plan_recalc()
+
+    def _plan_path(self):
+        name = (self.plan_model.get() or "").strip()
+        if not name:
+            return ""
+        for f in (self.eng_files or []):
+            if (f.get("name") or "").lower() == name.lower():
+                return f.get("path") or ""
+        base = self.eng_engine_dir or ""
+        cand = os.path.join(base, "models", name)
+        return cand if os.path.isfile(cand) else ""
+
+    def _plan_recalc(self):
+        """参数（上下文 / KV 精度）变化 → 后台重算 planner，结果回主线程重画。
+
+        重算走线程：plan() 会读 nvidia-smi 与内存状态，不能在 UI 线程做。
+        """
+        path = self._plan_path()
+        if not path:
+            self.plan_result = None
+            self._plan_sig = None
+            self._plan_paint()
+            return
+        ctx = int(self.plan_ctx.value) * 1024
+        kv = self.plan_kv.value
+        sig = (path, ctx, kv)
+        if sig == self._plan_sig:
+            return
+        self._plan_sig = sig
+        eng_cfg = self.eng_cfg or {}
+        e = eng_cfg.get("engine") or {}
+        opts = {
+            "ctx": ctx, "kv": kv,
+            "max_running": 1,
+            "vram_reserve_mib": int(e.get("vram-reserve-mib") or 1024),
+            "ram_reserve_mib": int(e.get("ram-reserve-mib") or 4096),
+            "expert_cache": "auto",
+            "engine_running": bool(self.engine_alive()),
+        }
+
+        def work():
+            try:
+                res = tk_plan(path, opts)
+            except Exception as ex:
+                res = {"ok": False, "error": str(ex)}
+            self._ui(lambda: self._plan_done(sig, res))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _plan_done(self, sig, res):
+        if sig != getattr(self, "_plan_sig", None):
+            return                    # 用户已经又拖了滑块，丢弃过期结果
+        self.plan_result = res
+        self._plan_paint()
+
+    def _plan_paint(self):
+        """画三层堆叠条（GPU / RAM / 磁盘）+ 图例 + 结论文字。"""
+        cv = getattr(self, "plan_cv", None)
+        if cv is None or not App._alive(cv):
+            return
+        cv.delete("all")
+        res = self.plan_result
+        if not res or not res.get("ok"):
+            cv.configure(height=P(56))
+            cv.create_text(12, 22, text=tr("plan.pick"), anchor="w", fill=C.TEXT3, font=F(13))
+            self.plan_verdict.configure(text="")
+            return
+        W = max(cv.winfo_width() / S if cv.winfo_width() > 1 else 760, 420)
+        g = SC(cv)
+        x0, x1 = 12, W - 12
+        y = 10
+        colors = {
+            "gpu":  [C.BLUE, C.TEAL, C.INDIGO, C.SEP2],
+            "ram":  [C.BLUE, C.TEAL, C.INDIGO, C.SEP2],
+            "disk": [C.ORANGE, C.TEAL],
+        }
+        for t in (res.get("tiers") or []):
+            key = t.get("key")
+            label = {"gpu": tr("plan.gpu"), "ram": tr("plan.ram"),
+                     "disk": tr("plan.disk")}.get(key, t.get("label"))
+            total = float(t.get("total_gib") or 0)
+            parts = t.get("parts") or []
+            cv.create_text(x0, y + 8, text=label, anchor="w", fill=C.TEXT, font=F(13, "bold"))
+            cv.create_text(x1, y + 8, anchor="e", fill=C.TEXT2, font=F(12),
+                           text="%s / %s GiB  ·  %s" % (num(t.get("used_gib"), 1), num(total, 1),
+                                                       tr("plan.used")))
+            by = y + 26
+            bar_w = x1 - x0
+            g.create_rectangle(x0, by, x1, by + 12, fill=C.FILL2, outline="")
+            cx = x0
+            denom = total if total > 0 else max(float(t.get("used_gib") or 0), 0.01)
+            seg_colors = colors.get(key, [C.BLUE])
+            for pi, p in enumerate(parts):
+                v = float(p.get("gib") or 0)
+                if v <= 0:
+                    continue
+                w = bar_w * min(v / denom, 1.0 - max(0.0, (cx - x0) / bar_w))
+                if w <= 0.5:
+                    continue
+                col = seg_colors[pi % len(seg_colors)]
+                g.create_rectangle(cx, by, cx + w - 1, by + 12, fill=col, outline="")
+                cx += w
+            # 图例（换行排列）
+            ly = by + 20
+            lx = x0
+            for pi, p in enumerate(parts):
+                col = seg_colors[pi % len(seg_colors)]
+                txt = "%s %.1f" % (p.get("label") or "", float(p.get("gib") or 0))
+                item_w = 13 + tw(txt, 12) + 22
+                if lx > x0 and lx + item_w - 22 > x1:
+                    lx = x0
+                    ly += 18
+                g.create_rectangle(lx, ly + 2, lx + 8, ly + 10, fill=col, outline="")
+                g.create_text(lx + 13, ly + 6, text=txt, anchor="w", fill=C.TEXT2, font=F(12))
+                lx += item_w
+            y = ly + 30
+        need = int(y + 8)
+        cv.configure(height=P(need), scrollregion=(0, 0, W, need))
+        v = res.get("verdict") or {}
+        lvl = v.get("level") or "ok"
+        col = {"ok": C.GREEN_T, "warn": C.ORANGE_T, "fail": C.RED}[lvl]
+        tips = "  ·  ".join(v.get("tips") or [])
+        txt = (v.get("title") or "") + " — " + (v.get("message") or "") + ("\n" + tips if tips else "")
+        self.plan_verdict.configure(text=txt, fg=col)
 
     def eng_browse(self):
         from tkinter import filedialog
@@ -12388,9 +13118,41 @@ class App:
                      anchor="e").pack(side="right")
             tk.Label(ctl3, text=tr("set.rec"), bg=C.CARD, fg=C.TEXT3, font=F(11),
                      anchor="e").pack(side="right", padx=(0, P(G.S2)))
+        # 推荐预设：匹配「模型 × 显存档」的实测预设（toolkit.recommend_suggest）。
+        # 图形化：标准值 / 实测值并排横条 + 一句预设说明；可以一键写进引擎配置。
+        _vg, _rg = 0.0, 0.0
+        try:
+            _gp0 = (_hw or {}).get("gpus") or []
+            _vg = sum((g.get("mem_total") or 0) for g in _gp0) / 1073741824.0
+            _rg = float((_hw or {}).get("ram_total") or 0) / 1073741824.0
+        except Exception:
+            pass
+        _mname = str(_cur_model.get("model") or "")
+        if not _mname:
+            try:
+                _mname = os.path.basename(self._plan_path() or "")
+            except Exception:
+                pass
+        _sgp = _tk_backend.recommend_suggest(_mname, _vg, _rg)
+        _srec = {}
+        if _sgp:
+            _srec = dict(_sgp)
+            _st = _sgp.get("settings") or {}
+            if "max_context" in _st:
+                _srec["max_context"] = _st["max_context"]
+            if "vram_reserve_mib" in _st:
+                _srec["vram_reserve_mib"] = _st["vram_reserve_mib"]
+            if "ram_reserve_mib" in _st:
+                _srec["ram_reserve_mib"] = _st["ram_reserve_mib"]
         _pr = tk.Frame(s6, bg=C.CARD)
         _pr.pack(fill="x", pady=(P(G.S1), 0))
-        self.btn(_pr, tr("set.applyRec"), lambda: self._apply_rec_params(_rec), "primary").pack(side="left")
+        self.btn(_pr, tr("set.applyRec"), lambda: self._apply_rec_params(_srec or _rec),
+                 "primary").pack(side="left")
+        self.preset_cv = tk.Canvas(s6, bg=C.CARD, highlightthickness=0, height=P(64), width=1)
+        self.preset_cv.pack(fill="x", pady=(P(G.S2), 0))
+        self.preset_data = _sgp
+        self.preset_cv.bind("<Configure>", lambda e: self._preset_paint())
+        self._preset_paint()
         tk.Label(s6, text=tr("set.recWhy"), bg=C.CARD, fg=C.TEXT3, font=F(11),
                  anchor="w", justify="left", wraplength=P(640)).pack(fill="x", pady=(P(G.S1), 0))
 
@@ -12545,6 +13307,226 @@ class App:
             self.pages["set"].lift()
         except Exception:
             pass
+
+    # ---------- 省钱统计（本地价格表 → 今日/7 天折成钱） ----------
+    def _sav_recalc(self):
+        """从 self.mon（请求记录）聚合；纯计算，直接调画图。"""
+        cv = getattr(self, "sav_cv", None)
+        if cv is None or not App._alive(cv):
+            return
+        try:
+            px = _tk_backend.load_prices()
+            res = _tk_backend.savings_daily(self.mon or [], px, 7)
+        except Exception:
+            res = {"today": {"money": 0.0, "tokens": 0, "reqs": 0}, "days": [],
+                   "total_money": 0.0}
+        self.sav_data = res
+        lbl = getattr(self, "sav_today", None)
+        if lbl is not None and App._alive(lbl):
+            lbl.configure(text="¥ %.2f" % float(res["today"]["money"]))
+        meta = getattr(self, "sav_meta", None)
+        if meta is not None and App._alive(meta):
+            t = res["today"]
+            if t.get("reqs"):
+                meta.configure(text="%s %s · %s %s" % (
+                    kt(t.get("tokens") or 0), tr("sav.tok"),
+                    t.get("reqs") or 0, tr("sav.reqs")))
+            else:
+                meta.configure(text=tr("sav.none"))
+        self._sav_paint()
+
+    def _sav_paint(self):
+        """近 7 天柱状图：每根柱子上方标金额；空柱给灰轨。"""
+        cv = getattr(self, "sav_cv", None)
+        if cv is None or not App._alive(cv):
+            return
+        cv.delete("all")
+        W = max(cv.winfo_width() / S if cv.winfo_width() > 1 else 640, 360)
+        g = SC(cv)
+        res = getattr(self, "sav_data", None) or {}
+        days = res.get("days") or []
+        if not days:
+            cv.configure(height=P(40))
+            g.create_text(12, 18, text=tr("sav.none"), anchor="w", fill=C.TEXT3, font=F(12))
+            return
+        x0, x1 = 12, W - 12
+        top = max((d.get("money") or 0) for d in days) or 1.0
+        base_y = 96
+        slot = (x1 - x0) / max(len(days), 1)
+        g.create_line(x0, base_y, x1, base_y, fill=C.SEP2)
+        for i, d in enumerate(days):
+            cx = x0 + slot * i + slot / 2
+            m = float(d.get("money") or 0)
+            h = (base_y - 28) * (m / top) if m else 2
+            bw = min(28, slot * 0.5)
+            if m:
+                g.create_rectangle(cx - bw / 2, base_y - h, cx + bw / 2, base_y - 1,
+                                   fill=C.GREEN, outline="")
+                g.create_text(cx, base_y - h - 8, text="¥%.2f" % m, anchor="s",
+                              fill=C.GREEN_T, font=F(10, "bold"))
+            else:
+                g.create_rectangle(cx - bw / 2, base_y - 2, cx + bw / 2, base_y - 1,
+                                   fill=C.FILL2, outline="")
+            lab = str(d.get("day") or "")[5:]
+            g.create_text(cx, base_y + 12, text=lab, anchor="n", fill=C.TEXT3, font=F(10))
+        cv.configure(height=P(118), scrollregion=(0, 0, W, 118))
+
+    def _sav_edit(self):
+        """在服务页里就地展开价格表编辑器（JSON，直接改）。"""
+        box = getattr(self, "sav_edit_box", None)
+        if box is None or not App._alive(box):
+            return
+        vis = getattr(self, "sav_edit_vis", False)
+        if vis:
+            box.pack_forget()
+            self.sav_edit_vis = False
+            return
+        for w in box.winfo_children():
+            w.destroy()
+        try:
+            data = json.dumps(_tk_backend.load_prices(), ensure_ascii=False, indent=2)
+        except Exception:
+            data = "{}"
+        self.sav_edit_in.delete("1.0", "end")
+        self.sav_edit_in.insert("1.0", data)
+        self.sav_edit_in.pack(fill="x")
+        row = tk.Frame(box, bg=C.CARD)
+        row.pack(fill="x", pady=(P(G.S2), 0))
+        self.btn(row, tr("sav.save"), self._sav_save, "primary").pack(side="left")
+        self.sav_edit_msg = tk.Label(row, text="", bg=C.CARD, fg=C.TEXT3, font=F(12),
+                                     anchor="w")
+        self.sav_edit_msg.pack(side="left", padx=(P(G.S2), 0))
+        box.pack(fill="x", pady=(P(G.S2), 0))
+        self.sav_edit_vis = True
+
+    def _sav_save(self):
+        """读编辑器里的 JSON 写回价格表并重算。"""
+        try:
+            txt = self.sav_edit_in.get("1.0", "end")
+            data = json.loads(txt)
+            if not isinstance(data, dict) or not isinstance(data.get("models"), dict):
+                raise ValueError("需要 {\"models\": {...}}")
+        except Exception as e:
+            try:
+                self.sav_edit_msg.configure(text=tr("sav.bad", e=str(e)[:80]), fg=C.RED)
+            except Exception:
+                pass
+            return
+        _tk_backend.save_prices(data)
+        try:
+            self.sav_edit_msg.configure(text=tr("sav.saved"), fg=C.GREEN_T)
+        except Exception:
+            pass
+        self._sav_recalc()
+
+    # ---------- 社区热门（hub_hot 横向条形榜） ----------
+    def _hot_refresh(self):
+        if getattr(self, "hot_busy", False):
+            return
+        self.hot_busy = True
+        self._hot_paint()
+
+        def work():
+            try:
+                res = _tk_backend.hub_hot("", "huggingface", 8)
+            except Exception as ex:
+                res = {"ok": False, "items": [], "error": str(ex)}
+            self._ui(lambda: self._hot_done(res))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _hot_done(self, res):
+        self.hot_busy = False
+        self.hot_data = res or {}
+        self._hot_paint()
+
+    def _hot_paint(self):
+        """名次 + 名称 + 下载量横条。数据没回来时只画一行占位。"""
+        cv = getattr(self, "hot_cv", None)
+        if cv is None or not App._alive(cv):
+            return
+        cv.delete("all")
+        W = max(cv.winfo_width() / S if cv.winfo_width() > 1 else 760, 420)
+        g = SC(cv)
+        x0, x1 = 12, W - 12
+        res = getattr(self, "hot_data", None)
+        if res is None or (self.hot_busy and not res.get("items")):
+            cv.configure(height=P(34))
+            g.create_text(x0, 14, text=(tr("hot.loading") if self.hot_busy else tr("hot.none")),
+                          anchor="w", fill=C.TEXT3, font=F(12))
+            return
+        items = res.get("items") or []
+        if not items:
+            cv.configure(height=P(34))
+            g.create_text(x0, 14, text=tr("hot.off"), anchor="w", fill=C.TEXT3, font=F(12))
+            return
+        top = max((it.get("downloads") or 0) for it in items) or 1
+        y = 4
+        for i, it in enumerate(items):
+            dl = int(it.get("downloads") or 0)
+            # 名次
+            g.create_text(x0 + 12, y + 8, text=str(i + 1), anchor="center",
+                          fill=C.TEXT3, font=F(12, "bold"))
+            # 名称
+            nm = it.get("name") or ""
+            g.create_text(x0 + 26, y + 8, text=nm, anchor="w", fill=C.TEXT, font=F(13))
+            nw = tw(nm, 13)
+            # 横条（最长 320）
+            bx = x0 + 26 + nw + 14
+            bw = max(40, min(320, W - bx - 110))
+            g.create_rectangle(bx, y + 2, bx + bw, y + 14, fill=C.FILL2, outline="")
+            g.create_rectangle(bx, y + 2, bx + bw * (dl / top), y + 14,
+                               fill=C.BLUE, outline="")
+            g.create_text(x1, y + 8, anchor="e", fill=C.TEXT2, font=F(11),
+                          text="%s · %s" % (num(dl), tr("hot.dl")))
+            y += 26
+        need = int(y + 4)
+        cv.configure(height=P(need), scrollregion=(0, 0, W, need))
+
+    def _preset_paint(self):
+        """推荐预设的实测指标条（decode / prompt / ttft 对比基线）。"""
+        cv = getattr(self, "preset_cv", None)
+        if cv is None or not App._alive(cv):
+            return
+        cv.delete("all")
+        W = max(cv.winfo_width() / S if cv.winfo_width() > 1 else 640, 360)
+        g = SC(cv)
+        data = getattr(self, "preset_data", None)
+        if not data:
+            cv.configure(height=P(34))
+            g.create_text(12, 14, text=tr("set.presetNone"), anchor="w",
+                          fill=C.TEXT3, font=F(12))
+            return
+        meas = data.get("measured") or {}
+        base = data.get("measured") or {}
+        pairs = (("decode_tps", "baseline_decode_tps", "set.presetDecode", " tok/s"),
+                 ("prompt_tps", "baseline_prompt_tps", "set.presetPrompt", " tok/s"),
+                 ("ttft_ms", "baseline_ttft_ms", "set.presetTtft", " ms"))
+        g.create_text(12, 8, text=data.get("label") or "", anchor="w",
+                      fill=C.TEXT, font=F(13, "bold"))
+        g.create_text(12, 8 + 18, text=(data.get("note") or ""), anchor="w",
+                      fill=C.TEXT3, font=F(11))
+        y = 52
+        for curk, basek, trk, unit in pairs:
+            v = float(meas.get(curk) or 0)
+            bv = float(base.get(basek) or 0)
+            vmax = max(v, bv, 1e-9)
+            bar_w = W - 190
+            x0 = 150
+            g.create_text(12, y + 8, text=tr(trk), anchor="w", fill=C.TEXT2, font=F(12))
+            # 基线条（灰）在上，实测条（蓝）在下
+            g.create_rectangle(x0, y + 1, x0 + bar_w, y + 8, fill=C.FILL2, outline="")
+            if bv:
+                g.create_rectangle(x0, y + 1, x0 + bar_w * (bv / vmax), y + 8,
+                                   fill=C.SEP2, outline="")
+            g.create_rectangle(x0, y + 11, x0 + bar_w * (v / vmax), y + 20,
+                               fill=C.BLUE, outline="")
+            g.create_text(W - 12, y + 5, anchor="e", fill=C.TEXT2, font=F(11),
+                          text="%s%s  ·  %s %s%s" % (num(v, 0), unit, tr("set.presetBase"),
+                                                    num(bv, 0), unit))
+            y += 26
+        need = int(y + 6)
+        cv.configure(height=P(need), scrollregion=(0, 0, W, need))
 
     def _toast(self, msg, ms=2200):
         """轻提示：底部浮一层，2 秒后自动消失。"""
@@ -13260,7 +14242,19 @@ class App:
             (tr("ov.k.vramFree"), mib(eng.get("vram_free_mib"))),
             (tr("ov.k.upstream"), self.up.base),
         ]
+        # 今日省下：与「服务」页的省钱统计同源（同一份 self.mon + 本地价格表），
+        # 概览只显示这一格，不重复算图。
+        _sav_txt = "–"
+        try:
+            _sv = _tk_backend.savings_daily(self.mon or [], None, 1)
+            _m = float((_sv.get("today") or {}).get("money") or 0)
+            # 没有请求时留「–」而不是 ¥0.00：0 是一个具体数值，会被读成
+            # 「今天确实花了 0」，实际是还没有记录。
+            _sav_txt = ("¥%.2f" % _m) if _m > 0 else "–"
+        except Exception:
+            pass
         trows = [
+            (tr("sav.title"), _sav_txt),
             (tr("ov.t.requests"), tt.get("requests", "–")),
             (tr("ov.t.prompt"), f"{kt(tt.get('prompt'))} tok" if tt.get("prompt") is not None else "–"),
             (tr("ov.t.reuse"), f"{round((tt.get('reused') or 0) / tt['prompt'] * 100)}%"
