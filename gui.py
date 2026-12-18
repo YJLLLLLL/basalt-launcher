@@ -1,0 +1,14153 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""Basalt 启动器：原生桌面窗口，图形化展示并操作远程 Basalt 推理引擎。
+
+不启动 HTTP 服务，不跳浏览器。数据由后台线程从引擎 SSE 流读取，
+主线程用 tkinter Canvas 自绘图表（折线、环形、柱状、进度条、专家热力图）。
+
+用法：
+    python gui.py                                   # 用配置或默认 127.0.0.1:8080
+    python gui.py --upstream http://127.0.0.1:8080  # 在引擎本机运行
+    python gui.py --api-key XXX
+    python gui.py --lang en
+    python gui.py --slots 6                         # 期望的并发槽位数
+    python gui.py --config .\basalt-launcher.json   # 指定配置文件
+"""
+import argparse
+import ctypes
+import ctypes.wintypes as wintypes
+import json
+import math
+import os
+import queue
+import re
+import subprocess
+import sys
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+import webbrowser
+
+# 版本号的唯一来源。
+# basalt-gui.spec 会从这个变量读出来注入 exe 的文件属性（右键 → 属性 → 详细信息），
+# 界面顶栏也显示它。改版本只改这一处，别在别处再写死一个字符串。
+APP_VERSION = "1.1.5"
+
+# PyInstaller 打包后 Tcl/Tk 脚本库被放到 _tcl_data / _tk_data，需在导入 tkinter 前指路
+if getattr(sys, "frozen", False):
+    _base = getattr(sys, "_MEIPASS", os.path.dirname(sys.executable))
+    _tcl = os.path.join(_base, "_tcl_data")
+    _tk = os.path.join(_base, "_tk_data")
+    if os.path.isdir(_tcl):
+        os.environ["TCL_LIBRARY"] = _tcl
+    if os.path.isdir(_tk):
+        os.environ["TK_LIBRARY"] = _tk
+
+import tkinter as tk
+from tkinter import ttk
+import tkinter.font as tkfont
+import tkinter.messagebox as mb
+
+
+# ---------------------------------------------------------------- DPI
+def _enable_dpi_awareness():
+    """声明 Per-Monitor DPI Aware。
+
+    进程若不声明，Windows 会把窗口当位图整体放大（150% 缩放下放大 1.5 倍），
+    文字和线条全部发虚——界面"像从网页截图弄过来的"就是这个原因。
+    必须在创建 Tk 根窗口之前调用。
+    """
+    if sys.platform != "win32":
+        return
+    try:
+        ctypes.windll.shcore.SetProcessDpiAwareness(2)   # PROCESS_PER_MONITOR_DPI_AWARE
+        return
+    except Exception:
+        pass
+    try:
+        ctypes.windll.user32.SetProcessDPIAware()
+    except Exception:
+        pass
+
+
+_enable_dpi_awareness()
+
+S = 1.0   # 逻辑像素（按 96 dpi 设计）→ 物理像素的系数，main() 里按实际 DPI 赋值
+
+
+def P(v):
+    """逻辑像素 → 物理像素整数。"""
+    return int(round(v * S))
+
+
+# 滚动容器内层相对画布右侧留出的空隙（逻辑像素）。
+# 8 够让卡片右边框、按钮右缘完整可见，又不会明显浪费横向空间。
+_SCROLL_GUTTER = 8
+
+
+# ---------------------------------------------------------------- 配置
+# 优先级：命令行 > 环境变量 > 配置文件 > 内置默认。
+# 配置文件按顺序查找：程序所在目录的 basalt-launcher.json → ~/.basalt-launcher.json
+# 仓库里只放 config.example.json；真实配置（含密钥）不要提交。
+#
+# 打包成 onefile exe 后 sys.executable 指向 dist\basalt-launcher.exe，
+# 配置却放在仓库根目录 —— 只看 exe 同目录会读不到 api_key，界面就报
+# "无法连接"而 curl 明明 200。所以 frozen 时要同时看 exe 所在目录与它的上一级。
+if getattr(sys, "frozen", False):
+    _EXE_DIR = os.path.dirname(sys.executable)
+    APP_HOME = _EXE_DIR
+    _CFG_DIRS = [_EXE_DIR, os.path.dirname(_EXE_DIR)]
+else:
+    APP_HOME = os.path.dirname(os.path.abspath(__file__))
+    _CFG_DIRS = [APP_HOME]
+CFG_CANDIDATES = [os.path.join(d, "basalt-launcher.json") for d in _CFG_DIRS]
+CFG_LOCAL = CFG_CANDIDATES[0]
+CFG_USER = os.path.join(os.path.expanduser("~"), ".basalt-launcher.json")
+
+DEFAULTS = {
+    "upstream": "http://127.0.0.1:8080",   # 引擎地址，本机默认端口 8080
+    "api_key": "",                          # 引擎若开启鉴权才需要
+    # 界面语言。默认英文：本软件随引擎发布，使用者不限语种，
+    # 首次打开给英文更通用；中文可在顶栏切换，选择会写回配置。
+    "lang": "en",
+    "slots": 3,                             # 期望的并发槽位数（引擎 --max-running）
+    "models": [],                           # 手工补充的模型 ID（引擎 /v1/models 之外的）
+    "bench": None,                          # 上次基准结果
+    # 引擎启停（可选）。只有引擎和启动器跑在同一台机器时才有意义；
+    # 留空则启动器只做客户端，不碰引擎进程。
+    "engine_cmd": "",                       # 启动引擎的命令，例如 bash /opt/basalt/start.sh
+    "engine_cwd": "",                       # 命令的工作目录，留空用当前目录
+    "engine_stop_cmd": "",                  # 停止命令；留空则直接结束启动器拉起的进程
+    "engine_config": "",                    # basalt_config.json 路径；留空则自动探测
+    "models_dir": "",                       # 模型文件目录；留空则扫配置同目录与 models/
+    "watchdog_stop_cmd": "",                # 停掉自动拉起引擎的守护脚本（改配置重启前必须先停）
+    "watchdog_start_cmd": "",               # 恢复守护脚本
+    # 点窗口 × 时的行为。ask = 每次询问（默认）；exit = 退出并停掉本程序启动的引擎；
+    # hide = 只隐藏窗口，引擎继续在后台跑。用户勾过"不再提示"后写这里。
+    "close_action": "ask",
+    # ---- 设置页（外观 / 窗口与启动）----
+    "theme": "light",                 # light | dark
+    "autostart": False,               # 开机自启（写入 HKCU Run）
+    "auto_model": "",                 # 开机自启后自动运行的模型（别名），留空不自动
+}
+ENV_KEYS = {
+    "upstream": "BASALT_UPSTREAM",
+    "api_key": "BASALT_API_KEY",
+    "lang": "BASALT_LANG",
+    "slots": "BASALT_SLOTS",
+    "engine_cmd": "BASALT_ENGINE_CMD",
+    "engine_cwd": "BASALT_ENGINE_CWD",
+    "engine_stop_cmd": "BASALT_ENGINE_STOP_CMD",
+    "engine_config": "BASALT_ENGINE_CONFIG",
+    "models_dir": "BASALT_MODELS_DIR",
+    "watchdog_stop_cmd": "BASALT_WATCHDOG_STOP_CMD",
+    "watchdog_start_cmd": "BASALT_WATCHDOG_START_CMD",
+}
+def _autostart_apply(on, exe=None):
+    """开机自启：写当前用户注册表 Run 键（HKCU，不需要管理员）。"""
+    try:
+        import winreg
+        exe = exe or sys.executable
+        if getattr(sys, "frozen", False):
+            cmd = '"%s"' % exe
+        else:
+            cmd = '"%s" "%s"' % (exe, os.path.abspath(sys.argv[0]))
+        key = winreg.OpenKey(winreg.HKEY_CURRENT_USER,
+                             r"Software\Microsoft\Windows\CurrentVersion\Run",
+                             0, winreg.KEY_SET_VALUE)
+        try:
+            if on:
+                winreg.SetValueEx(key, "BasaltLauncher", 0, winreg.REG_SZ, cmd)
+            else:
+                try:
+                    winreg.DeleteValue(key, "BasaltLauncher")
+                except FileNotFoundError:
+                    pass
+        finally:
+            winreg.CloseKey(key)
+        return True
+    except Exception:
+        return False
+
+
+def _autostart_get():
+    try:
+        import winreg
+        key = winreg.OpenKey(winreg.HKEY_CURRENT_USER,
+                             r"Software\Microsoft\Windows\CurrentVersion\Run",
+                             0, winreg.KEY_READ)
+        try:
+            v, _t = winreg.QueryValueEx(key, "BasaltLauncher")
+            return bool(v)
+        finally:
+            winreg.CloseKey(key)
+    except Exception:
+        return False
+
+
+SLOTS_MIN, SLOTS_MAX = 1, 64                # 引擎 --max-running 的取值范围
+
+LANG = "en"
+_CFG = {}                                   # 当前生效的配置文件内容
+_CFG_PATH = None                            # 实际读到的配置文件路径
+
+
+def load_cfg(path=None):
+    """读配置文件，返回 (内容, 路径)。找不到或损坏时返回 ({}, None)。
+
+    多份候选时按重要字段打分，取最完整的那份，而不是"先遇到就用"。
+    原因：exe 可能把一个只含 {"slots":3} 的残缺文件留在 ~ 下，
+    先命中的话 upstream/api_key 全丢，界面会恒报"无法连接"。
+    """
+    cands = [path] if path else (CFG_CANDIDATES + [CFG_USER])
+    best, best_path, best_score = {}, None, -1
+    for p in cands:
+        if not p or not os.path.isfile(p):
+            continue
+        try:
+            with open(p, encoding="utf-8") as f:
+                d = json.load(f)
+        except Exception:
+            continue
+        if not isinstance(d, dict):
+            continue
+        score = sum(1 for k in ("upstream", "api_key", "engine_cwd", "engine_config")
+                    if d.get(k) not in (None, ""))
+        if score > best_score:
+            best, best_path, best_score = d, p, score
+    return best, best_path
+
+
+def save_cfg(d, path=None):
+    """原子写入配置文件，成功返回 True。"""
+    global _CFG, _CFG_PATH
+    path = path or _CFG_PATH or CFG_USER
+    try:
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(d, f, ensure_ascii=False, indent=2)
+        os.replace(tmp, path)
+        _CFG, _CFG_PATH = d, path
+        return True
+    except Exception:
+        return False
+
+
+def clamp_slots(v, default=DEFAULTS["slots"]):
+    """槽位数收敛到引擎允许的范围。"""
+    try:
+        n = int(str(v).strip())
+    except (TypeError, ValueError):
+        return default
+    return max(SLOTS_MIN, min(SLOTS_MAX, n))
+
+
+# ---- 进程探测（只读，无需管理员）------------------------------------------
+class _PE32W(ctypes.Structure):
+    _fields_ = [
+        ("dwSize", wintypes.DWORD), ("cntUsage", wintypes.DWORD),
+        ("th32ProcessID", wintypes.DWORD), ("th32DefaultHeapID", ctypes.c_size_t),
+        ("th32ModuleID", wintypes.DWORD), ("cntThreads", wintypes.DWORD),
+        ("th32ParentProcessID", wintypes.DWORD), ("pcPriClassBase", ctypes.c_long),
+        ("dwFlags", wintypes.DWORD), ("szExeFile", wintypes.WCHAR * 260),
+    ]
+
+
+def _iter_pids():
+    """枚举 (pid, exe) 列表。必须用 Process32NextW 步进，否则死循环。"""
+    try:
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+        k32.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
+        snap = k32.CreateToolhelp32Snapshot(0x00000002, 0)
+        if not snap or snap == wintypes.HANDLE(-1).value:
+            return []
+        out = []
+        try:
+            pe = _PE32W()
+            pe.dwSize = ctypes.sizeof(pe)
+            first = k32.Process32FirstW
+            first.argtypes = [wintypes.HANDLE, ctypes.POINTER(_PE32W)]
+            first.restype = wintypes.BOOL
+            nxt = k32.Process32NextW
+            nxt.argtypes = [wintypes.HANDLE, ctypes.POINTER(_PE32W)]
+            nxt.restype = wintypes.BOOL
+            ok = first(snap, ctypes.byref(pe))
+            guard = 0
+            while ok and guard < 4000:
+                guard += 1
+                out.append((int(pe.th32ProcessID), pe.szExeFile))
+                ok = nxt(snap, ctypes.byref(pe))
+        except Exception:
+            pass
+        finally:
+            k32.CloseHandle(snap)
+        return out
+    except Exception:
+        return []
+
+
+def _cmdline_of(pid):
+    """读某 PID 命令行；失败返回空串。64 位系统走 PEB 兜底。"""
+    try:
+        ntdll = ctypes.WinDLL("ntdll")
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.OpenProcess.restype = wintypes.HANDLE
+        k32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        k32.ReadProcessMemory.argtypes = [wintypes.HANDLE, ctypes.c_void_p,
+                                          ctypes.c_void_p, ctypes.c_size_t,
+                                          ctypes.POINTER(ctypes.c_size_t)]
+        k32.ReadProcessMemory.restype = wintypes.BOOL
+        h = k32.OpenProcess(0x1000 | 0x0010, False, int(pid))
+        if not h:
+            return ""
+        try:
+            buf = ctypes.create_string_buffer(16)
+            ret = ctypes.c_ulong(0)
+            st = ntdll.NtQueryInformationProcess(
+                wintypes.HANDLE(h), 60, buf, 16, ctypes.byref(ret))
+            if st == 0:
+                ptr = ctypes.cast(buf, ctypes.POINTER(ctypes.c_void_p)).contents.value
+                if ptr:
+                    n = ctypes.cast(ptr, ctypes.POINTER(ctypes.c_uint16))[0] // 2
+                    return ctypes.wstring_at(ptr + 2, n)
+
+            class _PBI(ctypes.Structure):
+                _fields_ = [("Reserved1", ctypes.c_void_p),
+                            ("PebBaseAddress", ctypes.c_void_p),
+                            ("Reserved2", ctypes.c_void_p * 2),
+                            ("UniqueProcessId", ctypes.c_void_p),
+                            ("Reserved3", ctypes.c_void_p)]
+
+            class _USD(ctypes.Structure):
+                _fields_ = [("Length", ctypes.c_ushort), ("MaximumLength", ctypes.c_ushort),
+                            ("Buffer", ctypes.c_void_p)]
+
+            pbi = _PBI()
+            if ntdll.NtQueryInformationProcess(
+                    wintypes.HANDLE(h), 0, ctypes.byref(pbi),
+                    ctypes.sizeof(pbi), ctypes.byref(ret)) != 0:
+                return ""
+            peb = pbi.PebBaseAddress
+            if not peb:
+                return ""
+
+            def _rd(addr, size):
+                out = ctypes.create_string_buffer(size)
+                n = ctypes.c_size_t(0)
+                ok = k32.ReadProcessMemory(wintypes.HANDLE(h), ctypes.c_void_p(addr),
+                                           out, size, ctypes.byref(n))
+                return out.raw if ok and n.value == size else None
+
+            for off in (0x20, 0x10):
+                raw = _rd(peb + off, ctypes.sizeof(ctypes.c_void_p))
+                if not raw:
+                    continue
+                param = ctypes.c_void_p.from_buffer_copy(raw).value
+                if not param:
+                    continue
+                raw2 = _rd(param + 0x70, ctypes.sizeof(_USD))
+                if not raw2:
+                    continue
+                usd = _USD.from_buffer_copy(raw2)
+                if not usd.Buffer or usd.Length == 0:
+                    continue
+                data = _rd(usd.Buffer, usd.Length)
+                if data:
+                    return data.decode("utf-16-le", "replace")
+            return ""
+        finally:
+            k32.CloseHandle(h)
+    except Exception:
+        return ""
+
+
+def _looks_like_wd(cmd):
+    lc = (cmd or "").lower()
+    if "keep_serve.py" not in lc:
+        return False
+    if "get-ciminstance" in lc or "sys.path" in lc or "ctypes" in lc:
+        return False
+    return ("keep_serve.py" in lc.replace("\\", "/"))
+
+
+def _wd_pids():
+    """返回正在跑的守护进程 PID 列表。"""
+    me = os.getpid()
+    out = []
+    for pid, name in _iter_pids():
+        if pid == me:
+            continue
+        if "python" not in (name or "").lower():
+            continue
+        try:
+            if _looks_like_wd(_cmdline_of(pid)):
+                out.append(pid)
+        except Exception:
+            continue
+    return out
+
+
+def _eng_pids():
+    return [p for p, n in _iter_pids() if (n or "").lower() == "basalt.exe"]
+
+
+def _kill_pid(pid):
+    try:
+        r = subprocess.run(["taskkill", "/PID", str(pid), "/F", "/T"],
+                           capture_output=True, timeout=20)
+        return r.returncode == 0
+    except Exception:
+        return False
+
+
+def footprint_estimate(M=None, settings=None):
+    """返回 (vram_used, vram_total, ram_used, ram_total, disk_used, disk_total) 字节，
+    全部缺失则返回 None。数据全来自本机读数与 /metrics，不联网、不起子进程。
+    """
+    hw = (M or {}).get("hardware") or {}
+    eng = (M or {}).get("engine") or {}
+    out = {}
+    gpus = hw.get("gpus") or []
+    if gpus:
+        g = gpus[0]
+        out["vram_used"] = g.get("mem_used") or 0
+        out["vram_total"] = g.get("mem_total") or 0
+    if hw.get("ram_total"):
+        out["ram_used"] = hw.get("ram_used") or 0
+        out["ram_total"] = hw.get("ram_total") or 0
+    # 硬盘：模型目录所在盘的空闲
+    d = (settings or {}).get("models_dir") or ""
+    if not d:
+        # 没配 models_dir 时退回到引擎配置所在盘（模型文件通常与它同盘）
+        d = (settings or {}).get("engine_config") or (settings or {}).get("engine_cwd") or ""
+    if d:
+        try:
+            import shutil as _sh
+            _p = os.path.splitdrive(os.path.abspath(d))[0] or os.path.abspath(d)
+            u = _sh.disk_usage(_p)
+            out["disk_used"] = u.used
+            out["disk_total"] = u.total
+        except Exception:
+            pass
+    if not out:
+        return None
+    return out
+
+
+
+def recommend_params(M=None, settings=None):
+    """按本机硬件写推荐引擎参数。返回 dict（缺项为 None）。
+
+    依据（来自既有 fit_verdict 的同一套锚点）：
+      · 显存总量 - 2.5 GiB（KV 下限）= 可用于专家的显存
+      · 内存总量 - 6 GiB（运行时下限）= 可用于专家常驻的内存
+      · 预留：显存留 1 GiB（桌面+驱动），内存留 4 GiB（系统+其他程序）
+      · 上下文：按显存能放下的 KV 给，上限 512k（引擎能接受的常见上限）
+    """
+    hw = (M or {}).get("hardware") or {}
+    out = {"vram_reserve_mib": 1024, "ram_reserve_mib": 4096,
+           "resident_gib": 4, "max_context": 524288}
+    gpus = hw.get("gpus") or []
+    if gpus:
+        vt = (gpus[0].get("mem_total") or 0) / 1073741824.0
+        if vt:
+            # 预留 1 GiB，向上取整到 256 MiB 的倍数
+            out["vram_reserve_mib"] = int(max(512, min(4096, round(vt * 0.08) * 1024 // 256 * 256)))
+            # 显存能放专家的 GiB（扣掉 KV 下限 2.5 与预留）
+            for_exp = max(0.0, vt - _VRAM_FLOOR["kv_min"] - (out["vram_reserve_mib"] / 1024.0))
+            out["resident_gib"] = max(1, min(64, int(round(for_exp))))
+    rt = hw.get("ram_total") or 0
+    if rt:
+        rgi = rt / 1073741824.0
+        out["ram_reserve_mib"] = int(max(1024, min(16384, round(rgi * 0.12) * 1024 // 256 * 256)))
+    # 上下文：显存够就 512k，否则按比例缩到 256k / 128k
+    vt2 = 0.0
+    if gpus:
+        vt2 = (gpus[0].get("mem_total") or 0) / 1073741824.0
+    if vt2 and vt2 < 8:
+        out["max_context"] = 131072
+    elif vt2 and vt2 < 11:
+        out["max_context"] = 262144
+    return out
+
+
+
+def resolve_settings(cli, config_path=None):
+    """合并四层来源，返回 (设置, 来源)。cli 为 dict（argparse 的 vars()）。"""
+    global _CFG, _CFG_PATH
+    _CFG, _CFG_PATH = load_cfg(config_path)
+    out, src = {}, {}
+    for key, default in DEFAULTS.items():
+        val = cli.get(key)
+        env = os.environ.get(ENV_KEYS.get(key, ""), "").strip()
+        if val not in (None, ""):
+            out[key], src[key] = val, "cli"
+        elif env:
+            out[key], src[key] = env, "env"
+        elif key in _CFG and _CFG[key] not in (None, ""):
+            out[key], src[key] = _CFG[key], "config"
+        else:
+            out[key], src[key] = default, "default"
+    out["slots"] = clamp_slots(out["slots"])
+    if out["lang"] not in ("zh", "en"):
+        out["lang"] = DEFAULTS["lang"]      # 非法值回落到默认语言，不写死
+    if out.get("close_action") not in ("ask", "exit", "hide"):
+        out["close_action"] = "ask"
+    if out.get("theme") not in ("light", "dark"):
+        out["theme"] = "light"
+    if not isinstance(out.get("models"), list):
+        out["models"] = []
+    return out, src
+
+
+# ---------------------------------------------------------------- 文案（中 / 英）
+# 术语尽量沿用引擎自带控制台 i18n 的官方译法
+STR = {
+    "app.title": ("Basalt 启动器", "Basalt Launcher"),
+    # ---- 连接设置 ----
+    "conn.title": ("连接设置", "Connection"),
+    "conn.sub": ("填写引擎地址与 API 密钥。指向本机时本程序可直接管理引擎进程；"
+                 "指向其他机器时以客户端方式连接，只使用它的 HTTP 接口。",
+                 "Enter the engine address and API key. A loopback address lets this "
+                 "application manage the engine process; any other address connects as a "
+                 "client over the HTTP API only."),
+    "nav.modelsOnly": ("模型", "Models"),
+    "conn.url": ("引擎地址", "Engine address"),
+    "conn.key": ("API 密钥", "API key"),
+    "conn.test": ("测试连接", "Test"),
+    "conn.save": ("保存", "Save"),
+    "conn.testing": ("正在连接…", "Connecting…"),
+    "conn.testOk": ("连接成功。", "Connected."),
+    "conn.testFail": ("无法连接：{e}", "Could not connect: {e}"),
+    "conn.badUrl": ("请填写引擎地址。", "Enter an engine address."),
+    "conn.saved": ("已保存。重启程序后完全生效。", "Saved. Restart to apply in full."),
+    "btn.conn": ("连接", "Connection"),
+    # ---- 首次运行向导 ----
+    "wiz.title": ("首次设置", "First-run setup"),
+    "wiz.cancel": ("取消", "Cancel"),
+    "wiz.next": ("继续", "Continue"),
+    "wiz.done": ("完成", "Done"),
+    "wiz.reading": ("正在读取本机硬件…", "Reading local hardware…"),
+
+    # 角色选择必须排在最前：本机部署还是连接已有引擎，是两种完全不同的用法。
+    # 不先问就默认本机，等于替用户做了决定 —— 客户端用户会被迫看一遍安装引擎。
+    "wiz.roleTitle": ("打算怎么使用？", "How will you use this?"),
+    "wiz.roleSub": ("这一步决定后面要做什么。两种选择随时都能在窗口里改回来。",
+                    "This decides the setup steps. You can switch between them at any time."),
+    "wiz.roleLocal": ("在这台机器上部署引擎", "Run the engine on this machine"),
+    "wiz.roleLocalWhy": ("自己装引擎和模型，直接在本机推理。会读本机硬件，告诉你大概能跑多快。",
+                         "Install the engine and models here and run inference locally. "
+                         "Your hardware is checked so you know what to expect."),
+    "wiz.roleClient": ("连接已有的引擎", "Connect to an existing engine"),
+    "wiz.roleClientWhy": ("引擎在另一台机器上（局域网或公网）。只需要填地址和密钥，不装任何东西。",
+                          "The engine runs on another machine, on the LAN or the internet. "
+                          "Only an address and key are needed; nothing is installed."),
+    "wiz.roleGo": ("继续", "Continue"),
+    "wiz.rolePick": ("请先选择一种用法。", "Choose one of the options first."),
+    "wiz.roleBack": ("返回", "Back"),
+    "wiz.clientSub": ("引擎地址由部署方提供；填入后即可使用全部功能。",
+                      "The address is provided by whoever deployed the engine. "
+                      "Fill it in to use all features."),
+    "wiz.clientHint": ("这台机器不安装引擎，也不会显示「引擎」页。地址可随时在窗口顶部的"
+                       "「连接」里修改。",
+                       "No engine is installed here and the Engine page is hidden. "
+                       "The address can be changed at any time from Connection in the title bar."),
+    "wiz.client.needUrl": ("请填写引擎地址。", "Enter the engine address."),
+    "wiz.client.testing": ("正在连接…", "Connecting…"),
+    "wiz.client.retry": ("重新连接", "Try again"),
+    "wiz.client.badKey": ("地址能连上，但密钥被拒绝了。请向部署方确认 API 密钥。",
+                          "The address answers, but the key was rejected. "
+                          "Ask whoever deployed the engine for the API key."),
+    "wiz.client.unreach": ("连不上 {u}（{e}）。确认引擎已启动、地址与端口无误，"
+                           "并且这台机器能访问对方网络。",
+                           "Cannot reach {u} ({e}). Check that the engine is running, "
+                           "that the address and port are right, and that this machine "
+                           "can reach that network."),
+    "wiz.client.okTitle": ("已连接", "Connected"),
+    "wiz.client.okSub": ("引擎有应答，密钥已通过。确认下面这几项后点「完成」。",
+                         "The engine answered and the key was accepted. "
+                         "Check the details below, then finish."),
+    "wiz.client.okModel": ("当前模型", "Model"),
+    "wiz.client.okCtx": ("上下文长度", "Context"),
+    "wiz.client.okModelNone": ("引擎未报告（可稍后在设置里选）",
+                               "Not reported by the engine "
+                               "(pick one later in Settings)"),
+    "wiz.client.okHint": ("这台机器以后只作客户端：界面里不显示「引擎」页，"
+                          "对话与检索都走对方那台机器。地址和密钥可随时在窗口顶部修改。",
+                          "This machine now runs as a client only: the Engine page is "
+                          "hidden and every request goes to that machine. You can change "
+                          "the address and key from the top of the window at any time."),
+    "wiz.client.done": ("完成", "Done"),
+
+    "wiz.hwTitle": ("这台机器能跑什么", "What this machine can run"),
+    "wiz.hwSub": ("先读取显卡与内存，据此判断可运行的模型与大致速度。这些数据本机直读，不需要引擎。",
+                  "Reads the GPU and memory to judge which models fit and roughly how fast "
+                  "they will run. Taken from this machine; no engine required."),
+    "wiz.hw.gpu": ("显卡", "GPU"),
+    "wiz.hw.vram": ("显存", "VRAM"),
+    "wiz.hw.cpu": ("处理器", "CPU"),
+    "wiz.hw.ram": ("内存", "Memory"),
+    "wiz.hw.verdict": ("结论", "Verdict"),
+    "wiz.hw.noGpu": ("未检测到 NVIDIA 显卡", "No NVIDIA GPU detected"),
+    # 结论只陈述事实，不替用户决定去向。早期版本在显存偏小时写「建议连接到有显卡的
+    # 服务器」—— 那是替用户做决定，而且显存小本来就不影响能否运行。
+    "wiz.hw.verdictOk": ("{v} GiB 显存 + {r} GiB 内存可以在这台机器上运行，预计 {s} tok/s。",
+                         "{v} GiB VRAM and {r} GiB memory will run it on this machine, "
+                         "at about {s} tok/s."),
+    "wiz.hw.verdictTight": ("{v} GiB 显存 + {r} GiB 内存可以在这台机器上运行，预计 {s} tok/s。"
+                            "多数专家会放在固态盘上按需换入，所以比大显存机器慢。",
+                            "{v} GiB VRAM and {r} GiB memory will run it on this machine, "
+                            "at about {s} tok/s. Most experts stay on the SSD and are swapped "
+                            "in as needed, so it is slower than on a larger GPU."),
+    "wiz.hw.verdictSlow": ("{v} GiB 显存 + {r} GiB 内存可以在这台机器上运行，但内存只够放运行时，"
+                           "专家几乎全部要现读，预计 {s} tok/s。只适合偶尔使用。",
+                           "{v} GiB VRAM and {r} GiB memory will run it on this machine, but "
+                           "memory can hold little more than the runtime, so nearly every expert "
+                           "is read from disk: about {s} tok/s. Practical only for occasional use."),
+    "wiz.hw.verdictNoRam": ("{v} GiB 显存 + {r} GiB 内存不足以在这台机器上启动引擎："
+                            "内存要放下运行时与 KV 缓存。可以换用更小的模型，或连接到别的机器。",
+                            "{v} GiB VRAM and {r} GiB memory cannot start the engine here: "
+                            "memory has to hold the runtime and KV cache. Use a smaller model, "
+                            "or connect to another machine."),
+    "wiz.hw.verdictNoGpu": ("没有检测到 NVIDIA 显卡，引擎无法在这台机器上推理。"
+                            "这台机器仍可作为客户端连接别处的引擎。",
+                            "No NVIDIA GPU was detected, so the engine cannot run inference on "
+                            "this machine. It can still connect to an engine elsewhere."),
+    "wiz.hw.readFailed": ("读取本机硬件失败：{e}", "Could not read local hardware: {e}"),
+
+    "wiz.engTitle": ("安装推理引擎", "Install the inference engine"),
+    "wiz.engSub": ("引擎与本程序是两件事：本程序只负责界面，推理由引擎完成。",
+                   "The engine is separate from this application: this program provides the "
+                   "interface, the engine does the inference."),
+    "wiz.eng.checking": ("正在检查…", "Checking…"),
+    "wiz.eng.installed": ("已安装引擎 {v}。", "Engine {v} is installed."),
+    "wiz.eng.running": ("已检测到运行中的引擎 {v}，无需再安装。",
+                        "A running engine {v} was found; nothing to install."),
+    "wiz.eng.runningHint": ("如果这个引擎在远端，本程序将以客户端方式连接它。",
+                            "If it is on a remote machine, this application will connect to it "
+                            "as a client."),
+    "wiz.eng.missing": ("本机没有找到引擎。", "No engine found on this machine."),
+    # 目标目录必须直接写在正文里，不能等用户点了「手动下载」才告诉他 ——
+    # 截图里那句「程序会告诉你放到哪」等于什么都没说。
+    "wiz.eng.missingHint": ("安装位置：{p}\n"
+                            "官方发行包约 {s} MB（{v}）。可以直接点下面的按钮下载并安装；"
+                            "网络慢时也可手动下载，把压缩包解压到上面的目录。\n"
+                            "暂时不想装可以跳过，稍后在「引擎」页再做。",
+                            "Install to: {p}\n"
+                            "The official package is about {s} MB ({v}). Use the button below "
+                            "to download and install it, or download manually and unpack the "
+                            "archive into the folder above.\n"
+                            "You can skip this and do it later from the Engine page."),
+    "wiz.eng.download": ("下载并安装", "Download and install"),
+    "wiz.eng.manual": ("手动下载", "Download manually"),
+    "wiz.eng.retry": ("重试查询版本", "Retry version check"),
+    "wiz.eng.rechecking": ("正在重新查询版本…", "Checking the version again…"),
+    "wiz.eng.recheck": ("重新检测", "Check again"),
+    "wiz.eng.skip": ("跳过，稍后再装", "Skip for now"),
+    "wiz.eng.downloading": ("正在下载引擎 {v}…", "Downloading engine {v}…"),
+    "wiz.eng.dlHint": ("下载完成后会自动解压到程序目录。",
+                       "It will be unpacked beside this application when the download finishes."),
+    "wiz.eng.dlStat": ("{p}%  ·  {d:.1f} / {t:.1f} MB  ·  {s:.1f} MB/s",
+                       "{p}%  ·  {d:.1f} of {t:.1f} MB  ·  {s:.1f} MB/s"),
+    "wiz.eng.dlStatNoTotal": ("已下载 {d:.1f} MB  ·  {s:.1f} MB/s  ·  服务端未提供总大小，进度未知",
+                              "{d:.1f} MB received  ·  {s:.1f} MB/s  ·  "
+                              "the server reports no total size"),
+    "wiz.eng.unzipping": ("解压中 {p}%", "Unpacking {p}%"),
+    "wiz.eng.done": ("引擎已安装。", "Engine installed."),
+    "wiz.eng.failed": ("下载没有完成。", "The download did not finish."),
+    "wiz.eng.failedHint": ("可以重试，或改用「手动下载」——打开官方发行页，把压缩包解压到指定目录后点「重新检测」。",
+                           "Try again, or use \"Download manually\": open the release page, "
+                           "unpack the archive into the folder shown, then choose Check again."),
+    "wiz.eng.manualTitle": ("请在浏览器中下载并解压", "Download and unpack in your browser"),
+    "wiz.eng.manualHint": ("已打开官方发行页。把 basalt-*-windows-x64.zip 解压到：\n{p}\n"
+                           "解压后的目录应当直接包含 bin\\basalt.exe。完成后点「重新检测」。",
+                           "The release page has been opened. Unpack "
+                           "basalt-*-windows-x64.zip into:\n{p}\nThe unpacked folder should "
+                           "contain bin\\basalt.exe directly. Then choose Check again."),
+    "wiz.eng.noRelease": ("未能查询到官方发行信息，请稍后重试或改用手动下载。",
+                          "Could not query the release information; retry later or download "
+                          "manually."),
+    "wiz.eng.verFail": ("查不到最新版本号，无法生成下载地址。可改用手动下载。",
+                        "The latest version could not be determined, so the download "
+                        "address cannot be built. Use manual download instead."),
+    "wiz.eng.dlWaitVer": ("正在查询最新版本，随后自动开始下载…",
+                          "Looking up the latest version, then downloading…"),
+    "wiz.eng.dlWaitVerHint": ("下载地址要带上版本号；查到后会自动接着下载，无需再点一次。",
+                              "The download address needs the version number. "
+                              "Downloading starts automatically once it is known."),
+    "wiz.eng.verUnknown": ("最新版本", "latest version"),
+
+    "wiz.modelTitle": ("选择模型", "Choose a model"),
+    "wiz.modelSub": ("下方的可用性判断由本机显存与内存现算，不是固定推荐。",
+                     "The verdict for each model is computed from this machine's VRAM and "
+                     "memory, not a fixed recommendation."),
+    "wiz.model.speed": ("约 {s} tok/s · 专家驻留 {p}%", "about {s} tok/s · {p}% of experts in VRAM"),
+    "wiz.model.wontFit": ("按当前显存与内存判断，这个模型在本机跑不起来。",
+                          "With the current VRAM and memory this model will not run here."),
+    "wiz.model.pullHint": ("模型文件较大，安装引擎后可在「模型」页下载；此处只做选择，不占用带宽。",
+                           "Model files are large; download them on the Models page after the "
+                           "engine is installed. Nothing is downloaded here."),
+    "wiz.model.skip": ("稍后再说", "Later"),
+    "wiz.model.variants": ("{n} 个变体", "{n} variant(s)"),
+    "wiz.model.selected": ("已选择", "Selected"),
+    "wiz.model.pick": ("先选择一个模型，再点「继续」。", "Select a model before continuing."),
+    "wiz.model.pickWarn": ("没有选择模型。可以稍后在「模型」页再选。",
+                           "No model selected. You can choose one later on the Models page."),
+    "wiz.model.loading": ("正在读取引擎上的模型…", "Reading the models on the engine…"),
+    "wiz.model.engineHint": ("以上是这台引擎上已有的模型。选一个作为默认使用的模型。",
+                             "These are the models available on this engine. "
+                             "Pick one to use by default."),
+    "wiz.model.ctx": ("{n}K 上下文", "{n}K context"),
+    "wiz.model.st.loaded": ("已加载", "Loaded"),
+    "wiz.model.st.loading": ("加载中", "Loading"),
+    "wiz.model.st.unloaded": ("未加载", "Not loaded"),
+    "wiz.model.noEngine": ("没能从引擎读到模型清单。可能是地址或密钥不对，或引擎暂时无响应。",
+                           "Could not read the model list from the engine. "
+                           "The address or key may be wrong, or the engine is not responding."),
+    "wiz.model.noEngineKey": ("引擎拒绝了这次请求（密钥不对）。填对密钥后才能读取模型清单。",
+                              "The engine rejected the request (wrong key). "
+                              "Fix the key to read the model list."),
+    "wiz.model.catalogHint": ("可以跳过这一步，稍后在「模型」页查看与加载模型。",
+                              "You can skip this step and pick a model later on the Models page."),
+    "wiz.model.retry": ("重新读取", "Read again"),
+
+    "wiz.startTitle": ("可以开始了", "Ready"),
+    "wiz.startSub": ("完成后本程序会记住引擎位置，下次打开自动连接。",
+                     "When you finish, the engine location is remembered and used next time."),
+    "wiz.start.engine": ("引擎", "Engine"),
+    "wiz.start.dir": ("安装位置", "Location"),
+    "wiz.start.next": ("下一步", "Next"),
+    "wiz.start.yes": ("已就绪", "Ready"),
+    "wiz.start.no": ("未安装（可稍后在「引擎」页处理）", "Not installed (handle it on the Engine page later)"),
+    "wiz.start.nextHint": ("在「模型」页下载模型，然后在「引擎」页启动。",
+                           "Download a model on the Models page, then start the engine on the "
+                           "Engine page."),
+
+    # ---- 关闭窗口 ----
+    "close.title": ("关闭 Basalt 启动器", "Close Basalt Launcher"),
+    "close.running": ("推理引擎仍在运行（PID {pid}），由本次启动器启动。",
+                      "The inference engine is still running (PID {pid}), started by this "
+                      "launcher."),
+    "close.q": ("关闭窗口要如何处理引擎？", "What should happen to the engine?"),
+    "close.exit": ("退出并停止引擎", "Quit and stop the engine"),
+    "close.hide": ("缩到右下角，引擎继续运行", "Keep running in the system tray"),
+    "close.remember": ("记住我的选择，不再询问", "Remember my choice and do not ask again"),
+    "close.noEngQ": ("关闭窗口只关闭界面，不涉及引擎。",
+                     "Closing the window only closes the interface."),
+    "close.noEngHint": ("没有由本程序启动的引擎。", "No engine was started by this launcher."),
+    "close.hideTip": ("已缩到右下角，引擎继续运行（PID {pid}）。双击托盘图标可恢复窗口。",
+                      "In the system tray; the engine is still running (PID {pid}). "
+                      "Double-click the tray icon to bring the window back."),
+    "tray.show": ("显示窗口", "Show window"),
+    "tray.quit": ("退出", "Quit"),
+    "tray.stillRunning": ("已缩到右下角，引擎仍在运行。双击托盘图标可恢复窗口。",
+                          "In the system tray and still running. "
+                          "Double-click the tray icon to bring the window back."),
+    "close.restoreTip": ("窗口已恢复。", "Window restored."),
+    "close.stopped": ("正在停止引擎…", "Stopping the engine…"),
+    "close.cancel": ("取消", "Cancel"),
+    "top.connecting": ("连接中…", "Connecting…"),
+    "top.unreachable": ("无法连接 {url}", "Cannot reach {url}"),
+    "top.ready": ("就绪", "Ready"),
+    "top.loading": ("加载中", "Loading"),
+    "top.unloaded": ("未加载", "Not loaded"),
+    "top.nomodel": ("无模型", "No model"),
+    "top.reading": ("读取中", "Reading"),
+    "top.generating": ("生成中", "Generating"),
+    "top.queued": ("排队 {n}", "{n} queued"),
+    "banner.off": ("引擎未运行 · 下面显示的是上次连接的数据或空状态。点「引擎」页启动引擎，或检查 upstream 地址。",
+                   "Engine is not running · data below is stale or empty. Start it on the Engine tab, or check the upstream address."),
+    "banner.localOff": ("引擎未运行 · 本机可到「引擎」页启动；其他页面要等引擎起来才有数据。",
+                        "Engine is not running · start it on the Engine tab; other pages will fill in once it is up."),
+    "btn.console": ("原生控制台", "Web console"),
+    "btn.load": ("加载模型", "Load model"),
+    "btn.unload": ("卸载模型", "Unload model"),
+    "btn.lang": ("English", "中文"),
+    "dlg.unload": ("卸载模型", "Unload model"),
+    "dlg.unloadAsk": ("卸载会中断正在进行的请求，确定吗？", "Unloading interrupts running requests. Continue?"),
+    "dlg.pickModel": ("选择要加载的模型", "Pick a model to load"),
+    "dlg.noModels": ("模型列表为空", "The model list is empty"),
+
+    "nav.monitor": ("监控", "Monitor"),
+    "nav.engine": ("引擎与模型", "Engine & models"),
+    "nav.tools": ("工具", "Tools"),
+    "tab.ov": ("概览", "Overview"),
+    "tab.slots": ("槽位", "Slots"),
+    "tab.hw": ("硬件", "Hardware"),
+    "tab.models": ("模型", "Models"),
+    "tab.lib": ("模型库", "Library"),
+    "lib.hint": ("模型清单与下载命令取自引擎内置文档；下载在服务器端执行。", "Model list and download commands come from the engine's own docs."),
+    "lib.refresh": ("刷新", "Refresh"),
+    "lib.updated": ("上次更新 {t}", "Updated {t}"),
+    "lib.none": ("没读到模型下载信息", "No download information found"),
+    # 读文档失败时表格里那一行。之前这里引用的 key 在 STR 里**并不存在**
+    # —— tr() 找不到 key 就直接 return key，于是界面上印出那个键名本身，
+    # 还被当成模型名填进"模型"列、详情面板标题、右上角，一共四处。
+    # 用户看到的是一个点号分隔的代码标识符，完全读不懂。
+    "lib.failed": ("读取模型清单失败：{e}", "Could not read the model list: {e}"),
+    "lib.copy": ("复制命令", "Copy command"),
+    "lib.run": ("在服务器下载", "Download on server"),
+    "lib.runAsk": ("将在服务器上执行：\n{cmd}\n\n下载将占用磁盘空间并需要网络连接，确认继续？", "Run on the server:\n{cmd}\n\nThis needs disk space and network. Continue?"),
+    "lib.started": ("下载已启动，输出见「日志」页进程栏", "Download started; see Logs → Process"),
+    "lib.openDoc": ("查看文档", "Open doc"),
+    # 本机体检
+    "lib.pickHint": ("选一个模型看详情", "Pick a model"),
+    "lib.pickSub": ("下面是本机实测能力", "This machine, as measured"),
+    "lib.p.hostVram": ("{v} 可用显存", "{v} VRAM"),
+    "lib.p.hostRam": ("{v} 可用内存", "{v} RAM"),
+    "lib.p.hostModels": ("已装 {n} 个模型", "{n} models installed"),
+    "lib.p.hostFits": ("{n} 个可运行", "{n} can run here"),
+    "lib.p.hostHint": ("选择左侧条目以查看详细参数与预计速度",
+                       "Click a row on the left to see its details and expected speed"),
+    "lib.p.installed": ("已安装", "Installed on this machine"),
+    "lib.p.notInstalled": ("尚未下载", "Not downloaded yet"),
+    "lib.p.alias": ("引擎里的名字", "Alias in engine config"),
+    "lib.p.arch": ("架构", "Architecture"),
+    "lib.p.ctx": ("上下文", "Context"),
+    # 模型库里这行来自上游文档表格的默认值，不是本机实际配置值。
+    "lib.ctxFromDoc": ("{v}（模型文档默认值）", "{v} (model doc default)"),
+    "lib.p.size": ("体积", "Size"),
+    "lib.p.fit": ("本机适配", "Fits this machine"),
+    "lib.col.model": ("模型", "Model"),
+    "lib.col.local": ("本机", "Local"),
+    "lib.col.size": ("体积 GiB", "Size GiB"),
+    "lib.col.fit": ("适配", "Fit"),
+    "lib.col.speed": ("预计解码", "Est. decode"),
+    "lib.col.arch": ("架构", "Arch"),
+    "lib.col.ctx": ("上下文", "Context"),
+    "lib.col.cmd": ("下载命令", "Download command"),
+    "lib.fit.ok": ("✓ 可运行", "✓ Runs"),
+    "lib.fit.tight": ("△ 可运行，较慢", "△ Runs, slower"),
+    "lib.fit.slow": ("△ 可运行，很慢", "△ Runs, very slow"),
+    "lib.fit.no": ("✗ 无法在本机运行", "✗ Cannot run here"),
+    "lib.fit.noGpu": ("✗ 无显卡", "✗ No GPU"),
+    "lib.fit.noRam": ("✗ 内存不足", "✗ Not enough memory"),
+    "lib.fit.unknown": ("未知", "Unknown"),
+    # 「体积」列缺数时用同一个词，不要一列写杠、一列写字。
+    "lib.unknown": ("未知", "Unknown"),
+    "lib.fit.detail": ("显存 {v} GB · 内存 {r} GB · 专家可驻留 {p}% · 预计 {s} tok/s",
+                       "VRAM {v} GB · RAM {r} GB · {p}% experts resident · ~{s} tok/s"),
+    "lib.local.yes": ("已安装", "Installed"),
+    "lib.local.no": ("未安装", "Not installed"),
+    "lib.pull": ("精确拉取", "Pull model"),
+    "lib.pullHint": ("ModelScope 仓库标识，如 jesdga/Qwen4-35B-A3B-Basalt", "ModelScope repo, e.g. jesdga/Qwen4-35B-A3B-Basalt"),
+    "lib.pullBtn": ("拉取", "Pull"),
+    "lib.pullRunning": ("拉取中… {p}%", "Pulling… {p}%"),
+    "lib.pullDone": ("拉取完成：{n}", "Done: {n}"),
+    "lib.pullFail": ("拉取失败：{e}", "Pull failed: {e}"),
+    "lib.pullAsk": ("将下载 {repo} 至 {dir}。\n\n开始前会先获取仓库文件清单，确认体积。", "Will download {repo} into {dir}.\n\nListing files first to confirm size."),
+    "lib.pullNoFile": ("该仓库没有 .basalt 文件", "No .basalt file in this repo"),
+    "lib.scan": ("本机体检", "Rescan"),
+    "lib.scanning": ("正在扫描本机模型…", "Scanning local models…"),
+    "lib.hwLine": ("本机：显存 {v} GB · 内存 {r} GB · 已装 {n} 个模型", "This machine: {v} GB VRAM · {r} GB RAM · {n} models installed"),
+    "lib.delAskVerdict": ("该档位意味着：{v}\n\n仍要执行吗？", "Meaning: {v}\n\nProceed anyway?"),
+    "lib.fit.ok.why": ("显存能常驻大部分专家，日常使用流畅", "Most experts stay in VRAM; smooth for daily use"),
+    "lib.fit.tight.why": ("能运行，但专家需频繁自固态盘换入，生成速度明显下降",
+                          "It runs, but experts are read from SSD often and generation is "
+                          "noticeably slower"),
+    "lib.fit.slow.why": ("能运行，但内存几乎无法缓存专家，速度会很慢",
+                         "It runs, but memory can barely cache experts, so it will be very slow"),
+    "lib.fit.no.why": ("内存不足以容纳运行时与 KV 缓存，无法在本机启动",
+                       "Not enough memory for the runtime and KV cache; it cannot start here"),
+    "lib.fit.noGpu.why": ("未检测到 NVIDIA 显卡，引擎无法在本机推理",
+                          "No NVIDIA GPU detected; the engine cannot run inference here"),
+    "lib.fit.noRam.why": ("内存不足以容纳运行时与 KV 缓存，无法在本机启动",
+                          "Not enough memory for the runtime and KV cache; it cannot start here"),
+    "lib.sizeEst": ("体积为按参数量估算，下载后以实际为准", "Size estimated from parameter count"),
+    "tab.svc": ("服务", "Service"),
+    "tab.eng": ("引擎", "Engine"),
+    "eng.proc": ("引擎进程", "Engine process"),
+    "eng.cfg": ("配置文件", "Configuration file"),
+    "eng.cfgSub": ("basalt_config.json · 保存会重写文件并留一份 .bak", "basalt_config.json · saving rewrites it and keeps a .bak"),
+    "eng.files": ("模型文件", "Model files"),
+    "eng.start": ("启动", "Start"),
+    "eng.setup": ("设置向导", "Setup"),
+    "eng.stop": ("停止", "Stop"),
+    "eng.restart": ("重启", "Restart"),
+    "eng.refresh": ("刷新", "Refresh"),
+    "eng.browse": ("浏览…", "Browse…"),
+    "eng.reload": ("重新读取", "Reload"),
+    "eng.addModel": ("添加模型条目", "Add model entry"),
+    "eng.save": ("保存", "Save"),
+    "eng.saveRestart": ("保存并重启引擎", "Save and restart"),
+    "eng.alias": ("别名", "Alias"),
+    "eng.modelFile": ("权重文件", "Weights file"),
+    "eng.host": ("监听地址", "Listen address"),
+    "eng.port": ("端口", "Port"),
+    "eng.grpBind": ("服务绑定", "Service binding"),
+    "eng.grpRes": ("资源与缓存", "Resources and cache"),
+    "eng.inCfg": ("已在配置", "In config"),
+    "eng.loaded": ("当前加载", "Loaded"),
+    "eng.use": ("加入配置", "Add to config"),
+    "eng.delete": ("删除", "Delete"),
+    "eng.deleteAsk": ("确定删除模型文件 {n}？此操作不可撤销。", "Delete model file {n}? This cannot be undone."),
+    "eng.deleted": ("已删除模型文件 {n}", "Deleted model file {n}"),
+    "eng.deleteErr": ("删除失败：{e}", "Delete failed: {e}"),
+    "eng.noFiles": ("没有扫描到 .basalt 文件", "No .basalt files found"),
+    "eng.cfgMissing": ("未找到 basalt_config.json，请用「浏览…」指定路径", "basalt_config.json not found; use Browse…"),
+    "eng.cfgBad": ("配置文件读不出来", "Cannot read the config file"),
+    "eng.cfgSaved": ("已保存配置 {p}（原文件备份为 .bak）", "Saved {p} (previous file kept as .bak)"),
+    "eng.cfgSaveErr": ("保存配置失败：{e}", "Saving config failed: {e}"),
+    "eng.notRunning": ("本机未检测到引擎进程", "No engine process found on this machine"),
+    "eng.startedByUs": ("由启动器拉起", "Started by the launcher"),
+    "eng.foundOnPort": ("端口 {port} 上有引擎在监听", "An engine is listening on port {port}"),
+    "eng.otherOnPort": ("端口 {port} 已被其他进程占用：PID {pid} {name}（不会终止该进程）",
+                        "Port {port} is used by another process: PID {pid} {name} (not touching it)"),
+    "eng.refuseKill": ("PID {pid} ({name}) 并非 Basalt 引擎，出于安全不予终止。请先停止占用端口 {port} 的程序。",
+                       "PID {pid} ({name}) is not a Basalt engine; refusing to kill it. "
+                       "Stop whatever is using port {port} first."),
+    "eng.startCmd": ("启动命令", "Start command"),
+    "eng.autoCmd": ("（自动：basalt serve --config 配置文件）", "(auto: basalt serve --config <file>)"),
+    "eng.watchdog": ("守护脚本", "Watchdog"),
+    # 这行报的是"停掉守护"的命令（watchdog_stop_cmd）。原来写成"外部自动拉起
+    # 引擎的脚本"，把 stop 命令描述成启动命令，语义正好反了 —— 用户看到
+    # 一个叫 stop-watchdog.bat 的文件配着"自动拉起"的说明，只会更糊涂。
+    "eng.watchdogHint": ("停掉守护脚本用 {p}（本机未启用，不影响这里的启停）",
+                         "{p} stops the watchdog (not enabled here)"),
+    "eng.watchdogStop": ("停守护脚本", "Stopping watchdog"),
+    "eng.watchdogStart": ("恢复守护脚本", "Resuming watchdog"),
+    "eng.killPid": ("结束进程 PID {pid} ({name})", "Killing PID {pid} ({name})"),
+    "eng.noStartCmd": ("无可用的启动命令：未配置 engine_cmd，也未找到 basalt.exe", "No start command: neither engine_cmd nor basalt.exe found"),
+    "eng.restarting": ("正在重启引擎…", "Restarting engine…"),
+    "eng.restartAsk": ("配置已保存。重启引擎会中断正在进行的请求，确定继续？", "Config saved. Restarting interrupts running requests. Continue?"),
+    "eng.busyWarn": ("当前有请求正在处理！", "A request is being processed right now!"),
+    "svc.status": ("服务状态", "Service status"),
+    "svc.runtime": ("运行时", "Runtime"),
+    "svc.today": ("今日 API", "Today's API"),
+    "svc.connect": ("接入指南", "Connect your tools"),
+    "svc.engine": ("引擎进程", "Engine process"),
+    "svc.loading": ("加载中 {p}%", "Loading {p}%"),
+    "svc.reading": ("读取提示词", "Reading prompt"),
+    "svc.ready": ("就绪", "Ready"),
+    "svc.asleep": ("休眠", "Asleep"),
+    "svc.unloaded": ("未加载模型", "No model loaded"),
+    # 运行时/统计里的"引擎没在跑"占位：不能显示引擎上报的配置值，
+    # 那些值卸载后依然存在（256k、3250 tok/s），会被读成"它在跑"。
+    "svc.notLoaded": ("— 未加载", "— not loaded"),
+    "svc.noDataUnloaded": ("引擎尚未加载模型，加载后开始统计。可在「模型」页执行加载。",
+                           "No model is loaded yet, so there is nothing to count here. "
+                           "Load one from the Models page."),
+    "svc.uptime": ("已运行 {t}", "Up {t}"),
+    "svc.requests": ("请求", "Requests"),
+    "svc.success": ("成功率", "Success"),
+    "svc.tokensIn": ("输入 token", "Input tokens"),
+    "svc.tokensOut": ("输出 token", "Output tokens"),
+    "svc.failed": ("失败", "Failed"),
+    "svc.avgSpeed": ("平均生成", "Avg speed"),
+    "svc.ttft": ("首字 p50", "TTFT p50"),
+    # 「今日 API」是累计统计，模型卸载后照旧显示历史值；与上方「运行时」的
+    # 一排「未加载」并排会被读成矛盾，所以加这一句划清语义。
+    "svc.todayHist": ("以上为今日累计，模型当前未加载", "today's totals; no model loaded now"),
+    "svc.noData": ("暂无数据", "No data yet"),
+    "svc.noDataHint": ("引擎已就绪，今日尚无请求。通过「对话」页发送消息，或将下方地址配置到客户端，统计将显示在此处。",
+                       "The engine is ready but has served no requests today. Send a message on the Chat page, "
+                       "or point your client at the address below."),
+    "svc.copy": ("复制", "Copy"),
+    "svc.copied": ("已复制", "Copied"),
+    "svc.apiKeySet": ("已设置（界面不显示明文）", "Set (never shown)"),
+    "svc.apiKeyUnset": ("未设置", "Not set"),
+    "svc.example": ("示例", "Example"),
+    "svc.localOnly": ("引擎位于远程服务器：启动器仅可控制本机引擎。远程启停请在服务器端操作，或等待 SSH 控制通道接入。",
+                      "The engine runs on a remote server: the launcher can only start/stop a local engine."),
+    "svc.noCmd": ("未配置 engine_cmd，顶栏不显示启停按钮。", "engine_cmd is not configured."),
+    "svc.k.conc": ("并发", "Concurrency"),
+    "svc.concOnly": ("{n} 个在处理", "{n} running"),
+    # 这一项报的是各槽位 KV 缓存里占着的上下文长度 / 每槽容量。
+    # 空闲时不清零（缓存还在），所以要写明是缓存，否则会被读成"正在处理 X"。
+    "svc.k.ctx": ("上下文占用（KV 缓存）", "Context in use (KV cache)"),
+    # 引擎没上报容量时只报占用，不写成分数 —— 写 "109k / 0" 是个分母为零的分数
+    "svc.ctxNoCap": ("{n}（引擎未上报容量）", "{n} (capacity not reported)"),
+    "svc.k.elastic": ("弹性 KV 上限", "Elastic KV"),
+    "svc.k.vision": ("图像输入", "Vision"),
+    "svc.k.struct": ("结构化输出", "Structured output"),
+    "svc.k.dialects": ("协议", "Dialects"),
+    # 「缓存上限」报的是引擎可缓存的 KV 总量上限（cache_max_tokens），
+    # 与上面「上下文占用（KV 缓存）」和「弹性 KV 上限」说的都是 KV，
+    # 但三者不是同一件事：占用是**现在用了多少**，弹性上限是**单槽能涨到多少**，
+    # 这个数是**所有槽加起来最多能缓存多少**。原来只写「缓存上限」，
+    # 三个数值并排都带 256k，读者以为它们是重复显示的同一个参数。
+    "svc.k.cache": ("KV 缓存总量上限", "KV cache total"),
+    "svc.k.last": ("上次计时", "Last timings"),
+    "svc.k.draft": ("草稿接受率", "Draft accept"),
+    "svc.queued": ("排队", "queued"),
+    "svc.preempted": ("抢占", "preempted"),
+    "svc.enabled": ("已启用", "Enabled"),
+    "svc.disabled": ("未启用", "Disabled"),
+    "svc.available": ("可用", "available"),
+    # 「已启用（可用）」里的括号写死成全角，英文界面会看到中文括号。
+    "svc.availParen": ("（{v}）", " ({v})"),
+    # 文件对话框的过滤器名与类型描述也显示在系统对话框里，必须随语言。
+    "dlg.cfgFile": ("Basalt 配置", "Basalt config"),
+    "dlg.allFiles": ("所有文件", "All files"),
+    # 附件贴进消息正文时的分隔写法。英文一侧用破折号围出的块，与正文段落区分开。
+    "chat.attachBlock": ("\n\n--- 附件：{n} ---\n{t}\n--- 附件结束 ---",
+                         "\n\n--- attachment: {n} ---\n{t}\n--- end of attachment ---"),
+    "chat.attachCount": ("  [{n} 附件]", "  [{n} attached]"),
+    # PCIe 链路一行的收发速率。英文侧沿用 RX/TX，与 hw.pcie 那条保持一致。
+    "hw.pcieRx": ("收 {v} MB/s", "RX {v} MB/s"),
+    "hw.pcieTx": ("发 {v} MB/s", "TX {v} MB/s"),
+    # 表格行首单元与其余单元之间的分隔（Markdown 表格在消息流里的紧凑写法）。
+    "md.tblName": ("{n}：", "{n}:"),
+    "dlg.textImage": ("文本或图片", "Text or image"),
+    "svc.constrained": ("约束解码", "constrained"),
+    "svc.read": ("读", "read"),
+    "svc.write": ("写", "write"),
+    "svc.state": ("状态", "State"),
+    # 「状态：已就绪」这行的冒号必须跟语言走：全角「：」在英文界面里是中文标点。
+    "svc.stateSep": ("状态：{v}", "State: {v}"),
+    "svc.st.idle": ("未运行", "Not running"),
+    "svc.st.starting": ("启动中", "Starting"),
+    "svc.st.running": ("运行中", "Running"),
+    "svc.st.stopping": ("停止中", "Stopping"),
+    "svc.st.failed": ("启动失败", "Failed"),
+    "btn.models": ("模型", "Models"),
+    "btn.engineStart": ("启动引擎", "Start engine"),
+    "btn.engineStop": ("停止引擎", "Stop engine"),
+    "eng.starting": ("启动引擎：{cmd}", "Starting engine: {cmd}"),
+    "eng.startFailed": ("启动引擎失败：{err}", "Failed to start engine: {err}"),
+    "eng.ready": ("引擎就绪：{m}（{sec} 秒）", "Engine ready: {m} ({sec}s)"),
+    "top.engStarting": ("引擎启动中，正在加载权重… {sec} 秒", "Starting engine, loading weights… {sec}s"),
+    "eng.errNoExe": ("未找到引擎可执行文件 basalt.exe（配置：{p}）。请确认 basalt-v*-windows-x64 目录与配置文件同级。",
+                     "Engine binary basalt.exe not found (config: {p})."),
+    "eng.errNoCfg": ("找不到配置文件：{p}", "Config file not found: {p}"),
+    "eng.nowLoaded": ("当前加载：{m}（上下文 {ctx}）", "Loaded now: {m} (ctx {ctx})"),
+    "eng.nowLoadedNone": ("当前加载：（没有模型处于 loaded 状态）", "Loaded now: (none loaded)"),
+    # 加载是一条 ~20 秒的流水线，前端 /health 能分辨出四段互不相同的事实，
+    # 但过去四段都渲染成同一句 "（没有模型处于 loaded 状态）" —— 那等于 16 秒里
+    # 界面完全静止。下面四条按"用户此刻该知道的唯一一件事"分开写：
+    #   1 端口还没监听     → 进程已起，正在初始化
+    #   2 端口通了、无百分比 → 权重开始读盘，引擎未上报进度
+    #   3 有百分比         → 真实加载进度
+    #   4 99% 但 loading 还是 true → 收尾（校验/建索引），要说清"不是卡死"
+    "eng.loadBoot": ("启动中：进程已创建（PID {pid}），端口 {port} 尚未监听 · 已 {sec} 秒",
+                     "Starting: process up (PID {pid}), port {port} not listening yet · {sec}s"),
+    "eng.loadBootNoPid": ("正在启动：端口 {port} 尚未监听 · 已 {sec} 秒",
+                          "Starting: port {port} not listening yet · {sec}s"),
+    "eng.loadScan": ("读取权重中：引擎已在线，暂未上报加载进度 · 已 {sec} 秒",
+                     "Reading weights: engine online, no progress reported yet · {sec}s"),
+    "eng.loadPct": ("正在读取权重：{p}% · 已 {sec} 秒", "Reading weights: {p}% · {sec}s"),
+    "eng.loadTail": ("收尾中：权重已读取完成，引擎正在初始化运行环境 · 已 {sec} 秒",
+                     "Finishing: weights read, engine still setting up · {sec}s"),
+    "eng.loadPctSub": ("引擎在线，模型尚未载入显存；此期间的请求将排队等待",
+                       "Engine is up but the model is not resident yet; requests will queue"),
+    "eng.readyIn": ("已就绪，本次加载用了 {sec} 秒", "Ready; this load took {sec}s"),
+    "eng.exited": ("引擎进程已退出，退出码 {code}", "Engine process exited with code {code}"),
+    "eng.stopping": ("执行停止命令：{cmd}", "Running stop command: {cmd}"),
+    "eng.stoppingProc": ("正在结束引擎进程…", "Terminating engine process…"),
+    "eng.stopDone": ("停止命令已执行，退出码 {code}", "Stop command finished with code {code}"),
+    "eng.stopFailed": ("停止命令失败：{err}", "Stop command failed: {err}"),
+    "models.current": ("当前：{id}", "Current: {id}"),
+    # 标题会剥掉量化后缀（-NVFP4），引擎里的 id 不会。两者不同时必须给出原文，
+    # 否则用户会以为是两个不同的模型。
+    "models.rawId": ("id：{v}", "id: {v}"),
+    "models.none": ("引擎没有返回模型列表", "The engine returned no models"),
+    # "19 秒" / "25 秒" 用不换行空格（\u00a0）把数字和单位绑住：
+    # 这行在 920px 处硬换行，普通空格会被当成断点，实测断成了"（约 19" +
+    # "秒，配置里…"—— 数字和单位分到两行，读起来像两个数。
+    # 换行用 \n 手动控制，不靠 wraplength 自动折。
+    # 自动折行会在任意空格处断开，实测断成"（约" + "19 秒" —— 数字被推到
+    # 行首、括号留在行尾，读起来像两个不相干的片段。
+    "models.hint": ("同一引擎同时只加载一个模型。切换时引擎自己换权重（约\u00a019\u00a0秒，"
+                    "配置里有两个模型时实测稳定）；\n"
+                    "若换不动，启动器会重启引擎只加载目标模型（约\u00a025\u00a0秒）。"
+                    "开机加载哪个模型，由引擎配置里 models 的第一条决定 ——\n"
+                    "点行右边的「设为启动模型」即可改。",
+                    "One model is loaded at a time. A switch swaps the weights in place (~19s, stable with two "
+                    "models configured);\nif that fails the launcher restarts the engine on the target model "
+                    "(~25s). The model listed first in the engine config is the one loaded at startup —\n"
+                    "use \"boot\" on a row to change that order."),
+    "models.boot": ("设为启动模型", "Set as startup"),
+    "models.bootTag": ("启动时加载", "Loads at startup"),
+    "models.bootAsk": ("把 {m} 设为开机加载的模型？\n\n"
+                       "会改写 {p} 里 models 的顺序（当前文件先备份成 .bak），"
+                       "下次启动引擎生效。现在正在运行的引擎不受影响。",
+                       "Make {m} the model loaded at startup?\n\n"
+                       "This reorders models in {p} (current file is backed up to .bak) and takes effect the "
+                       "next time the engine starts. The running engine is not affected."),
+    "models.bootDone": ("已把 {m} 设为启动模型，下次启动引擎生效", "{m} will load at startup from now on"),
+    "models.bootFail": ("改写配置失败：{e}", "Could not rewrite the config: {e}"),
+    "models.bootNoCfg": ("未找到 basalt_config.json，无法设置启动模型",
+                         "basalt_config.json not found; cannot set the startup model"),
+    "models.onlyOne": ("引擎配置中仅此一个模型，切换需修改配置并重启",
+                       "Only one model is configured; switching back needs a config edit and restart"),
+    "models.singleModelNote": ("引擎已按单模型配置重启（只加载 {m}）。原配置共 {n} 个模型，"
+                               "在「模型」页点另一个模型即可切回。",
+                               "Engine restarted on a single-model config ({m}). The original config had {n} "
+                               "models; pick another one on the Models page to switch back."),
+    "models.refresh": ("刷新", "Refresh"),
+    "models.updated": ("上次刷新 {t}", "Updated {t}"),
+    "models.load": ("加载", "Load"),
+    "models.unload": ("卸载", "Unload"),
+    "models.switching": ("切换中…", "Switching…"),
+    "models.busyLoad": ("正在切换到 {m}　已等待 {s} 秒　冷启动约 20–25 秒，请勿关闭窗口",
+                        "Switching to {m}, {s}s elapsed. Cold start takes 20–25s, keep this window open."),
+    "models.busyUnload": ("正在卸载 {m}　已等待 {s} 秒", "Unloading {m}, {s}s elapsed"),
+    "models.busyDone": ("已切换到 {m}", "Switched to {m}"),
+    "models.busyNote": ("{note} · 已等待 {s} 秒", "{note} · {s}s elapsed"),
+    "models.busySlow": ("切换比预期慢（已 {s} 秒），仍在等待引擎响应…",
+                        "Taking longer than usual ({s}s), still waiting for the engine…"),
+    "models.restarting": ("引擎内切换模型未成功，正在重启引擎并加载目标模型…",
+                          "In-place swap did not succeed; restarting the engine on the target model…"),
+    "models.switchFailed": ("切换到 {m} 失败：请到「引擎」页点「重启」，或查看日志",
+                            "Switch to {m} failed: restart the engine from the Engine page, or check the log"),
+    "models.failedHint": ("该模型加载失败，重试前需先重启引擎进程",
+                          "The engine failed to load this model; restart the engine before retrying"),
+    # 切换失败的原因分两种：引擎内部 swap 报错，或换完没变成 loaded。
+    # 这两句会直接显示在模型页的失败提示里，必须随语言。
+    "models.failSwap": ("引擎内部 swap 失败", "Engine swap failed internally"),
+    "models.failNotLoaded": ("加载后未变成 loaded", "Did not reach the loaded state"),
+    "models.manual": ("手工添加", "Manual"),
+    "models.unknown": ("引擎未列出", "Not listed"),
+    "models.remove": ("移除", "Remove"),
+    "models.add": ("补充模型", "Add model"),
+    "models.addHint": ("填写模型 ID，例如 qwen4-35b-a3b",
+                       "Type a model ID, e.g. qwen4-35b-a3b"),
+    "models.addBtn": ("添加", "Add"),
+    "models.vision": ("图像", "Vision"),
+    "models.ctx": ("上下文 {n}", "Context {n}"),
+    "models.reasoning": ("推理 {n} 档", "{n} reasoning levels"),
+    "models.status.loaded": ("已加载 · 当前", "Loaded · current"),
+    "models.status.loading": ("加载中", "Loading"),
+    "models.status.starting": ("启动中", "Starting"),
+    "models.status.failed": ("加载失败", "Load failed"),
+    "models.status.asleep": ("休眠", "Asleep"),
+    "models.status.unloaded": ("未加载", "Unloaded"),
+    "tab.req": ("请求", "Requests"),
+    "tab.logs": ("日志", "Logs"),
+    "tab.chat": ("对话", "Chat"),
+    "tab.bench": ("基准", "Benchmark"),
+    "tab.docs": ("文档", "Docs"),
+    "tab.tools": ("工具", "Tools"),
+    "tab.set": ("设置", "Settings"),
+    "set.appearance": ("外观", "Appearance"),
+    "set.appearanceSub": ("主题与界面语言。修改立即生效，选择保存在配置文件里。",
+                          "Theme and interface language. Changes apply immediately and are saved."),
+    "set.theme": ("主题", "Theme"),
+    "set.themeHint": ("浅色或深色界面", "Light or dark interface"),
+    "set.themeLight": ("浅色", "Light"),
+    "set.themeDark": ("深色", "Dark"),
+    "set.lang": ("界面语言", "Language"),
+    "set.langHint": ("中文 / English", "Chinese / English"),
+    "set.langZh": ("中文", "中文"),
+    "set.langEn": ("English", "English"),
+    "set.window": ("窗口与启动", "Window & startup"),
+    "set.windowSub": ("关闭窗口时的行为与开机自启。", "What closing the window does, and starting with Windows."),
+    "set.close": ("关闭窗口时", "When closing the window"),
+    "set.closeHint": ("决定关掉窗口后引擎是否继续运行", "Whether the engine keeps running after the window closes"),
+    "set.closeAsk": ("每次询问", "Ask"),
+    "set.closeHide": ("保留后台", "Keep running"),
+    "set.closeExit": ("退出并停止", "Exit & stop"),
+    "set.autostart": ("开机自启", "Start with Windows"),
+    "set.autostartHint": ("登录后自动启动启动器（写入当前用户启动项，无需管理员）",
+                          "Launch the launcher at sign-in (current-user startup entry, no admin)"),
+    "set.conn": ("连接", "Connection"),
+    "set.connSub": ("引擎地址与 API 密钥。", "Engine address and API key."),
+    "set.upstream": ("引擎地址", "Engine address"),
+    "set.upstreamHint": ("本机 127.0.0.1 时可直接管理引擎进程", "A loopback address also lets this app manage the engine"),
+    "set.key": ("API 密钥", "API key"),
+    "set.keyHint": ("仅显示首尾，完整内容在配置里", "Only the ends are shown; the full value is in the config"),
+    "set.mode": ("使用方式", "Mode"),
+    "set.modeLocal": ("本机部署", "Local engine"),
+    "set.modeClient": ("远程客户端", "Remote client"),
+    "set.connEdit": ("编辑连接…", "Edit connection…"),
+    "set.engine": ("引擎与守护", "Engine & watchdog"),
+    "set.engineSub": ("自动拉起引擎的守护脚本（keep_serve.py）状态。", "The watchdog script (keep_serve.py) that keeps the engine running."),
+    "set.wd": ("守护进程", "Watchdog"),
+    "set.wdHint": ("守护会监测引擎健康，异常时自动重启", "The watchdog checks engine health and restarts it when it fails"),
+    "set.wdOk": ("运行中", "Running"),
+    "set.wdNa": ("未运行", "Not running"),
+    "set.wdStop": ("停止守护", "Stop watchdog"),
+    "set.wdStart": ("启动守护", "Start watchdog"),
+    "set.wdStopping": ("正在停止守护…", "Stopping watchdog…"),
+    "set.wdStarting": ("正在启动守护…", "Starting watchdog…"),
+    "set.est": ("占用预估", "Footprint estimate"),
+    "set.estSub": ("按当前模型与头寸，实时估算显存、内存与硬盘占用", "Live estimate of VRAM, RAM and disk for the loaded model"),
+    "set.estVram": ("显存", "VRAM"),
+    "set.estRam": ("内存", "RAM"),
+    "set.estDisk": ("硬盘（模型文件）", "Disk (model files)"),
+    "set.estVramHint": ("引擎会按可用显存自己收缩 KV 与上下文；显存小只降速，不否决运行。",
+                        "The engine shrinks KV and context to fit VRAM; less VRAM only lowers speed."),
+    "set.estNone": ("未加载模型，无法预估", "No model loaded — nothing to estimate"),
+    "set.params": ("启动参数与推荐值", "Engine parameters & suggestions"),
+    "set.paramsSub": ("按本机显存 / 内存 / 硬盘现算，可一键写入引擎配置", "Computed from local VRAM / RAM / disk; one click writes the engine config"),
+    "set.reserveVram": ("显存预留", "VRAM reserve"),
+    "set.reserveRam": ("内存预留", "RAM reserve"),
+    "set.resident": ("专家常驻预算", "Resident expert budget"),
+    "set.ctx": ("上下文（max-context）", "Context (max-context)"),
+    "set.mib": ("MiB", "MiB"),
+    "set.gib": ("GiB", "GiB"),
+    "set.rec": ("推荐", "Suggested"),
+    "set.applyRec": ("应用推荐值", "Apply suggestions"),
+    "set.noEngineCfg": ("未找到引擎配置文件，无法写入", "Engine config not found — cannot write"),
+    "set.recApplied": ("已写入引擎配置（重启引擎后生效）", "Written to engine config (takes effect after restart)"),
+    "set.recWhy": ("预留 = 留给桌面与其他程序的余量；预留越多，引擎能用的显存 / 内存越少。",
+                   "Reserve is headroom for the desktop and other apps; more reserve leaves less for the engine."),
+    "set.autoModel": ("启动时自动运行", "Auto-load on start"),
+    "set.autoModelHint": ("启动器连上引擎后自动加载这个模型（仅选已装好的）", "Load this model automatically once the engine is reachable"),
+    "set.autoModelNone": ("不自动", "Off"),
+    "set.autoModelDone": ("已自动加载 {m}", "Loaded {m} automatically"),
+    "set.saved": ("已保存", "Saved"),
+    "set.autostartFail": ("写入开机启动项失败", "Failed to write the startup entry"),
+    "set.wdStopped": ("已停止 {n} 个守护进程", "Stopped {n} watchdog process(es)"),
+    "set.wdNan": ("没有正在运行的守护进程", "No watchdog process is running"),
+    "set.wdNoCmd": ("未配置守护启动命令（watchdog_start_cmd）", "No watchdog start command configured (watchdog_start_cmd)"),
+    "set.note": ("这些设置保存在启动器目录的 basalt-launcher.json（与 ~/.basalt-launcher.json）中。命令行参数与环境变量（如 --upstream、BASALT_*）优先于配置文件。",
+                 "These settings are stored in basalt-launcher.json beside the launcher (or ~/.basalt-launcher.json). Command-line flags and BASALT_* environment variables take precedence."),
+
+    "nav.system": ("系统", "System"),
+
+    "ov.decode": ("解码", "Decode"),
+    "ov.prefill": ("预填充", "Prefill"),
+    "ov.best": ("最佳 {v} tok/s · {n} tok", "Best {v} tok/s · {n} tok"),
+    "ov.last": ("上次 {n} tok / {s} s · {p}% 缓存", "Last {n} tok / {s} s · {p}% cached"),
+    # 缓存命中很高时，真正送进模型算的只有**新增**那几个 token。
+    # 这时拿总 prompt 做说明会和主值差两个数量级，换成新增量。
+    # 概览页每格只有 ~200px（11 号字约 24 个汉字位），文案必须压到一行放得下：
+    # 命中率已经由"新增 vs 总长"隐含表达，不再单列百分比。
+    "ov.lastFresh": ("{s} s，新增 {n} tok",
+                     "{s} s, {n} new tok"),
+    # 超长 prompt（>32k）的单次预填吞吐远高于日常，必须标出来源，
+    # 否则用户会拿这个极限值去估"发一句话要等多久"。
+    "ov.preLong": ("{n} tok 一次读完用 {s} s · 单次值", "{n} tok in one pass, {s} s · single shot"),
+    "ov.preLongS": ("{n} tok 一次读完 · 单次值", "{n} tok in one pass · single shot"),
+    "ov.bulk": ("{n} tok 一次读完 · 单次值", "{n} tok one pass · single shot"),
+    "ov.bulkLong": ("{n} tok / {s} s，单次值", "{n} tok in {s} s, one-shot"),
+    # "灌"字在小字号下和"漫"几乎分不清（实测截图里被读成"上次 3 s 漫 11k tok"，
+    # 语义完全走偏）。改成不用生僻字的说法：直接讲"读了 N tok 用了 S 秒"。
+    #
+    # 措辞必须压在格子宽度内：这一格可用宽度只有 cw-14 ≈ 175px（13 号字），
+    # 原来写"上次读了 11k tok 用 3 s · 首字 1.2 s"共 198px，被 fit_text 截成
+    # 「上次读了 11k tok 用 3 s · 首…」—— 砍掉的正好是"首字几秒"这个唯一
+    # 还能提供新信息的数（tok 数和总秒数在主值/趋势卡里都有）。
+    # 现在把冗余的"上次"和"读了…用…s"压到最短，只保住首字。
+    "ov.preNoFresh": ("{n} tok，首字 {t} s", "{n} tok, first {t} s"),
+    "ov.win60": ("近 60 秒采样", "last 60 s"),
+    # 趋势面板的空态：面板只有 62px 高，一行说明就够了，不要再叠基线。
+    # "近 60 秒无采样"这一种不能写成"没有生成" —— 右上角可能正挂着 70.6，
+    # 句子一旦否认生成，与那个数就直接对撞。
+    "ov.trendIdleNoHist": ("近 60 秒无采样 · 当前值见右上",
+                           "no samples in the last 60 s · see the value above"),
+    "ov.trendIdle": ("尚无请求 · 发送后显示 60 秒速度曲线",
+                     "No requests yet · the 60 s curve appears after one"),
+    "ov.trendNeedLoad": ("加载模型后开始记录速度",
+                         "Speed is recorded once a model is loaded"),
+    "ov.wait": ("等待数据", "Waiting for data"),
+    # 引擎已加载但这一段时间没生成 token：曲线是一串真实的 0，
+    # 不解释的话读起来像"图坏了"。
+    "ov.idleZero": ("这段时间没有生成", "no tokens generated in this window"),
+    "ov.noReq": ("暂无请求", "no request yet"),
+    "ov.idleNoReq": ("尚无请求 · 发送后显示", "No requests yet · send one to see it"),
+    "ov.needLoad": ("{w} · 无实测数据", "{w} · no live data"),
+    "ov.experts": ("专家", "Experts"),
+    "ov.expertsSub": ("权重当前分布在各存储层", "How the weights are distributed across storage tiers"),
+    "ov.tier.vram": ("显存", "VRAM"),
+    "ov.tier.peer": ("对卡", "Peer card"),
+    "ov.tier.ram": ("内存", "RAM"),
+    "ov.tier.ssd": ("固态盘", "SSD"),
+    "ov.allResident": ("全部 {n} 个专家常驻显存", "All {n} experts resident in VRAM"),
+    # 右上角这一行是整张卡片唯一说"多少专家在哪"的地方，所以先说**在显存里的数**
+    # （用户真正关心的），再说溢出的量。只写"5949/10240 在固态盘"时，
+    # 读者还得自己做减法才知道显存里装了多少。
+    "ov.spill": ("显存 {a} 个 · 固态盘 {c} 个（{g}）",
+                 "{a} in VRAM · {c} on SSD ({g})"),
+    "ov.spillNoVram": ("固态盘 {c} 个（{g}）",
+                       "{c} on SSD ({g})"),
+    "ov.lastAgo": ("上次请求 {t}前", "last request {t} ago"),
+    "ov.heroHint": ("本机接入点 · 端口 8080", "local endpoint · port 8080"),
+    # ---- 专家卡：六边形点阵（与原版控制台同一形态） ----
+    # 形态照原版保留，重点是**标注不能错**：
+    #   · 图例的数字与右上角同一口径（都数专家，不数格）；
+    #   · 说明行讲清"一格 = 多少专家"，读者才不会去数格子再对不上总数。
+    "ov.mapCell": ("每格约 {per} 个专家 · 颜色为权重所在层",
+                   "About {per} experts per cell · colour = the layer holding them"),
+    "ov.tierZero": ("0 个", "0"),
+    "ov.tierCount": ("{v} 个", "{v}"),
+    "ov.mapTop": ("{tier}占比最高，约 {p}%", "Most stay in {tier}, about {p}%"),
+    # 专家卡空态：不画空轨道、不列四个「–」，只用一句话说清为什么空。
+    # 只有一句：分开写"加载后…" + "请求后…"两句会读成复读，
+    # 而这两件事其实是同一条时间的先后（先加载、再发请求）。
+    "ov.mapWaitLoad": ("加载模型并发送一次请求后，这里显示各存储层的权重分布",
+                       "Once a model is loaded and one request is sent, the tier distribution appears"),
+    "ov.mapWaitReq": ("已加载，等待首个请求。发送后这里显示各存储层的权重分布",
+                      "Loaded, waiting for the first request. Send one to see the tier distribution"),
+    "ov.splitHint": ("发送一次请求后显示分流构成", "Send one request to see the split"),
+    "ov.k.model": ("模型", "Model"),
+    "ov.k.version": ("版本", "Version"),
+    "ov.k.quant": ("量化", "Quant"),
+    "ov.k.context": ("上下文", "Context"),
+    "ov.k.slots": ("槽位", "Slots"),
+    "ov.k.spec": ("投机解码", "Speculative"),
+    "ov.k.kv": ("KV 格式", "KV format"),
+    "ov.k.expertCache": ("专家缓存", "Expert cache"),
+    "ov.k.ramExperts": ("内存专家", "RAM experts"),
+    # 这一行统计的是**真正落在盘上、且未被内存缓存**的专家数（引擎 spill.experts），
+    # 与上面专家卡里按「权重块分配层」数出来的固态盘数**不是同一个量**，
+    # 实测 5626 对 6880，差的是被页缓存住的那部分。标签必须说清是哪一种，
+    # 否则同一屏两处"固态盘/盘上"数字不等，读者只会认为界面算错了。
+    "ov.k.spill": ("盘上未缓存", "Uncached on SSD"),
+    "ov.k.vramFree": ("空闲显存", "Free VRAM"),
+    "ov.k.upstream": ("上游", "Upstream"),
+    "ov.v.slots": ("{n} 槽 · 活跃 {a}", "{n} slots · {a} busy"),
+    "ov.v.slots1": ("1 槽 · 活跃 {a}", "1 slot · {a} busy"),
+    "ov.v.spec": ("{n} 步 · MTP {m}", "{n} steps · MTP {m}"),
+    "ov.v.off": ("关", "off"),
+    "ov.v.resident": ("常驻", "resident"),
+    "ov.v.none": ("无", "none"),
+    "ov.v.cacheSlots": ("{m}（{n} 槽）", "{m} ({n} slots)"),
+    "ov.t.requests": ("请求数", "Requests"),
+    "ov.t.prompt": ("提示词", "Prompt"),
+    "ov.t.reuse": ("缓存复用", "Cache reuse"),
+    "ov.t.cost": ("成本", "Cost"),
+    "ov.t.parked": ("停放会话", "Parked chats"),
+    "ov.t.restored": ("恢复", "Restored"),
+    "ov.t.parkedV": ("{n} 个 · {m} MiB", "{n} · {m} MiB"),
+    "ov.t.restoredV": ("{n} 次 · {ms} ms", "{n} × · {ms} ms"),
+
+    "slots.slot": ("槽位 {n}", "Slot {n}"),
+    "slots.busy": ("运行中", "Busy"),
+    "slots.idle": ("空闲", "Idle"),
+    # 空闲但上下文/草稿还有数：那是上一轮留下的，必须说清来源，
+    # 否则"空闲"配"上下文 15k"读起来像自相矛盾。
+    "slots.kept": ("空闲 · 保留下轮", "Idle · kept"),
+    "slots.context": ("上下文", "Context"),
+    "slots.lookups": ("专家查找", "Expert lookups"),
+    # 空闲槽位没有 hit 数据时不能印「显存 0% · 对卡 0% · 内存 0%」：
+    # 三个 0 并排会被读成"每次查找全部落空"，真相是"这个槽位还没查过"。
+    "slots.noLookup": ("该槽位暂无查找记录", "No lookups on this slot yet"),
+    "slots.drafts": ("草稿", "Drafts"),
+    # 同理，草稿 0 / 0 是分母为零的分数，读起来像算错了。
+    "slots.noDraft": ("尚未生成草稿", "No drafts yet"),
+    "slots.output": ("生成", "Output"),
+    # 柱高是"在这几个值里谁高谁低"，不是"从 0 开始的百分比"——
+    # 图注必须把读数依据（柱上数字）说出来，否则会被误读成绝对刻度。
+    "slots.accept": ("按草稿位置的接受率（数字为准，柱高只示高低）",
+                     "Acceptance by draft position (numbers are exact; bar height shows rank)"),
+    "slots.accepted": ("接受 {p}%", "accept {p}%"),
+    "slots.avgWindow": ("平均窗口 {n}", "avg window {n}"),
+    "slots.ttft": ("首字 {n}s", "TTFT {n}s"),
+    "slots.read": ("读取 {n} ms", "read {n} ms"),
+    "slots.none": ("无槽位数据", "No slot data"),
+    "slots.count": ("槽位数量", "Slots"),
+    "slots.custom": ("自定义", "Custom"),
+    "slots.apply": ("应用", "Apply"),
+    "slots.noteSame": ("当前 {n} 个。拖动滑块选新的数量，再点「应用」",
+                       "{n} now. Drag the slider, then press Apply"),
+    "slots.notePending": ("将从 {a} 改为 {b}，点「应用」生效（会重启引擎，约 25 秒）",
+                          "Will change {a} → {b}; press Apply to take effect (restarts the engine, ~25s)"),
+    "slots.noteOk": ("引擎实际 {n} 个槽位", "Engine runs {n} slots"),
+    # 英文单数要单独给一条："Engine runs 1 slots" 是明显的语法错误。
+    # 引擎允许 --max-running 1，这个分支是真会走到的，不是理论情况。
+    "slots.noteOk1": ("引擎实际 1 个槽位", "Engine runs 1 slot"),
+    "slots.noteDiff": ("引擎实际 {n} 个槽位（由服务端 --max-running 决定）· 配置 {m}，多出的按「未创建」显示",
+                       "Engine runs {n} slots (server --max-running) · configured {m}, extras shown as not created"),
+    "slots.noteDiff1": ("引擎实际 1 个槽位（由服务端 --max-running 决定）· 配置 {m}，多出的按「未创建」显示",
+                        "Engine runs 1 slot (server --max-running) · configured {m}, extras shown as not created"),
+    "slots.absent": ("未创建", "Not created"),
+    "slots.absentHint": ("引擎当前没有这个槽位；槽位数由服务端 --max-running 决定。",
+                         "The engine has no such slot; the count comes from the server's --max-running."),
+    "ov.v.slotsCfg": ("配置 {m}", "configured {m}"),
+    # 引擎未上报槽位总数时的写法：只报活跃数，不印 "?"（那是实现细节）。
+    "ov.v.slotsActiveOnly": ("活跃 {a}", "{a} busy"),
+    # 加载阶段实际槽位数会小于配置值（引擎先建 1 个，之后按需扩）。
+    # 只说"配置 3"会和主值 0/1 打架，所以单独给一句把两个数都摆出来。
+    "ov.v.slotsNow": ("现有 {n} · 配置 {m}", "{n} now · {m} configured"),
+    # 上下文格：主值是每槽容量，副行给弹性上限（KV 能涨到的天花板）。
+    "ov.ctxCeil": ("可弹性扩到 {v}", "expands to {v}"),
+    # 概览信息层级：一级「运行状态」→ 二级「性能趋势 / 专家去向」→ 三级「引擎详情」
+    "ov.trend": ("性能趋势", "Performance trend"),
+    "ov.trendSub": ("最近请求的速度变化", "Speed across recent requests"),
+    "ov.detail": ("引擎详情", "Engine details"),
+    "ov.sec.runtime": ("运行参数", "Runtime"),
+    "ov.sec.totals": ("累计", "Since start"),
+    "ov.m.ctx": ("上下文", "Context"),
+    "ov.m.slots": ("槽位", "Slots"),
+    "ov.m.engine": ("引擎", "Engine"),
+    # 第一格：引擎进程（不是模型）的状态。与"未加载/就绪"是两个维度 ——
+    # 引擎可以在跑而模型没装，这时用户的下一步是"加载"而不是"启动"。
+    "ov.v.engUp": ("运行中", "Running"),
+    "ov.v.engUpSub": ("进程在线", "process alive"),
+    # 引擎进程活着但模型没加载：第一格说"运行中"、顶栏说"未加载"，
+    # 同一屏两个结论并列会让人以为界面打架。副行把后半句补上。
+    "ov.v.engUpUnloaded": ("进程在线 · 模型未加载", "process alive · no model loaded"),
+    "ov.v.engUpLoading": ("进程在线 · 模型加载中", "process alive · model loading"),
+    "ov.v.engStarting": ("启动中", "Starting"),
+    "ov.v.engStartingSub": ("已等 {s} 秒", "{s}s elapsed"),
+    "ov.v.engStopping": ("停止中", "Stopping"),
+    "ov.v.engDown": ("未启动", "Stopped"),
+    "ov.v.engDownSub": ("去「引擎」页启动", "Start it on the Engine page"),
+
+    "hw.vram": ("显存", "VRAM"),
+    "hw.util": ("利用率", "Utilization"),
+    "hw.temp": ("温度", "Temp"),
+    "hw.vramParts": ("显存构成", "VRAM breakdown"),
+    "hw.experts": ("专家", "Experts"),
+    "hw.kv": ("KV", "KV"),
+    "hw.other": ("其他", "Other"),
+    "hw.unaccounted": ("其他（含权重与工作区）", "Other (weights, workspace)"),
+    "hw.vramSum": ("已用 {u} = 专家 {a} + KV {k} + 其他 {o}", "Used {u} = experts {a} + KV {k} + other {o}"),
+    "hw.pcie": ("PCIe {g}/{gm} x{w} · 收 {r} MB · 发 {t} MB",
+                "PCIe {g}/{gm} x{w} · RX {r} MB · TX {t} MB"),
+    "hw.cores": ("{c} 核 / {t} 线程", "{c} cores / {t} threads"),
+    "hw.throttle": ("降频：{v}", "Throttling: {v}"),
+    "hw.noGpu": ("未检测到显卡", "No GPU detected"),
+    # 三种"没数据"要分开讲，否则用户不知道是没卡、驱动没装，还是软件坏了。
+    "hw.noGpuNoCard": ("本机没有 NVIDIA 显卡，或显卡未被系统识别。\n"
+                       "Basalt 需要 CUDA 显卡；没有显卡的机器只能连接远端引擎使用。",
+                       "This machine has no NVIDIA GPU, or the card is not recognised.\n"
+                       "Basalt needs a CUDA GPU; without one, connect to a remote engine instead."),
+    "hw.noGpuNoDriver": ("系统已识别显卡，但没有读到它的状态 —— 通常是没有安装或未更新驱动。\n"
+                         "安装 NVIDIA 驱动后重新打开本程序。",
+                         "The card is present but its state could not be read — usually a missing "
+                         "or outdated driver.\nInstall the NVIDIA driver, then reopen this application."),
+    "hw.srcLocal": ("本机读数", "Local readings"),
+    "hw.cpuRam": ("处理器与内存", "CPU and memory"),
+    "hw.cpu": ("处理器占用", "CPU load"),
+    "hw.ram": ("内存 ", "RAM "),
+    # 磁盘读取与空闲显存拆成两条：两项各自都可能缺失，拼成一句就会出现
+    # "磁盘读取 12.3 MB/s · 空闲显存 –" 这种半截话。缺哪项就不写哪项。
+    # 标"当前"：右边紧跟着一张 60 秒历史柱状图，两者时间尺度不同。
+    # 原来只写"磁盘读取 0.0 MB/s"配一张有起伏的图，读者会以为
+    # "明明是 0，图上怎么有柱子"—— 0.0 是这一刻的瞬时值，
+    # 柱子是过去 60 秒的取速率，不标清楚就成了一处自相矛盾。
+    "hw.diskRead": ("磁盘读取 {v} MB/s（实时）", "Disk read {v} MB/s (now)"),
+    "hw.vramFree": ("空闲显存 {f}", "Free VRAM {f}"),
+    "hw.power60": ("功耗 · 最近 60 秒", "Power · last 60 s"),
+    "hw.temp60": ("温度 · 最近 60 秒", "Temperature · last 60 s"),
+    "hw.mem60": ("显存 · 最近 60 秒", "VRAM · last 60 s"),
+    "hw.miniAvg": ("峰值 {v} · 当前 {c}", "peak {v} · now {c}"),
+    "hw.disk60": ("最近 60 秒读取速率", "Read rate, last 60 s"),
+    "hw.util60": ("利用率 · 最近 60 秒", "Utilization · last 60 s"),
+    # 纵轴自适应时必须把上限写出来，否则"曲线突然变陡"会被误读成负载升高。
+    "hw.utilPeak": ("（峰值 {v}% · 纵轴 0–{m}%）", " (peak {v}% · axis 0–{m}%)"),
+    "hw.h2d": ("主机 → 显卡 {v} GB/s", "Host → GPU {v} GB/s"),
+
+    "req.records": ("记录", "Transcripts"),
+    "req.metrics": ("指标", "Metrics"),
+    "req.all": ("全部", "All"),
+    "req.active": ("活动", "Active"),
+    "req.errors": ("错误", "Errors"),
+    "req.search": ("按 id、路径或模型过滤", "Filter by id, path or model"),
+    "req.clear": ("清除记录", "Clear all"),
+    "req.clearAsk": ("清除服务器上保存的请求记录，确定吗？", "Clear the request records kept on the server?"),
+    "req.none": ("暂无请求", "No requests yet"),
+    "req.emptyTitle": ("暂无请求记录", "No requests yet"),
+    "req.emptyHint": ("通过「对话」页或任意客户端发起请求后，\n记录将显示在此处。",
+                      "Start a chat, or call the API from any client,\nand records will show up here."),
+    "req.noMatch": ("无匹配请求", "No request matches"),
+    "req.pick": ("选择一条记录以查看提示词、推理过程与回答", "Pick a request to read its prompt, thinking and answer"),
+    "req.read": ("读取", "Read"),
+    "req.tools": ("工具", "Tools"),
+    "req.request": ("请求", "Request"),
+    "req.response": ("响应", "Response"),
+    "req.th.time": ("时间", "Time"),
+    "req.th.path": ("路径", "Path"),
+    "req.th.state": ("状态", "State"),
+    "req.th.prompt": ("提示", "Prompt"),
+    "req.th.cached": ("缓存", "Cached"),
+    # 记录表的状态列。引擎发来的是英文枚举，必须翻过来 —— 列宽 78px，
+    # 直接印 completed 还会被截成 "complete"。
+    "req.st.done": ("已完成", "Done"),
+    "req.st.running": ("生成中", "Running"),
+    "req.st.queued": ("排队中", "Queued"),
+    "req.st.reading": ("读取中", "Reading"),
+    "req.st.error": ("失败", "Failed"),
+    "req.st.cancelled": ("已取消", "Cancelled"),
+    # 引擎把「没走完生成就结束」的请求也标成 completed（实测 16 条
+    # usage 为空、时长 0.01–0.02 s、predicted_n=0）。界面上直接写
+    # 「已完成」会与右侧空白的回答面板打架，改用这个更准确的词。
+    "req.st.aborted": ("未产出", "No output"),
+    "req.th.out": ("输出", "Output"),
+    "req.th.rate": ("速率", "Rate"),
+    "req.th.ttft": ("首字", "TTFT"),
+    "req.th.dur": ("时长", "Duration"),
+    "req.th.slot": ("槽", "Slot"),
+    "req.th.reuse": ("复用", "Reuse"),
+    "req.th.dec": ("解码", "Decode"),
+    "req.th.hit": ("命中", "Hit"),
+    "req.th.draft": ("草稿", "Draft"),
+    "req.th.fin": ("结束", "Finish"),
+    "req.streamed": ("流式响应：回复以事件流形式返回，无单一响应体。文本内容见「读取」。",
+                     "Streamed: the reply went out as events and has no single body. See Read."),
+    "req.trunc": ("（此视图已截断）", "(cut short in this view)"),
+    "req.cutShort": ("请求体已截断，不足以完整还原对话；完整内容见「请求」页。",
+                     "The request body was cut short, so it can't be read as a conversation; see Request."),
+    "req.noTools": ("此请求未提供工具。", "This request offered no tools."),
+    "req.toolsN": ("已提供 {n} 个工具（见「工具」栏）",
+                   "{n} tools offered (see the Tools tab)"),
+    "req.noToolCalls": ("没有工具调用。", "No tool calls."),
+    "req.prompt": ("提示词", "Prompt"),
+    "req.thinking": ("思考", "Thinking"),
+    "req.answer": ("回答", "Answer"),
+    "req.foot": ("{n} / {cap} 条记录保留在服务器内存中", "{n} of {cap} records kept on the server"),
+    "req.noStats": ("上游未上报这批请求的耗时与 token 统计，故各列为空。"
+                    "请求本身已正常完成，详细内容可在右侧查看。",
+                    "The upstream did not report timings or token counts for these "
+                    "requests, so those columns are blank. The requests themselves "
+                    "completed; open one on the right to read its content."),
+
+    "logs.live": ("实时 · {n} 行", "Live · {n} lines"),
+    # 权重分配逐块日志折叠后的替代行（一次加载几百条，全显示等于刷屏）
+    "logs.loadNoise": ("权重逐块分配已折叠 · 共 {n} 条",
+                       "Per-block weight allocation collapsed · {n} lines"),
+    "logs.empty": ("（暂无日志：已被清空，或引擎启动后尚无输出）",
+                   "(No log lines yet: cleared, or the engine just started)"),
+    "logs.repeat": (" ×{n}", " ×{n}"),
+    "logs.connecting": ("连接中", "Connecting"),
+    "logs.all": ("全部", "All"),
+    "logs.warn": ("警告及以上", "Warnings"),
+    "logs.eng": ("引擎", "Engine"),
+    "logs.srv": ("服务", "Server"),
+    "logs.proc": ("进程", "Process"),
+    "logs.clear": ("清空", "Clear"),
+    "logs.wrapOn": ("自动换行", "Wrap"),
+    "logs.wrapOff": ("自动换行", "Wrap"),
+    "logs.wrapHintOn": ("长行自动折行。切换为单行以按列对齐", "Long lines wrap; click for single-line column view"),
+    "logs.wrapHintOff": ("长行不折行，需横向滚动。切换为折行显示", "Long lines are single-line; scroll right, or click to wrap"),
+
+    "chat.salty": ("Salty 助手（可读取本机状态与文档）", "Salty (reads live state and docs)"),
+    "chat.think": ("思考", "Thinking"),
+    "chat.effort": ("推理强度", "Reasoning effort"),
+    "chat.send": ("发送", "Send"),
+    "chat.stop": ("停止", "Stop"),
+    "chat.new": ("新对话", "New chat"),
+    "chat.hint": ("Ctrl+Enter", "Ctrl+Enter"),
+    "chat.ph": ("输入消息，Ctrl+Enter 发送", "Type a message, Ctrl+Enter to send"),
+    "chat.attach": ("附件", "Attach"),
+    "chat.clearAttach": ("清空附件", "Clear files"),
+    "chat.export": ("导出", "Export"),
+    "chat.exportTitle": ("Basalt 对话", "Basalt conversation"),
+    "chat.params": ("参数", "Params"),
+    "chat.sampling": ("采样参数（当前生效值取自 /props，留空则用引擎默认）", "Sampling (defaults shown by /props)"),
+    "chat.exported": ("已导出 {p}", "Exported {p}"),
+    "chat.attachTooBig": ("图片超过 20 MB，引擎通常不予接受：{n}", "Image over 20 MB: {n}"),
+    "chat.attachOnly": ("（见附件）", "(see attachments)"),
+    "chat.you": ("你", "You"),
+    "chat.model": ("模型", "Model"),
+    "chat.thinking": ("思考：", "Thinking: "),
+    "chat.failed": ("失败：{e}", "Request failed: {e}"),
+    "chat.streamErr": ("流中断：{e}", "Stream interrupted: {e}"),
+    "chat.toolState": ("查看实时状态", "Checking live state"),
+    "chat.toolSearch": ("搜索文档：{q}", "Searching docs: {q}"),
+    "chat.toolRead": ("读取文档：{p}", "Reading doc: {p}"),
+    "chat.toolErr": ("工具失败：{e}", "Tool failed: {e}"),
+    "chat.budget": ("工具调用预算已用尽，将基于现有结果作答。", "Tool budget used up; answering from what we have."),
+    "chat.noModel": ("未加载模型", "No model loaded"),
+    "chat.empty": ("发送消息以使用当前已加载模型。", "Send a message to try the loaded model."),
+    "chat.stat": ("{rate} tok/s · {n} tok · TTFT {ttft} ms", "{rate} tok/s · {n} tok · TTFT {ttft} ms"),
+
+    "bench.title": ("基准测试", "Benchmark"),
+    "bench.intro": ("对当前已加载模型依次执行四项固定测试。已关闭推理模式，顺序固定，不支持单项执行。"
+                    "整轮约 1–3 分钟（含预填充 16K），期间模型不能应答其它请求。",
+                    "Runs four fixed prompts against the loaded model, once. Thinking is off. "
+                    "The order is fixed. About 1–3 min including the 16K prefill; "
+                    "the model can't answer other requests meanwhile."),
+    "bench.model": ("模型", "Model"),
+    "bench.gpu": ("GPU", "GPU"),
+    "bench.run": ("运行", "Run"),
+    "bench.cancel": ("取消", "Cancel"),
+    "bench.again": ("再次运行", "Run again"),
+    "bench.pending": ("等待", "Pending"),
+    "bench.running": ("运行中", "Running"),
+    "bench.done": ("完成", "Done"),
+    "bench.failed": ("失败：{msg}", "Failed: {msg}"),
+    "bench.cancelled": ("已取消", "Cancelled"),
+    "bench.noModel": ("没有已加载的模型。", "No model is loaded."),
+    "bench.waitIdle": ("请等待服务器空闲", "Wait for the server to be idle"),
+    "bench.measuring": ("测量中", "Measuring"),
+    "bench.conv": ("对话", "Conversation"),
+    "bench.struct": ("结构化 JSON", "Structured JSON"),
+    "bench.prose": ("散文", "Prose"),
+    "bench.prefill": ("预填充 (16K)", "Prefill (16K)"),
+    # 每一项测什么、结果该看哪个数 —— 跑之前用户需要知道这一项为什么存在，
+    # 否则四个名字只是四个词。同时这也把基准页下方那片空白填上。
+    "bench.d.conv": ("单轮短问答，测常用场景的解码速度。指标为 tok/s，即稳定生成阶段每秒输出 token 数。",
+                     "Single-turn short Q&A. Measures decode rate in tok/s over the steady-state "
+                     "generation phase."),
+    "bench.d.struct": ("要求严格输出 JSON，检验指令遵循的稳定性。指标为 JSON 合法性与解码速度。",
+                       "Constrained JSON output. Measures format compliance and decode rate."),
+    "bench.d.prose": ("长段落生成，检验长输出的速度衰减。指标为首字延迟与平均 tok/s。",
+                      "Long-form generation. Measures throughput decay over an extended output, "
+                      "reported as first-token latency and mean tok/s."),
+    "bench.d.prefill": ("一次塞入 16K 上下文，测「读得快不快」。看「预填充 tok/s」，它决定长文档进来要等多久。",
+                        "16K context in a single request. Measures prefill rate, which determines "
+                        "how long a long document takes to ingest."),
+    "bench.what": ("这四项各测什么", "What each test measures"),
+    "bench.acc": ("接受率 {v}%", "acceptance {v}%"),
+    "bench.len": ("每步 {v} token", "{v} tok / step"),
+    "bench.est": ("服务器未返回计时：速度按墙钟时间计算。",
+                  "The server sent no timings: rates here come from the wall clock."),
+    "bench.last": ("上次结果 · {t}", "Last run · {t}"),
+
+    "docs.search": ("搜索", "Search"),
+    "docs.placeholder": ("输入关键词，例如 experts、kv、slots", "Words to search for, e.g. experts, kv, slots"),
+    "docs.none": ("没有结果", "No results"),
+    "docs.results": ("{n} 条结果", "{n} results"),
+    "docs.read": ("读取", "Read"),
+    "docs.failed": ("失败：{e}", "Failed: {e}"),
+    "docs.pick": ("选一条结果以阅读该页", "Pick a result to read the page"),
+    "docs.loading": ("正在读取文档目录…", "Loading the docs index…"),
+    "docs.toc": ("{n} 篇 · 全部文档", "{n} pages · all docs"),
+    "docs.th.doc": ("文档", "Page"),
+    "docs.th.head": ("章节", "Section"),
+
+    "tools.tokenize": ("分词", "Tokenize"),
+    "tools.detokenize": ("反分词", "Detokenize"),
+    "tools.tokIn": ("文本", "Text"),
+    "tools.tokOut": ("token", "Tokens"),
+    "tools.tokHint": ("输入文本，获得焦点后即清空、可直接输入", "Type text — it clears when you click in"),
+    "tools.needText": ("先在上面输入要分词的文本", "Type some text above first"),
+    "tools.detokHint": ("输入 token id，用空格或逗号分隔", "Token ids, separated by spaces or commas"),
+    "tools.endpoints": ("端点查看", "Endpoint inspector"),
+    "tools.endpointHint": ("点上面任一地址，这里会显示引擎直接返回的原始 JSON。\n"
+                           "/health 看是否已加载，/metrics 看实时速度与显存，/props 看模型能力。",
+                           "Pick an address above to see the engine's raw JSON.\n"
+                           "/health shows what is loaded, /metrics the live rates and VRAM."),
+    "tools.engine": ("引擎操作", "Engine actions"),
+    "tools.wake": ("唤醒", "Wake"),
+    "tools.resetTotals": ("重置总计", "Reset totals"),
+    "tools.resetAsk": ("重置累计统计（当前值会另存为 .prev.json），确定吗？",
+                       "Reset the totals (the current ones are kept in .prev.json). Continue?"),
+    "tools.vram": ("专家缓存保留显存", "Expert cache reserve"),
+    "tools.vramHint": ("MiB，留空表示不限制", "MiB, empty for none"),
+    # ---- 引擎版本检测 ----
+    "eng.updateAvail": ("引擎有新版本 {v}（当前 {cur}）",
+                        "Engine update available: {v} (you have {cur})"),
+    "eng.updateGo": ("查看发行说明", "Release notes"),
+    "eng.upToDate": ("引擎已是最新版本 {v}", "Engine is up to date ({v})"),
+    "eng.checking": ("正在检查引擎版本…", "Checking engine version…"),
+    "eng.checkFail": ("无法连接版本服务器，未能检查更新",
+                      "Could not reach the release server; update check skipped"),
+    "eng.updateHint": ("升级引擎前应先停止引擎进程，卸载并替换程序目录后重新启动。",
+                       "Stop the engine process before upgrading; replace the program "
+                       "directory, then start it again."),
+    "tools.closeTitle": ("关闭窗口时", "On window close"),
+    "tools.closeAsk": ("每次询问", "Ask every time"),
+    "tools.closeExit": ("退出并停止引擎", "Quit and stop the engine"),
+    "tools.closeHide": ("仅关闭窗口，引擎继续", "Close the window, keep the engine"),
+    "tools.closeHint": ("决定点窗口关闭按钮时的行为。仅当引擎由本程序启动时生效。",
+                        "Controls what the window close button does. Applies only when the "
+                        "engine was started by this launcher."),
+    "tools.apply": ("应用", "Apply"),
+    "tools.vramAsk": ("这会改变引擎的显存预算，可能影响正在运行的请求。确定吗？",
+                      "This changes the engine's VRAM budget and may affect running requests. Continue?"),
+    "tools.pricing": ("定价（每百万 token 美元）", "Pricing (USD per million tokens)"),
+    "tools.pIn": ("输入", "Input"),
+    "tools.pOut": ("输出", "Output"),
+    "tools.pCw": ("缓存写入", "Cache write"),
+    "tools.pCh": ("缓存命中", "Cache hit"),
+    "tools.save": ("保存", "Save"),
+    "tools.models": ("模型", "Models"),
+    "tools.diag": ("诊断", "Diagnostics"),
+    "tools.diagBtn": ("导出诊断信息", "Export diagnostics"),
+    "tools.diagDone": ("已复制到剪贴板，并保存到 {p}", "Copied to clipboard and saved to {p}"),
+    "tools.sent": ("已发送：{p}", "Sent: {p}"),
+    "tools.failed": ("失败：{e}", "Failed: {e}"),
+    "tools.ok": ("完成", "Done"),
+}
+
+
+def tr(key, **kw):
+    pair = STR.get(key)
+    if not pair:
+        # 找不到 key 绝不能把 key 本身印到界面上 —— 实测踩过：
+        # 模型库读文档失败时页面印出了那个键名本身（点号分隔的标识符），
+        # 还被当成模型名填进表格、详情标题、右上角一共四处，像程序崩了。
+        # 这里退回一个中性占位；开发期用 STRICT_I18N 环境变量把漏 key 暴露出来。
+        if os.environ.get("STRICT_I18N"):
+            raise KeyError(f"missing i18n key: {key}")
+        return "–"
+    s = pair[0] if LANG == "zh" else pair[1]
+    if kw:
+        try:
+            return s.format(**kw)
+        except Exception:
+            return s
+    return s
+
+
+# 引擎的日志体里自带一行开头的时间戳（"12-12 20:25:53 " 或 "2026-12-12 20:25:53.123 "）。
+# 日志页左侧已经单独渲染了本地时间列，这里把消息体开头那份剥掉，
+# 否则每行会看到两个时间，而且两个时间不一定相等（一个是本机接收时间，
+# 一个是引擎打点时间），读起来容易误判。
+_RE_LEAD_TS = re.compile(
+    r"^\s*(?:\d{4}-)?\d{1,2}-\d{1,2}[ T]\d{1,2}:\d{2}:\d{2}(?:[.,]\d+)?\s*")
+
+
+def _strip_dup_ts(msg):
+    if not msg:
+        return msg
+    return _RE_LEAD_TS.sub("", msg, count=1)
+
+
+# ---------------------------------------------------------------- 设计令牌（Apple HIG 语义色，浅色）
+class C:
+    # 背景三级：整页 / 卡片 / 卡片内再分组
+    BG = "#F2F2F7"        # systemGroupedBackground
+    CARD = "#FFFFFF"      # secondaryGroupedBackground
+    # 前景文字：label / secondaryLabel / tertiaryLabel
+    # 三档都按 WCAG AA 取值（≤17px 文字需 4.5:1），在 BG / CARD / FILL 上实测：
+    #   TEXT  13.4–17.0 · TEXT2 5.53–6.35 · TEXT3 4.62–5.71 —— 全部达标。
+    # 之前 TEXT3 用系统 tertiaryLabel #8E8E93 在 BG 上只有 2.92:1，17 万像素的分析里
+    # 大片说明文字与副标签都读不清，所以这里改为加深后的值；系统原值保留在 GRAY。
+    TEXT = "#1C1C1E"
+    TEXT2 = "#5F5F64"
+    TEXT3 = "#6B6B70"
+    # 分隔线
+    SEP = "#E5E5EA"       # 卡片内发丝线
+    SEP2 = "#C6C6C8"      # opaqueSeparator
+    # 填充（systemFill 系列在白底上的合成值）
+    FILL = "#EFEFF1"      # tertiaryFill，轨道背景
+    FILL2 = "#E4E4E8"     # systemFill，悬停
+    HOVER = "#DCDCE1"
+    # 滚动条滑块：比 FILL2 再深一点，在 BG 上要能看出"这里可以拖"
+    # （FILL2 在 BG 上只有 1.06:1，滑块会彻底融进背景）
+    SCROLL_THUMB = "#A1A1A6"
+    SCROLL_THUMB_H = "#8A8A8E"
+    # 系统色：填充/描边用原值（色块不需要对比度），文字用 *_T 加深版
+    # （原值 GREEN 2.22:1、ORANGE 2.20:1、TEAL 2.57:1，当文字完全读不出来）
+    BLUE = "#007AFF"
+    BLUE_D = "#0062CC"
+    GREEN = "#34C759"
+    ORANGE = "#FF9500"
+    RED = "#FF3B30"
+    PURPLE = "#AF52DE"
+    TEAL = "#30B0C7"
+    INDIGO = "#5856D6"
+    GRAY = "#8E8E93"
+    BLUE_T = "#0062CC"    # 4.85–5.57
+    GREEN_T = "#0E7C34"   # 4.63–5.31
+    ORANGE_T = "#A34700"  # 5.29–6.07
+    RED_T = "#D70015"     # 4.25–5.38
+    TEAL_T = "#0A6E8C"    # 5.05–5.80
+    PURPLE_T = "#8E3BB0"  # 4.87–6.17
+    GRAY_T = "#6B6B70"
+    # 卡片投影：Canvas 不能模糊，用两层极浅的偏移圆角矩形近似
+    SH1 = "#E9E9EE"
+    SH2 = "#F0F0F4"
+
+
+# 浅色主题快照：夜间主题在它上面替换少量键；回到浅色时用它整体还原。
+_C_LIGHT = dict(C.__dict__)
+
+
+# 间距与圆角（逻辑像素，按 96 dpi 设计）
+class G:
+    PAGE = 20      # 页面左右边距
+    GAP = 16       # 卡片间距
+    PAD = 16       # 卡片内边距
+    S1, S2, S3, S4, S5 = 4, 8, 12, 16, 24
+    R_CARD = 14
+    R_CTRL = 8
+    R_PILL = 999
+
+
+# 字体：Windows 11 的 Segoe UI Variable 对应 SF Pro，Display 用于大字号，Text 用于正文。
+# 非 Windows 平台没有这些字体，按平台候选列表挑第一个系统里真实存在的，避免回退成难看的默认字体。
+_FAM = None
+_FAM_CANDIDATES = {
+    "win32": (["Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI"],
+              ["Segoe UI Variable Display", "Segoe UI", "Microsoft YaHei UI"],
+              ["Cascadia Mono", "Consolas", "Courier New"]),
+    "darwin": (["SF Pro Text", "Helvetica Neue", "PingFang SC"],
+               ["SF Pro Display", "Helvetica Neue", "PingFang SC"],
+               ["SF Mono", "Menlo", "Monaco"]),
+    "linux": (["Inter", "Noto Sans CJK SC", "Noto Sans", "DejaVu Sans", "Cantarell"],
+              ["Inter Display", "Inter", "Noto Sans CJK SC", "Noto Sans", "DejaVu Sans"],
+              ["JetBrains Mono", "DejaVu Sans Mono", "Noto Sans Mono", "Monospace"]),
+}
+
+
+def _families():
+    """返回 (正文, 大字, 等宽) 三个字体族名。首次调用时才查系统字体列表。"""
+    global _FAM
+    if _FAM is not None:
+        return _FAM
+    key = sys.platform if sys.platform in _FAM_CANDIDATES else "linux"
+    text, disp, mono = _FAM_CANDIDATES[key]
+    try:
+        have = set(tkfont.families())
+    except Exception:
+        have = set()
+
+    def pick(cands):
+        for c in cands:
+            if c in have:
+                return c
+        return cands[-1]
+
+    _FAM = (pick(text), pick(disp), pick(mono))
+    return _FAM
+
+
+def F(size_px, weight="normal", mono=False):
+    pt = max(7, round(size_px / 1.333))
+    bold = weight == "bold"
+    if sys.platform == "win32":
+        # Windows 保持原有的 Semibold 字族，视觉不动
+        if mono:
+            return ("Cascadia Mono", pt, "bold" if bold else "normal")
+        if size_px >= 20:
+            fam = "Segoe UI Variable Display Semibold" if bold else "Segoe UI Variable Display"
+        else:
+            fam = "Segoe UI Variable Text Semibold" if bold else "Segoe UI Variable Text"
+        return (fam, pt, "normal")
+    text, disp, mono_fam = _families()
+    if mono:
+        return (mono_fam, pt, "bold" if bold else "normal")
+    return ((disp if size_px >= 20 else text), pt, "bold" if bold else "normal")
+
+
+def mix(c1, c2, f):
+    a = [int(c1[i:i + 2], 16) for i in (1, 3, 5)]
+    b = [int(c2[i:i + 2], 16) for i in (1, 3, 5)]
+    return "#%02X%02X%02X" % tuple(int(round(a[i] + (b[i] - a[i]) * f)) for i in range(3))
+
+
+# ---------------------------------------------------------------- 上游
+class Upstream:
+    def __init__(self, base, api_key):
+        self.base = base.rstrip("/")
+        self.key = api_key
+        # 绕过系统代理：局域网地址不能走 HTTP_PROXY
+        self.opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+    def _req(self, path, data=None, method=None, accept=None):
+        # 调用方有的写 "v1/load"、有的写 "/v1/status"，统一补前导斜杠，
+        # 否则 base.rstrip("/") + "v1/load" 会拼成 http://hostv1/load（无效 URL）。
+        if not path.startswith("/"):
+            path = "/" + path
+        req = urllib.request.Request(self.base + path, data=data,
+                                     method=method or ("POST" if data else "GET"))
+        req.add_header("Authorization", "Bearer " + self.key)
+        if data:
+            req.add_header("Content-Type", "application/json")
+        if accept:
+            req.add_header("Accept", accept)
+        return req
+
+    def get(self, path, timeout=30.0):
+        with self.opener.open(self._req(path), timeout=timeout) as r:
+            return r.read()
+
+    def get_json(self, path, timeout=30.0):
+        return json.loads(self.get(path, timeout).decode("utf-8", "replace"))
+
+    def post(self, path, body=None, timeout=120.0):
+        data = json.dumps(body or {}).encode("utf-8")
+        with self.opener.open(self._req(path, data=data, method="POST"), timeout=timeout) as r:
+            return r.read()
+
+    def post_json(self, path, body=None, timeout=120.0):
+        return json.loads(self.post(path, body, timeout).decode("utf-8", "replace"))
+
+    def stream(self, path, timeout=120.0):
+        return self.opener.open(self._req(path, accept="text/event-stream"), timeout=timeout)
+
+
+# ---------------------------------------------------------------- 模型名称统一
+# 同一个模型在三处出现过三种写法，必须收敛成一处：
+#   alias（API 名，全小写）  qwen4-35b-a3b-abliterated
+#   文档名（首字母大写）      Qwen4-35B-A3B-abliterated
+#   文件名（含量化后缀）      Qwen4-35B-A3B-abliterated-NVFP4.basalt
+# 后缀统一用 abliterated：与上游仓库、磁盘文件名完全一致，不再出现
+# uncensored / 无审查版 / abliterated 三个词并存的情况。
+# 规则：一个模型只有一个规范名。别名 → 规范名靠下面的表；
+# 表里没有的（用户自加、引擎新增）就按"大写规范形"兜底生成，保证同样输入永远同样输出。
+_MODEL_DISPLAY = {
+    # alias: 规范显示名
+    "qwen4-35b-a3b": "Qwen4-35B-A3B",
+    "qwen4-35b-a3b-abliterated": "Qwen4-35B-A3B-abliterated",
+    "qwen3.8-flash-next": "Qwen3.8-Flash-Next",
+    "deepseek-v4.1-flash": "DeepSeek-V4.1-Flash",
+    "qwen3.8-27b": "Qwen3.8-27B",
+    "qwen3.6-35b-a3b": "Qwen3.6-35B-A3B",
+    "hy4-flash": "Hy4-flash",
+    "inkling2": "Inkling 2 Mini",
+    "ernie55": "ERNIE-5.5-Flash",
+    "gemma4": "Gemma 4",
+    "glm5next": "GLM-5.3-Flash",
+}
+
+# 反向表：任何写法（alias / 文档名 / 文件名 stem）→ alias。用于从界面输入反查。
+_MODEL_ALIAS = {v.lower(): k for k, v in _MODEL_DISPLAY.items()}
+_MODEL_ALIAS.update({k.lower(): k for k in _MODEL_DISPLAY})
+# 文件名里会出现文档名+修饰后缀（Qwen4-35B-A3B-abliterated-NVFP4），
+# 这类"带修饰的写法"单独登记，否则归一不到同一行。
+_MODEL_ALIAS["qwen4-35b-a3b-abliterated-nvfp4"] = "qwen4-35b-a3b-abliterated"
+# 历史写法兼容：早期 alias 用过 uncensored，旧配置/旧截图/旧文档里还会出现，
+# 统一映射到新的 abliterated，避免同一个模型在界面上占两行。
+_MODEL_ALIAS["qwen4-35b-a3b-uncensored"] = "qwen4-35b-a3b-abliterated"
+_MODEL_ALIAS["qwen4-35b-a3b（无审查版）"] = "qwen4-35b-a3b-abliterated"
+# 文档清单里的写法不一定等于 alias（glm5next / hy4-flash / gemma4 这些混在一起），
+# 所以把"文档里可能出现的各种写法"也登记进来，否则兜底美化会产出 Gemma-4 / Hy4-Flash
+# 这类与正式名不一致的形状。
+_MODEL_ALIAS.update({
+    "glm-5.3-flash": "glm5next", "glm5.3-flash": "glm5next",
+    "glm-5next": "glm5next", "glm5.3 flash": "glm5next",
+    "hy4 flash": "hy4-flash", "hy4flash": "hy4-flash",
+    "gemma-4": "gemma4", "gemma4-it": "gemma4", "gemma 4 it": "gemma4",
+    "ernie-5.5-flash": "ernie55", "ernie 5.5 flash": "ernie55",
+    "inkling-2-mini": "inkling2", "inkling 2 mini": "inkling2",
+})
+
+
+
+def _pretty_alias(alias):
+    """兜底：把 alias 转成人看的形状，规则固定所以可逆、可复现。
+
+    qwen4-35b-a3b → Qwen4-35B-A3B（厂商前缀首字母大写，末尾容量段整体大写）
+    """
+    if not alias:
+        return ""
+    out = []
+    for seg in str(alias).split("-"):
+        # 纯数字或数字+字母的容量段（35b / 27b / a3b / 4）整体大写
+        if seg and (seg[0].isdigit() or (seg.rstrip("._").replace(".", "").isdigit())):
+            out.append(seg.upper())
+        else:
+            out.append(seg[:1].upper() + seg[1:])
+    return "-".join(out)
+
+
+def model_display(alias_or_name):
+    """统一的模型显示名。所有界面显示点都必须走这里，不要各自取字段。
+
+    输入可以是 alias、文档名、文件名（含 .basalt 后缀）或任意大小写。
+    输出永远是同一个字符串。
+    """
+    if not alias_or_name:
+        return ""
+    raw = str(alias_or_name).strip()
+    # 文件名 → stem，再去掉量化/版权后缀（-NVFP4 / -abliterated / .basalt）
+    if raw.lower().endswith(".basalt"):
+        raw = raw[:-7]
+    key = raw.lower()
+    if key in _MODEL_ALIAS:
+        return _MODEL_DISPLAY[_MODEL_ALIAS[key]]
+    # 去掉量化后缀（-NVFP4 / -Q4_K_M 等）后再查一次。
+    # 注意这里绝不能把 -abliterated 一起剥掉：剥了之后
+    # Qwen4-35B-A3B-abliterated 会退化成 Qwen4-35B-A3B，被误认成原版。
+    # abliterated 已经是规范名的一部分，必须保留。
+    stripped = re.sub(r"-(nvfp4|int4|int8|q\d\w*|gguf)$", "", raw, flags=re.I)
+    if stripped.lower() != key and stripped.lower() in _MODEL_ALIAS:
+        return _MODEL_DISPLAY[_MODEL_ALIAS[stripped.lower()]]
+    return _pretty_alias(raw)
+
+
+def model_alias(display_or_name):
+    """显示名 / 文件名 → 引擎 alias。用于"用户选了某个名字，要发给 API"的场合。"""
+    if not display_or_name:
+        return ""
+    raw = str(display_or_name).strip()
+    if raw.lower().endswith(".basalt"):
+        raw = raw[:-7]
+    key = raw.lower()
+    return _MODEL_ALIAS.get(key, raw)
+
+
+# ---------------------------------------------------------------- 本机体检与适配判断
+# 判断一个 .basalt 能否在本机跑，只需要三个数：文件大小、显存总量、内存总量。
+# basalt 的做法是把专家（experts）留在 SSD、按需换入显存，所以判定不是"文件必须塞进显存"，
+# 而是"内存够不够放 KV 与运行时（决定能不能启动）+ 显存能常驻多少专家（决定多快）"。
+# 关键：**显存小只是慢，不构成"跑不了"**。早期版本把 KV/运行时当成固定 8.42 GiB，
+# 把所有显存小于该值的机器判成"不可行"并劝人去连服务器 —— 那是错的，已修正。
+FIT_OK, FIT_TIGHT, FIT_SLOW, FIT_NO = "fit.ok", "fit.tight", "fit.slow", "fit.no"
+
+# 12GB 显存实测基准（开发机，Qwen4-35B-A3B 32GB 文件）：
+#   显存 11.94 GB · 专家缓存仅 2.28 GB · 1286/10240 槽位（驻留 12.6%）· 解码 45~65 tok/s
+# 关键：速度不跟"驻留比例"线性相关。MoE 的路由高度集中，少量热专家承担大部分命中，
+# 所以即使只驻留 12%，命中率也能到 70% 以上。真正决定生死的是"内存够不够放下
+# KV 缓存 + 运行时"，而不是"显存能装多少专家"。
+_FIT_BASELINE = {"vram": 11.94, "ram": 33.9, "size": 32.0, "ratio": 0.126}
+# 显存里留给 KV/运行时的**下限**（不是实测值）。引擎会按可用显存自己收缩上下文，
+# 所以显存小于 8.42 GiB 照样能跑 —— 早期把实测值当固定门槛是错的。
+_VRAM_FLOOR = {"kv_min": 2.5, "kv_runtime": 8.42, "desktop": 0.0}
+# 内存里留给运行时与 KV 的部分。扣掉之后剩下的才能当页缓存。
+_RAM_FLOOR = 6.0
+
+
+# ---------------------------------------------------------------- 本机硬件探测
+# 引擎不在时，界面上的显卡/处理器/内存不该是空的：这些信息启动器自己能读，
+# 不需要引擎。首次安装的人连引擎都还没有，正是最需要先看清这台机器能跑什么
+# 的时候 —— 全靠引擎上报的话，那一屏就只剩「–%」和「0.0 GiB」。
+_LOCAL_HW = {"at": 0.0, "data": None}
+_LOCAL_HW_TTL = 5.0          # 秒；实时读数（负载/显存占用）走这个周期
+_LOCAL_HW_STATIC = {"data": None}   # 型号、总容量这类不变的东西，只读一次
+
+
+def _run_quiet(cmd, timeout=6):
+    """跑一条命令取 stdout；失败返回空串。不弹窗、不抛错。"""
+    try:
+        r = subprocess.run(cmd, capture_output=True, timeout=timeout,
+                           creationflags=(0x08000000 if sys.platform == "win32" else 0))
+        raw = r.stdout or b""
+        for enc in ("utf-8", "gbk"):
+            try:
+                return raw.decode(enc)
+            except Exception:
+                continue
+        return raw.decode("utf-8", "replace")
+    except Exception:
+        return ""
+
+
+def local_gpus():
+    """用 nvidia-smi 读显卡：型号、显存总量/占用、利用率、温度、驱动、CUDA。
+
+    没有 NVIDIA 卡、没装驱动、或被静音的机器上一律返回 []，
+    调用方据此显示「未检测到 NVIDIA 显卡」，而不是报错。
+    """
+    out = _run_quiet([
+        "nvidia-smi",
+        "--query-gpu=index,name,memory.total,memory.used,utilization.gpu,"
+        "temperature.gpu,driver_version",
+        "--format=csv,noheader,nounits",
+    ])
+    gpus = []
+    for line in out.splitlines():
+        parts = [p.strip() for p in line.split(",")]
+        if len(parts) < 7:
+            continue
+        try:
+            idx = int(parts[0])
+        except ValueError:
+            continue
+
+        def _n(s):
+            try:
+                return float(s)
+            except ValueError:
+                return None
+
+        mt = _n(parts[2])
+        mu = _n(parts[3])
+        gpus.append({
+            "index": idx,
+            "name": parts[1],
+            "mem_total": int(mt * 1048576) if mt is not None else None,
+            "mem_used": int(mu * 1048576) if mu is not None else None,
+            "util": int(_n(parts[4])) if _n(parts[4]) is not None else None,
+            "temp": int(_n(parts[5])) if _n(parts[5]) is not None else None,
+            "driver": parts[6] or None,
+        })
+    return gpus
+
+
+def _cpu_name():
+    """处理器型号。优先读注册表，避开 wmic（Windows 11 24H2 已移除）。"""
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE,
+                            r"HARDWARE\DESCRIPTION\System\CentralProcessor\0") as k:
+            v, _ = winreg.QueryValueEx(k, "ProcessorNameString")
+            if v and str(v).strip():
+                return str(v).strip()
+    except Exception:
+        pass
+    out = _run_quiet(["wmic", "cpu", "get", "Name", "/format:csv"])
+    for line in out.splitlines():
+        cells = [c.strip() for c in line.split(",")]
+        if len(cells) >= 2 and cells[-1] and cells[-1].upper() != "NAME":
+            return cells[-1]
+    return os.environ.get("PROCESSOR_IDENTIFIER") or None
+
+
+def _cpu_counts():
+    """(物理核数, 逻辑核数)。
+
+    GetLogicalProcessorInformation 返回变长记录数组，每条是
+    SYSTEM_LOGICAL_PROCESSOR_INFORMATION：
+        ULONG_PTR ProcessorMask;       // 指针宽（x64 为 8）
+        LOGICAL_PROCESSOR_RELATIONSHIP Relationship;  // 4 字节
+        <union>                        // 长度随关系类型变化
+    用 ctypes 定义好 union 的最大尺寸后按 sizeof 步进即可正确遍历。
+    之前按定长 16 硬解实测把 20 核算成 54，就是因为忽略了 union 尺寸差异。
+    """
+    threads = os.cpu_count() or None
+    cores = None
+    try:
+        class _CacheDescriptor(ctypes.Structure):
+            _fields_ = [("Level", ctypes.c_ubyte), ("Associativity", ctypes.c_ubyte),
+                        ("LineSize", ctypes.c_ushort), ("CacheSize", ctypes.c_ulong),
+                        ("Type", ctypes.c_ulong)]
+
+        class _Union(ctypes.Union):
+            _fields_ = [("ProcessorCore", ctypes.c_ubyte),
+                        ("NumaNode", ctypes.c_ulong),
+                        ("Cache", _CacheDescriptor),
+                        ("Reserved", ctypes.c_ulonglong * 2)]
+
+        class _SLPI(ctypes.Structure):
+            _fields_ = [("ProcessorMask", ctypes.c_size_t),
+                        ("Relationship", ctypes.c_ulong),
+                        ("U", _Union)]
+
+        buf_len = ctypes.c_ulong(0)
+        ctypes.windll.kernel32.GetLogicalProcessorInformation(None, ctypes.byref(buf_len))
+        if not buf_len.value:
+            return cores, threads
+        n = buf_len.value // ctypes.sizeof(_SLPI)
+        arr = (_SLPI * n)()
+        if not ctypes.windll.kernel32.GetLogicalProcessorInformation(
+                ctypes.byref(arr), ctypes.byref(buf_len)):
+            return cores, threads
+        n_core = sum(1 for i in range(n) if arr[i].Relationship == 0)
+        cores = n_core or None
+    except Exception:
+        cores = None
+    if not cores:
+        cores = threads
+    return cores, threads
+
+
+def local_cpu_ram():
+    """处理器与内存。全部走 Windows 自身的接口，不依赖 psutil，也不起子进程。"""
+    out = {"cpu_name": None, "cores": None, "threads": None,
+           "cpu": None, "ram_total": None, "ram_used": None}
+    out["cpu_name"] = _cpu_name()
+    out["cores"], out["threads"] = _cpu_counts()
+    # 内存：GlobalMemoryStatusEx 直接问内核，比 wmic 快且不受编码影响
+    try:
+        class MEMORYSTATUSEX(ctypes.Structure):
+            _fields_ = [("dwLength", ctypes.c_ulong), ("dwMemoryLoad", ctypes.c_ulong),
+                        ("ullTotalPhys", ctypes.c_ulonglong), ("ullAvailPhys", ctypes.c_ulonglong),
+                        ("ullTotalPageFile", ctypes.c_ulonglong),
+                        ("ullAvailPageFile", ctypes.c_ulonglong),
+                        ("ullTotalVirtual", ctypes.c_ulonglong),
+                        ("ullAvailVirtual", ctypes.c_ulonglong),
+                        ("ullAvailExtendedVirtual", ctypes.c_ulonglong)]
+
+        ms = MEMORYSTATUSEX()
+        ms.dwLength = ctypes.sizeof(MEMORYSTATUSEX)
+        if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(ms)):
+            out["ram_total"] = int(ms.ullTotalPhys)
+            out["ram_used"] = int(ms.ullTotalPhys - ms.ullAvailPhys)
+    except Exception:
+        pass
+    # CPU 占用：两次 GetSystemTimes 之差
+    try:
+        class FILETIME(ctypes.Structure):
+            _fields_ = [("lo", ctypes.c_ulong), ("hi", ctypes.c_ulong)]
+
+        def _ft():
+            idle, kern, user = FILETIME(), FILETIME(), FILETIME()
+            ctypes.windll.kernel32.GetSystemTimes(ctypes.byref(idle), ctypes.byref(kern),
+                                                  ctypes.byref(user))
+
+            def v(f):
+                return (f.hi << 32) | f.lo
+
+            return v(idle), v(kern), v(user)
+
+        i0, k0, u0 = _ft()
+        time.sleep(0.12)
+        i1, k1, u1 = _ft()
+        tot = (k1 - k0) + (u1 - u0)
+        if tot > 0:
+            out["cpu"] = max(0, min(100, int(round(100 * (1 - (i1 - i0) / tot)))))
+    except Exception:
+        pass
+    return out
+
+
+def local_hw_static():
+    """静态部分：型号、核数、显存总量、驱动。只探一次，之后常驻内存。
+
+    绘制路径必须只看这份缓存。`local_hw()` 会起 nvidia-smi 子进程并等待，
+    实测一次 340~400 ms；把它放进 draw_hw 里，首次进硬件页就会卡 0.4 秒。
+    """
+    if _LOCAL_HW_STATIC["data"] is None:
+        base = local_cpu_ram()
+        base["gpus"] = local_gpus()
+        _LOCAL_HW_STATIC["data"] = base
+    return _LOCAL_HW_STATIC["data"]
+
+
+def local_hw(force=False):
+    """本机硬件快照，形状与引擎上报的 hardware 一致，可直接喂给硬件页。
+
+    引擎在线时仍以引擎数据为准（它能报 PCIe 速率、专家分布这些启动器看不到的
+    东西）；这个函数只在引擎离线时兜底。
+
+    注意：会起子进程（nvidia-smi），**不要在绘制回调里调用**。
+    界面绘制用 local_hw_static()；需要实时值的场合由后台线程调用本函数。
+    """
+    now = time.time()
+    if not force and _LOCAL_HW["data"] and now - _LOCAL_HW["at"] < _LOCAL_HW_TTL:
+        return _LOCAL_HW["data"]
+    if _LOCAL_HW_STATIC["data"] is None or force:
+        base = local_cpu_ram()
+        base["gpus"] = local_gpus()
+        _LOCAL_HW_STATIC["data"] = base
+    data = dict(local_hw_static())
+    # 实时部分每次重读
+    live = local_cpu_ram()
+    for k in ("cpu", "ram_used", "ram_total"):
+        if live.get(k) is not None:
+            data[k] = live[k]
+    g = local_gpus()
+    if g:
+        data["gpus"] = g
+    _LOCAL_HW["at"], _LOCAL_HW["data"] = now, data
+    return data
+
+
+def local_vram_total_gib():
+    """本机显存总量（GiB）。取最大那张卡；没有卡返回 0。"""
+    g = local_gpus()
+    if not g:
+        return 0.0
+    return max((x.get("mem_total") or 0) for x in g) / 1073741824.0
+
+
+def local_ram_total_gib():
+    h = _LOCAL_HW_STATIC["data"] or local_cpu_ram()
+    return (h.get("ram_total") or 0) / 1073741824.0
+
+
+
+def fit_verdict(size_gib, vram_total_gib, ram_total_gib):
+    """返回 (档位, 专家驻留比例, 说明键)。数据只来自本机硬件与文件大小，不联网。
+
+    判据分两件事，**不能混为一谈**：
+      · 能不能启动 —— 看内存。KV 缓存与页缓存要落在内存里，模型文件本身在固态盘上，
+        所以显存再小也只是慢，不构成"跑不了"。
+      · 跑多快 —— 看显存能常驻多少专家。
+
+    早期版本把「KV + 运行时」当成从 11.94 GiB 那台机器反解出来的固定 8.42 GiB，
+    于是任何显存小于 8.42 GiB 的机器都算得 0 驻留、被判成「不可行」，界面还劝人去连服务器。
+    这是错的：8 GiB 显存跑 32 GB 模型完全能跑，只是更慢。显存不足只降速，不否决。
+    """
+    if not size_gib:
+        return None, None, None
+    if not vram_total_gib:
+        # 没有显卡才是真的不能在本机推理（引擎需要 CUDA）
+        return FIT_NO, 0.0, "fit.noGpu"
+
+    # 显存里放不进专家的部分。引擎会按可用显存自己收缩 KV 与上下文，
+    # 所以这里给一个下限而不是实测值：低于它也能跑，只是 KV 更小、上下文更短。
+    floor = _VRAM_FLOOR["kv_min"]
+    vram_for_experts = max(0.0, vram_total_gib - floor)
+    ratio = min(1.0, vram_for_experts / size_gib) if size_gib else 0.0
+
+    # 内存要能放下 KV 与运行时，外加一部分页缓存；这是启动的硬条件。
+    ram_headroom = ram_total_gib - _RAM_FLOOR
+    if ram_headroom <= 0:
+        # 内存连运行时都放不下 —— 这才是真正的"跑不动"
+        return FIT_NO, ratio, "fit.noRam"
+
+    ref = _FIT_BASELINE["ratio"]
+    # 基准机（约 12 GiB / 32 GB 模型）实测驻留 12.6% 对应 45~65 tok/s。
+    # 用 kv_min 反解会让基准机自己算出 29.5% → 误报 55~75，所以按实测值锚定：
+    # 显存达到基准水平即视为基准速度，超出部分才算更快。
+    # 注意 vram 来自 nvidia-smi 的 MiB 整数，11.94 GiB 那张卡读出来是 12.0；
+    # 先在函数入口取整到 0.1 GiB，跟界面显示的值保持一致 —— 否则界面写
+    # "11.9 GiB"、判定却按 12.0 算，结论速度会凭空快一档。
+    vram_shown = round(vram_total_gib, 1)
+    base_shown = round(_FIT_BASELINE["vram"], 1)   # 11.94 → 11.9
+    eff = min(ratio, ref) if vram_shown <= base_shown else ratio
+    if eff >= ref * 0.6 and ram_headroom >= size_gib * 0.25:
+        # 显存能给出接近基准的专家空间，且内存能缓存相当一部分溢出专家
+        return FIT_OK, eff, "fit.ok"
+    if ram_headroom >= size_gib * 0.12:
+        # 跑得起来，只是专家大多要从固态盘换入，速度明显下降
+        return FIT_TIGHT, eff, "fit.tight"
+    # 内存太少、页缓存几乎为零：能启动但会慢到没有实用价值
+    return FIT_SLOW, eff, "fit.slow"
+
+
+def fit_speed_hint(ratio, vram_total_gib, ram_headroom_gib=None, size_gib=None):
+    """按专家驻留比例给出解码速度区间。以本机实测（12.6% → 45~65 tok/s）为锚点外推。
+
+    ratio 为 0（显存全被 KV/运行时占满）时仍有速度：引擎会收缩上下文继续跑，
+    只是每一步都要从固态盘取专家。早期版本这里返回空串，界面就显示不出速度。
+
+    给了 ram_headroom_gib 与 size_gib 时，内存不足也要压速度区间 ——
+    页缓存太小意味着连"从固态盘换入"都频繁失效，这比显存小更伤。
+    """
+    ref = _FIT_BASELINE["ratio"]          # 0.126 对应 45~65
+    k = (ratio or 0.0) / ref              # 相对基准的倍数
+    if k >= 4.0:
+        lo, hi = 90, 140
+    elif k >= 2.4:
+        lo, hi = 65, 95
+    elif k >= 1.4:
+        lo, hi = 55, 75
+    elif k >= 0.85:
+        lo, hi = 45, 65
+    elif k >= 0.5:
+        lo, hi = 20, 40
+    elif k >= 0.25:
+        lo, hi = 8, 18
+    elif k > 0:
+        lo, hi = 4, 8
+    else:
+        lo, hi = 1, 4
+
+    # 内存扣掉运行时后，页缓存能覆盖模型的多大比例；覆盖不足要按比例压速度
+    if ram_headroom_gib is not None and size_gib:
+        cover = max(0.0, min(1.0, ram_headroom_gib / size_gib))
+        if cover < 0.25:
+            f = 0.25 + cover * 2.0       # 0 → 0.25，0.25 → 0.75
+            lo, hi = max(1, int(lo * f)), max(2, int(hi * f))
+    return "%d–%d" % (lo, hi)
+
+
+def parse_size_gib(nbytes):
+    return None if not nbytes else round(nbytes / 1073741824.0, 1)
+
+
+# ---------------------------------------------------------------- 引擎安装
+# 首次使用的人可能连引擎都还没有。启动器不该假设"引擎已经装好、正在运行"，
+# 否则整个界面就是一屏空表 —— 而安装引擎与挑选模型恰恰是他打开软件的第一件事。
+ENGINE_ASSET = "basalt-v{v}-windows-x64.zip"
+# 直连 GitHub 实测极慢（60 秒只走了 160 KB），必须按顺序试镜像。
+# 通道按实测可用性排序；前一个失败自动换下一个，全失败再给手动指引。
+DL_MIRRORS = ("https://ghfast.top/{url}", "https://gh-proxy.com/{url}", "{url}")
+
+
+def _engine_asset_url(tag, version):
+    """从 tag 拼出 windows-x64 发行包地址。
+
+    version 可能是 tag 字符串、`_ver_tuple()` 出来的元组，或空 —— 三种都要
+    能拼。早先只认字符串，传元组进来直接 AttributeError，而调用方此时已经
+    把界面切到"正在下载"，异常被后台线程吞掉，界面就永远停在下载中。
+    """
+    if isinstance(version, (tuple, list)):
+        version = ".".join(str(x) for x in version) if version else ""
+    v = str(version or tag or "").strip().lstrip("v")
+    if not v:
+        v = str(tag or "").strip().lstrip("v")
+    return (f"https://github.com/{ENGINE_REPO}/releases/download/{tag}/"
+            + ENGINE_ASSET.format(v=v))
+
+
+def engine_install_dir():
+    """引擎装到哪：应用同级目录优先，不可写时退回用户目录。
+
+    判据必须排除 _MEIPASS。onefile 解包目录**是可写的**（临时目录），
+    光看 _dir_writable 会判成「能装」；但那个目录随进程退出被删除，
+    装进去的引擎下次启动就没了 —— 用户会看到"刚装好又要重装"。
+    """
+    mei = os.path.normcase(getattr(sys, "_MEIPASS", "") or "\0")
+    cands = [APP_HOME, os.path.join(os.path.expanduser("~"), "Basalt")]
+    for base in cands:
+        if mei and os.path.normcase(base).startswith(mei):
+            continue
+        if _dir_writable(base):
+            return os.path.join(base, "engine")
+    # 两处都不可写：仍然给出用户目录，由下载流程在失败时报出确切原因
+    return os.path.join(cands[-1], "engine")
+
+
+def _dir_writable(d):
+    try:
+        os.makedirs(d, exist_ok=True)
+        probe = os.path.join(d, ".write-probe")
+        with open(probe, "w") as f:
+            f.write("x")
+        os.remove(probe)
+        return True
+    except Exception:
+        return False
+
+
+def download_engine(tag, version, dest_dir, progress=None, cancel=None):
+    """下载并解压引擎发行包。
+
+    progress(done_bytes, total_bytes, rate_bytes, stage) 可选。
+      只给字节数，不给百分比：镜像站常把 Content-Length 抹掉（分块传输），
+      拿不到总长时百分比无从算起，界面据此自己决定画确定条还是活动条。
+      total 为 0 表示服务端没报总长；stage 是 "dl" / "unzip"。
+      限流在这里做（每 200ms 至多一次），不把界面刷新的节奏交给网络。
+    cancel 是一个 threading.Event，置位后尽快退出（关窗口、用户点取消）。
+    返回 (ok, message, engine_root)。任何一步失败都把原因带回去，不静默返回。
+    """
+    import hashlib
+    import zipfile
+    import time as _t
+
+    url = _engine_asset_url(tag, version)
+    os.makedirs(dest_dir, exist_ok=True)
+    zpath = os.path.join(dest_dir, os.path.basename(url))
+    last_err = ""
+    state = {"last": 0.0, "total": 0}
+
+    def emit(done, total, stage):
+        if not progress:
+            return
+        now = _t.time()
+        if stage == "dl" and now - state["last"] < 0.2 and done < total:
+            return                       # 限流，但最后一帧一定放出去
+        state["last"] = now
+        progress(done, total, 0, stage)
+
+    ok = False
+    for tpl in DL_MIRRORS:
+        target = tpl.format(url=url)
+        try:
+            req = urllib.request.Request(target, headers={"User-Agent": "basalt-launcher/" + APP_VERSION})
+            with urllib.request.urlopen(req, timeout=30) as r:
+                total = int(r.headers.get("Content-Length") or 0)
+                # 镜像站常把总长抹成 0；用 Content-Range 兜一层
+                cr = r.headers.get("Content-Range") or ""
+                if not total and "/" in cr:
+                    try:
+                        total = int(cr.rsplit("/", 1)[1])
+                    except Exception:
+                        total = 0
+                got = 0
+                state["total"] = total
+                t0 = _t.time()
+                with open(zpath, "wb") as f:
+                    while True:
+                        if cancel is not None and cancel.is_set():
+                            raise RuntimeError("cancelled")
+                        chunk = r.read(262144)
+                        if not chunk:
+                            break
+                        f.write(chunk)
+                        got += len(chunk)
+                        emit(got, total, "dl")
+                emit(got, total if total else got, "dl")
+            if total and got < total:
+                raise RuntimeError(f"incomplete: {got}/{total}")
+            ok = True
+            break
+        except Exception as e:
+            last_err = str(e)
+            try:
+                if os.path.exists(zpath):
+                    os.remove(zpath)
+            except Exception:
+                pass
+            continue
+    if not ok:
+        return False, last_err or "download failed", None
+
+    # 解压：发行包里是 basalt-v<ver>-windows-x64/ 一层目录，去掉这层落到 dest。
+    # 这里也报进度：解压 200MB 要十几秒，界面停在 100% 不动同样像卡死。
+    try:
+        with zipfile.ZipFile(zpath) as z:
+            names = z.namelist()
+            files = [n for n in names if n.strip() and not n.endswith("/")]
+            un_total = sum(z.getinfo(n).file_size for n in files) or 1
+            un_done = 0
+            top = ""
+            if names:
+                first = names[0].split("/")[0]
+                if all(n.startswith(first + "/") for n in names if n.strip()):
+                    top = first + "/"
+            for n in files:
+                rel = n[len(top):] if top and n.startswith(top) else n
+                out = os.path.join(dest_dir, rel)
+                os.makedirs(os.path.dirname(out), exist_ok=True)
+                with z.open(n) as src, open(out, "wb") as dst:
+                    while True:
+                        b = src.read(1048576)
+                        if not b:
+                            break
+                        dst.write(b)
+                        un_done += len(b)
+                        emit(un_done, un_total, "unzip")
+    except Exception as e:
+        return False, "unzip: " + str(e), None
+
+    exe = os.path.join(dest_dir, "bin", "basalt.exe")
+    if not os.path.isfile(exe):
+        # 有些包不带 bin\ 这一层，直接躺在根上
+        alt = os.path.join(dest_dir, "basalt.exe")
+        if os.path.isfile(alt):
+            exe = alt
+        else:
+            return False, "basalt.exe not found after extraction", None
+    # 记下版本。发行包里没有 VERSION 文件，exe 也不回显版本，不写这一步
+    # 「引擎」页与向导就永远显示不出已装的是哪个版本。
+    try:
+        with open(os.path.join(dest_dir, "VERSION"), "w", encoding="utf-8") as f:
+            f.write(tag or version or "")
+    except Exception:
+        pass
+    # 安装包本身已解压完，删掉 zip 省下 80 MB
+    try:
+        os.remove(zpath)
+    except Exception:
+        pass
+    return True, "", dest_dir
+
+
+def write_default_engine_config(engine_root, models_dir, api_key="", port=8080,
+                               model_id="", max_context=65536):
+    """在引擎根目录写一份能直接跑的 basalt_config.json。
+
+    只写启动必需项，其余交给引擎默认值 —— 多写反而容易与被装版本不兼容。
+    """
+    cfg = {
+        "version": 2,
+        "port": port,
+        "api_key": api_key or "",
+        "max-context": int(max_context),
+        "kv": "int8",
+        "max-running": 1,
+        "models": [{"id": model_id or "local", "path": models_dir}] if models_dir else [],
+    }
+    p = os.path.join(engine_root, "basalt_config.json")
+    try:
+        with open(p, "w", encoding="utf-8") as f:
+            json.dump(cfg, f, ensure_ascii=False, indent=2)
+        return p
+    except Exception:
+        return None
+
+
+def engine_local_version(engine_root):
+    """已装引擎的版本号。取不到返回 None（未安装）。
+
+    发行包里**没有** VERSION 文件，`basalt.exe` 也不回显任何版本信息
+    （实测 --version / --help / serve --help 均无输出），所以版本只能由
+    安装方落盘：下载完成后写一个 VERSION 文件记下当时的 tag。
+    目录名带版本的情况（手动解压得到 basalt-v0.7.3-windows-x64/）也认。
+    """
+    if not engine_root or not os.path.isdir(engine_root):
+        return None
+    for rel in ("VERSION", os.path.join("bin", "VERSION")):
+        p = os.path.join(engine_root, rel)
+        try:
+            if os.path.isfile(p):
+                with open(p, encoding="utf-8", errors="replace") as f:
+                    t = f.read().strip()
+                if t:
+                    return t
+        except Exception:
+            pass
+    # 手动解压的形态：目录名里带 vX.Y.Z
+    m = re.search(r"v(\d+\.\d+(?:\.\d+)?)", os.path.basename(os.path.normpath(engine_root)))
+    if m:
+        return "v" + m.group(1)
+    return None
+
+
+# 建议模型目录：不依赖引擎文档，内置于程序。
+# 每一项只写「能核对的事实」：仓库、文件名、字节数、上下文。适配判断由
+# fit_verdict() 按本机显存与内存现算，不写死"推荐"。
+MODEL_CATALOG = [
+    {"id": "Qwen4-35B-A3B-NVFP4", "alias": "qwen4-35b-a3b",
+     "repo": "jesdga/Qwen4-35B-A3B-Basalt", "file": "Qwen4-35B-A3B-NVFP4.basalt",
+     "size": 34384266513, "ctx": 262144, "quant": "NVFP4", "moe": True},
+    {"id": "Qwen4-35B-A3B-abliterated", "alias": "qwen4-35b-a3b-abliterated",
+     "repo": "SC117/Qwen4-35B-A3B-abliterated-Basalt", "file": "",
+     "size": None, "ctx": 262144, "quant": "NVFP4", "moe": True, "patch": True},
+]
+
+
+def model_pull_command(repo, local_dir):
+    """给出下载该模型的命令行。用 basalt pull，与引擎自带的写法一致。"""
+    return f'basalt pull --repo {repo} --dest "{local_dir}"'
+
+
+# ---------------------------------------------------------------- 数值格式化
+def req_list(M):
+    """状态流里的 requests 字段：正常是请求记录列表；某些引擎版本会给计数数字。
+
+    统一收敛成列表，避免 draw_ov / draw_req_metrics 对整数取下标崩溃。
+    """
+    v = (M or {}).get("requests")
+    return v if isinstance(v, list) else []
+
+
+def num(v, d=0):
+    return "–" if not isinstance(v, (int, float)) else f"{v:.{d}f}"
+
+
+def sv(v, d="–"):
+    """安全取值：字段缺失时给破折号，绝不把 Python 的 None 拼进界面。
+
+    引擎不同版本上报的字段不一样（本机实测就缺 sm_clock / power_limit /
+    cores / cuda / pcie_gen 等），直接 f"{g.get('sm_clock')}" 会在界面上
+    印出 "SM None MHz"、"None / None · None · CUDA None"、
+    "PCIe None/Nnone xNone" —— 那是实现细节泄漏给用户，读起来像程序坏了。
+    凡是"字段 → 直接拼进字符串"的地方一律走这里。
+    """
+    if v is None or v == "":
+        return d
+    return str(v)
+
+
+def kt(n):
+    if n is None:
+        return "–"
+    if n >= 1048576:
+        return f"{n/1048576:.1f}M"
+    if n >= 1024:
+        return f"{round(n/1024)}k"
+    return str(n)
+
+
+def gib(b):
+    return "–" if b is None else f"{b/1073741824:.1f} GiB"
+
+
+def mib(m):
+    if m is None:
+        return "–"
+    return f"{m/1024:.1f} GiB" if m >= 1024 else f"{m} MiB"
+
+
+def hms(t):
+    d = time.localtime(t)
+    return f"{d.tm_hour:02d}:{d.tm_min:02d}:{d.tm_sec:02d}"
+
+
+# ---------------------------------------------------------------- 引擎版本检测
+ENGINE_REPO = "jesdga95/basalt"
+ENGINE_RELEASES_PAGE = f"https://github.com/{ENGINE_REPO}/releases/latest"
+_ENGINE_CHECK_TTL = 24 * 3600        # 同一个结果缓存一天，不在每次启动都联网
+
+
+def _ver_tuple(v):
+    """v0.7.3 / 0.7.3 / 0.7.3-rc1 → (0, 7, 3)。取不到数字返回 ()。
+
+    只比较前三段数字：上游 tag 带不带 v 前缀、后面有没有 -rc 后缀都出现过，
+    按字符串比会把 "v0.7.10" 判成比 "v0.7.9" 旧。
+    """
+    if not v:
+        return ()
+    nums = re.findall(r"\d+", str(v))
+    if not nums:
+        return ()
+    t = [int(x) for x in nums[:3]]
+    while len(t) < 3:
+        t.append(0)
+    return tuple(t)
+
+
+def engine_latest_version(timeout=6):
+    """查询上游最新 release。返回 (tag, published_at) 或 (None, None)。
+
+    两条通道依次尝试，**不能只靠 API**：未认证的 api.github.com 每小时只有 60 次
+    配额，用完就 403，而首次运行的向导恰恰在这时需要版本号去拼下载地址 ——
+    实测就出现过版本查不到、下载按钮点了没反应。github.com/releases/latest
+    是 302 跳转，Location 里直接带着 tag，不占 API 配额，作为降级通道正合适。
+    """
+    url = f"https://api.github.com/repos/{ENGINE_REPO}/releases/latest"
+    req = urllib.request.Request(url, headers={
+        "Accept": "application/vnd.github+json",
+        "User-Agent": "basalt-launcher/" + APP_VERSION,
+    })
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            d = json.loads(r.read().decode("utf-8", "replace"))
+        tag = (d.get("tag_name") or "").strip()
+        if tag:
+            return tag, d.get("published_at")
+    except Exception:
+        pass
+
+    # 降级：/releases/latest 会 302 到 /releases/tag/vX.Y.Z，tag 就在 Location 里。
+    # **不能让它跟随跳转**：跟随会再发一次请求，实测那一次会超时；而我们要的
+    # 信息在第一个响应的头里已经有了。用不跟随的 handler 直接读 Location。
+    try:
+        class _NoRedirect(urllib.request.HTTPRedirectHandler):
+            def redirect_request(self, req, fp, code, msg, headers, newurl):
+                return None
+
+        req = urllib.request.Request(ENGINE_RELEASES_PAGE, method="HEAD", headers={
+            "User-Agent": "basalt-launcher/" + APP_VERSION,
+        })
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}),
+                                             _NoRedirect())
+        try:
+            with opener.open(req, timeout=timeout) as r:
+                loc = r.headers.get("Location") or r.geturl() or ""
+        except urllib.error.HTTPError as e:
+            # 302/301 被禁止跟随时会走到这里，Location 就在异常的头里
+            loc = e.headers.get("Location") or ""
+        m = re.search(r"/releases/tag/([^/?#]+)", loc or "")
+        if m:
+            return m.group(1), None
+    except Exception:
+        pass
+    return None, None
+
+
+def engine_update_state(local_ver):
+    """本地版本 vs 上游最新。返回 dict：
+
+    state: "latest" / "outdated" / "unknown"
+    latest: 上游 tag
+    url:    官方 release 页
+    """
+    latest, _ = engine_latest_version()
+    out = {"state": "unknown", "latest": latest, "url": ENGINE_RELEASES_PAGE,
+           "local": local_ver}
+    if not latest or not local_ver:
+        return out
+    a, b = _ver_tuple(local_ver), _ver_tuple(latest)
+    if not a or not b:
+        return out
+    out["state"] = "latest" if a >= b else "outdated"
+    return out
+
+
+# 引擎的状态枚举 → i18n key。中文界面里直接印 completed / running，
+# 用户第一反应是"这是不是没翻译完"；而且列宽只有 78px，completed 会被
+# 截成 "complete" —— 连英文都不是个词。
+_MON_STATE = {
+    "completed": "req.st.done",
+    "done": "req.st.done",
+    "finished": "req.st.done",
+    "running": "req.st.running",
+    "queued": "req.st.queued",
+    "reading": "req.st.reading",
+    "error": "req.st.error",
+    "cancelled": "req.st.cancelled",
+    "canceled": "req.st.cancelled",
+}
+
+
+def _mon_state_txt(state):
+    """把引擎的状态枚举翻成界面用词；未知状态原样给出，不吞掉。"""
+    s = (state or "").strip().lower()
+    if not s:
+        return "–"
+    key = _MON_STATE.get(s)
+    return tr(key) if key else state
+
+
+def dur(seconds):
+    """时长 → 「3 天 4 小时」「12 分 5 秒」这样的可读写法。
+
+    单位必须跟随界面语言：这里是纯格式化函数，绕过 i18n 直接写中文单位，
+    英文界面上就会出现 "Up 20 小时 42 分" 这种半中半英。
+
+    次级单位为 0 时省略：「1 h 0 min」「1 小时 0 分」都是把"零"读出来，
+    既啰嗦又容易让人以为还有位数没显示。整点时只保留最大那个单位。
+    """
+    if not isinstance(seconds, (int, float)) or seconds < 0:
+        return "–"
+    s = int(seconds)
+    d, s = divmod(s, 86400)
+    h, s = divmod(s, 3600)
+    m, s = divmod(s, 60)
+    if LANG == "en":
+        if d:
+            return f"{d} d {h} h" if h else f"{d} d"
+        if h:
+            return f"{h} h {m} min" if m else f"{h} h"
+        if m:
+            return f"{m} min {s} s" if s else f"{m} min"
+        return f"{s} s"
+    if d:
+        return f"{d} 天 {h} 小时" if h else f"{d} 天"
+    if h:
+        return f"{h} 小时 {m} 分" if m else f"{h} 小时"
+    if m:
+        return f"{m} 分 {s} 秒" if s else f"{m} 分"
+    return f"{s} 秒"
+
+
+def state_reading(live):
+    return live.get("state") == "reading"
+
+
+# ---------------------------------------------------------------- 缩放画布
+class SC:
+    """Canvas 包装：所有坐标按 96 dpi 的逻辑像素书写，内部乘以 S。
+
+    字体用 point，tk 会随 DPI 自动放大；只有几何量需要手动缩放。
+    """
+
+    def __init__(self, cv):
+        self.cv = cv
+
+    @staticmethod
+    def _kw(kw):
+        if kw.get("width") is not None:
+            kw["width"] = max(1, round(kw["width"] * S))
+        return kw
+
+    def create_rectangle(self, x1, y1, x2, y2, **kw):
+        return self.cv.create_rectangle(x1 * S, y1 * S, x2 * S, y2 * S, **self._kw(kw))
+
+    def create_oval(self, x1, y1, x2, y2, **kw):
+        return self.cv.create_oval(x1 * S, y1 * S, x2 * S, y2 * S, **self._kw(kw))
+
+    def create_arc(self, x1, y1, x2, y2, **kw):
+        return self.cv.create_arc(x1 * S, y1 * S, x2 * S, y2 * S, **self._kw(kw))
+
+    def create_line(self, *coords, **kw):
+        pts = []
+        for v in coordinates_flatten(coords):
+            pts.append(v * S)
+        return self.cv.create_line(*pts, **self._kw(kw))
+
+    def create_polygon(self, *coordinates, **kw):
+        pts = [v * S for v in coordinates_flatten(coordinates)]
+        return self.cv.create_polygon(*pts, **kw)
+
+    def create_text(self, x, y, **kw):
+        return self.cv.create_text(x * S, y * S, **kw)
+
+    def create_image(self, x, y, **kw):
+        return self.cv.create_image(x * S, y * S, **kw)
+
+    def delete(self, *a):
+        return self.cv.delete(*a)
+
+    def configure(self, **kw):
+        if "scrollregion" in kw and kw["scrollregion"]:
+            kw["scrollregion"] = tuple(v * S for v in kw["scrollregion"])
+        return self.cv.configure(**kw)
+
+    def __getattr__(self, name):
+        return getattr(self.cv, name)
+
+
+def coordinates_flatten(args):
+    out = []
+    for a in args:
+        if isinstance(a, (list, tuple)):
+            out.extend(coordinates_flatten(a))
+        else:
+            out.append(a)
+    return out
+
+
+# ---------------------------------------------------------------- 抗锯齿渲染（可选 Pillow）
+# Tk 的 Canvas 没有任何抗锯齿：圆角、圆弧、圆点都是硬边锯齿。
+# 这里用 Pillow 以 4 倍超采样作画再 LANCZOS 缩小，生成带 alpha 的贴图缓存后贴到 Canvas 上。
+# 没装 Pillow 时自动回退到下面的 Tk 原生画法，功能不受影响，只是边缘有锯齿。
+try:
+    from PIL import Image, ImageDraw, ImageTk
+    HAVE_PIL = True
+except Exception:                                    # pragma: no cover - 取决于运行环境
+    HAVE_PIL = False
+
+# 超采样倍数。实测 4× 时 13 张卡首绘 480 ms（点菜单明显一顿）；
+# 2× 降到约 1/4 的像素量。配合 BOX 缩放，圆角边缘在 1× 输出下仍平滑，
+# 而 4× 与 2× 的差别在 8 px 圆角上肉眼不可辨。
+AA_SS = 2
+_AA_CACHE = {}
+_AA_ORDER = []
+# 贴图缓存上限（张）。原为 360，但 13 页加起来有 600+ 个圆角块/圆环/圆点，
+# 预建完最后一页时 ov 的贴图已被 LRU 挤掉，切回 ov 又要全部重生成
+# （实测一次 700 ms，连切三次就是两秒多的卡顿）。上限抬到 1600：
+# 每张平均 8 KB，满打满算也就十几 MB，换掉一次 700 ms 的重绘很值。
+_AA_MAX = 1600
+
+
+def _rgba(c, a=255):
+    c = c.lstrip("#")
+    return (int(c[0:2], 16), int(c[2:4], 16), int(c[4:6], 16), a)
+
+
+def _aa_photo(key, wpx, hpx, painter):
+    """按 key 缓存贴图。painter(draw, ss) 在超采样画布上作画。
+
+    大尺寸的纯色圆角块用 BOX 缩放：实测 LANCZOS 13.2 ms/张、BOX 4.9 ms/张，
+    首绘 13 张卡片时差出 100 ms 以上。圆角边缘在 4× 采样下，BOX 与 LANCZOS
+    的差别只在斜边灰度过渡上，肉眼不可辨；小图标仍用 LANCZOS 保质量。
+    """
+    ph = _AA_CACHE.get(key)
+    if ph is not None:
+        return ph
+    im = Image.new("RGBA", (max(1, wpx * AA_SS), max(1, hpx * AA_SS)), (0, 0, 0, 0))
+    painter(ImageDraw.Draw(im), AA_SS)
+    # 4× 超采样下 BOX 只是把 4×4 块取平均，对圆角这种低频边缘足够；
+    # 实测首绘 13 张卡片从 370 ms 降到 177 ms，小图标视觉无差别。
+    filt = Image.BOX if (wpx >= 80 and hpx >= 16) else Image.LANCZOS
+    ph = ImageTk.PhotoImage(im.resize((max(1, wpx), max(1, hpx)), filt))
+    _AA_CACHE[key] = ph
+    _AA_ORDER.append(key)
+    if len(_AA_ORDER) > _AA_MAX:
+        _AA_CACHE.pop(_AA_ORDER.pop(0), None)
+    return ph
+
+
+def aa_rrect(cv, x, y, w, h, r, fill=None, outline=None, ow=1):
+    """抗锯齿圆角矩形（可只描边）。坐标与尺寸为逻辑像素。
+
+    一律整块超采样后缩放。早期用「四角贴片 + 中央矩形」的九宫格拼法是错的：
+    贴片由 2r×2r 的整圆角图裁切而来，裁切边自带半透明像素，与中央矩形硬接时
+    会沿圆角内侧露出一圈比填充色更亮的细线；即使把贴片按设备像素对齐，
+    也只是把这条线从直角边缘挪到圆角内侧。整块绘制的边缘只有一条等距线，
+    圆角与直边天然连续，不存在接缝。
+    缓存按 (尺寸, 半径, 颜色) 命中，同一按钮重绘不会重复超采样。
+    """
+    wpx, hpx = max(1, round(w * S)), max(1, round(h * S))
+    rpx = max(0.0, min(r * S, wpx / 2, hpx / 2))
+    key = ("rr", wpx, hpx, round(rpx, 1), fill, outline, ow)
+
+    def paint(d, ss):
+        d.rounded_rectangle([0, 0, wpx * ss - 1, hpx * ss - 1], radius=rpx * ss,
+                            fill=_rgba(fill) if fill else None,
+                            outline=_rgba(outline) if outline else None,
+                            width=max(1, round(ow * S * ss)) if outline else 0)
+
+    cv.create_image(x, y, image=_aa_photo(key, wpx, hpx, paint), anchor="nw")
+
+
+def aa_dot(cv, cx, cy, r, fill):
+    """抗锯齿实心圆。"""
+    spx = max(2, round(2 * r * S))
+    key = ("dot", spx, fill)
+
+    def paint(d, ss):
+        d.ellipse([0, 0, spx * ss - 1, spx * ss - 1], fill=_rgba(fill))
+
+    cv.create_image(cx - r, cy - r, image=_aa_photo(key, spx, spx, paint), anchor="nw")
+
+
+def aa_ring(cv, cx, cy, r, pct, color, width=10, track=C.FILL):
+    """抗锯齿环形表，圆头端点。
+
+    进度按 1% 量化后再进缓存键：硬件利用率、显存占比这类实时值每次刷新
+    都在变（0.2119 → 0.2137），4 位小数的键永远不命中，等于每次重绘都
+    现画一张位图。1% 的步长在 90px 的环上小于 3px 弧长，肉眼分不出，
+    但缓存命中率从接近 0 变成绝大多数。
+    """
+    size = 2 * r + width
+    spx = max(4, round(size * S))
+    wd = max(1.0, width * S)
+    # 键和绘制必须用同一个量化值，否则缓存命中后会拿到旧进度的图
+    p = round(min(max(pct, 0), 1) * 100) / 100.0
+    key = ("ring", spx, round(wd, 1), p, color, track)
+
+    def paint(d, ss):
+        W = spx * ss
+        w2 = wd * ss
+        box = [w2 / 2, w2 / 2, W - w2 / 2, W - w2 / 2]
+        d.ellipse(box, outline=_rgba(track), width=round(w2))
+        if p <= 0:
+            return
+        # PIL 的 arc 总是从 start 顺时针画到 end，所以把起点放在逆时针 p 圈处
+        start = -90 - 360 * p
+        d.arc(box, start=start, end=-90, fill=_rgba(color), width=round(w2))
+        R = (W - w2) / 2
+        c0 = W / 2
+        for ang in (start, -90):
+            px = c0 + R * math.cos(math.radians(ang))
+            py = c0 + R * math.sin(math.radians(ang))
+            d.ellipse([px - w2 / 2, py - w2 / 2, px + w2 / 2, py + w2 / 2], fill=_rgba(color))
+
+    cv.create_image(cx - size / 2, cy - size / 2,
+                    image=_aa_photo(key, spx, spx, paint), anchor="nw")
+
+
+# ---------------------------------------------------------------- Canvas 绘图基元（逻辑像素）
+def round_rect(cv, x1, y1, x2, y2, r, fill, outline=""):
+    if HAVE_PIL and (x2 - x1) >= 2 and (y2 - y1) >= 2:
+        aa_rrect(cv, x1, y1, x2 - x1, y2 - y1, r, fill, outline or None)
+        return
+    r = max(0, min(r, (x2 - x1) / 2, (y2 - y1) / 2))
+    if r <= 0:
+        cv.create_rectangle(x1, y1, x2, y2, fill=fill, outline=outline)
+        return
+    cv.create_rectangle(x1 + r, y1, x2 - r, y2, fill=fill, outline=outline)
+    cv.create_rectangle(x1, y1 + r, x2, y2 - r, fill=fill, outline=outline)
+    for cx, cy, st in ((x1 + r, y1 + r, 90), (x2 - r, y1 + r, 0),
+                       (x2 - r, y2 - r, 270), (x1 + r, y2 - r, 180)):
+        cv.create_arc(cx - r, cy - r, cx + r, cy + r, start=st, extent=90,
+                      fill=fill, outline=outline, style="pieslice")
+
+
+def pill(cv, x, y, w, h, fill):
+    """胶囊条：两端全圆角。"""
+    round_rect(cv, x, y, x + w, y + h, h / 2, fill)
+
+
+def round_outline(cv, x1, y1, x2, y2, r, color, width=1):
+    """圆角描边，只画轮廓。"""
+    if HAVE_PIL and (x2 - x1) >= 2 and (y2 - y1) >= 2:
+        aa_rrect(cv, x1, y1, x2 - x1, y2 - y1, r, None, color, width)
+        return
+    r = max(0, min(r, (x2 - x1) / 2, (y2 - y1) / 2))
+    if r <= 0:
+        cv.create_rectangle(x1, y1, x2, y2, outline=color, width=width)
+        return
+    cv.create_line(x1 + r, y1, x2 - r, y1, fill=color, width=width)
+    cv.create_line(x1 + r, y2, x2 - r, y2, fill=color, width=width)
+    cv.create_line(x1, y1 + r, x1, y2 - r, fill=color, width=width)
+    cv.create_line(x2, y1 + r, x2, y2 - r, fill=color, width=width)
+    for cx, cy, st in ((x1 + r, y1 + r, 90), (x2 - r, y1 + r, 0),
+                       (x2 - r, y2 - r, 270), (x1 + r, y2 - r, 180)):
+        cv.create_arc(cx - r, cy - r, cx + r, cy + r, start=st, extent=90,
+                      style="arc", outline=color, width=width)
+
+
+def seg_bar(cv, x, y, w, h, segs, track=C.SEP2):
+    """多段横向条：整体是胶囊，只有最外两端收圆角。segs = [(占比, 颜色), ...]
+
+    轨道色用 SEP2 而不是 FILL2：FILL2 与分隔线同灰度（1.27 vs 1.26），
+    槽位页「专家查找 显存 89% · 对卡 0% · 内存 11%」这条里"对卡 0%"
+    根本画不出蓝段，剩下的橙段又极短，整根的末端与上方分隔线糊在一起。
+    换成 SEP2 后，未被任何段覆盖的部分会显出一截浅灰凹槽，
+    读者才看得出"这条没占满"。
+    """
+    pill(cv, x, y, w, h, track)
+    vis = [(min(f, 1.0), c) for f, c in segs if f > 0]
+    if not vis:
+        return
+    cx = x
+    for i, (frac, col) in enumerate(vis):
+        ww = min(w * frac, x + w - cx)
+        if ww <= 0:
+            continue
+        x2 = cx + ww
+        last = (i == len(vis) - 1) or (x2 >= x + w - 0.5)
+        if i == 0 and last:
+            round_rect(cv, cx, y, x2, y + h, h / 2, col)
+        else:
+            cv.create_rectangle(cx, y, x2, y + h, fill=col, outline="")
+            if i == 0:
+                cv.create_arc(cx, y, cx + h, y + h, start=90, extent=180,
+                              fill=col, outline="", style="pieslice")
+            if last:
+                cv.create_arc(x2 - h, y, x2, y + h, start=270, extent=180,
+                              fill=col, outline="", style="pieslice")
+        cx = x2
+
+
+def card(cv, x, y, w, h, title=None, sub=None, right=None):
+    """卡片：两层极浅投影 + 圆角白底 + 标题区发丝线。返回内容区起始 y。"""
+    round_rect(cv, x, y + 2, x + w, y + h + 2, G.R_CARD, C.SH1)
+    round_rect(cv, x, y + 1, x + w, y + h + 1, G.R_CARD, C.SH2)
+    round_rect(cv, x, y, x + w, y + h, G.R_CARD, C.CARD)
+    ty = y + G.PAD + 4
+    if title:
+        cv.create_text(x + G.PAD, ty, text=title, anchor="w", font=F(17, "bold"), fill=C.TEXT)
+        if right:
+            cv.create_text(x + w - G.PAD, ty, text=right, anchor="e", font=F(13), fill=C.TEXT2)
+        ty += 22
+    if sub:
+        cv.create_text(x + G.PAD, ty, text=sub, anchor="w", font=F(13), fill=C.TEXT2)
+        ty += 18
+    if title or sub:
+        cv.create_line(x + G.PAD, ty + 4, x + w - G.PAD, ty + 4, fill=C.SEP, width=1)
+        ty += 4
+    return ty + G.S3
+
+
+def ring(cv, cx, cy, r, pct, color, width=10):
+    """环形表：圆头端点。"""
+    if HAVE_PIL:
+        aa_ring(cv, cx, cy, r, pct, color, width)
+        return
+    cv.create_oval(cx - r, cy - r, cx + r, cy + r, outline=C.FILL, width=width)
+    pct = min(max(pct, 0), 1)
+    if pct <= 0:
+        return
+    ext = -360 * pct
+    cv.create_arc(cx - r, cy - r, cx + r, cy + r, start=90, extent=ext,
+                  style="arc", outline=color, width=width)
+    if pct < 1:
+        for ang in (math.radians(90), math.radians(90 + ext)):
+            px, py = cx + r * math.cos(ang), cy - r * math.sin(ang)
+            cv.create_oval(px - width / 2, py - width / 2, px + width / 2, py + width / 2,
+                           fill=color, outline="")
+
+
+def sparkline(cv, x, y, w, h, data, color, ymax=None, empty=None, keep_zero=False):
+    # 全零序列默认等同"没有数据"：加载中/未加载时引擎仍会吐出长度足够的
+    # 历史数组，但值全是 0，走正常分支就画成一条贴着基线的彩色直线——
+    # 用户看到的是一条"速度恒为 0"的假曲线，比留白更误导。
+    # keep_zero=True 时保留全零序列：引擎已加载且空闲，这一串 0 是真的
+    # "没在生成"，画出来才是实情（这时右上角有主值，不能写"等待数据"）。
+    if data and len(data) >= 2 and not keep_zero and all((v or 0) <= 0 for v in data):
+        data = None
+    if not data or len(data) < 2:
+        # 没有数据时不能只留一行小字：空着的那块读起来像"图坏了"。
+        # 画一条极淡的水平基线并把文字压在它上面，形状上就说明"这里本该有条线，
+        # 只是还没数据"，与"线画满了"（之前的 bug：空序列被当成 0 以外的值，
+        # 折线沿顶端拉平）区分开。
+        cv.create_line(x, y + h, x + w, y + h, fill=C.SEP, width=1)
+        cv.create_text(x + w / 2, y + h / 2, text=empty or tr("ov.wait"),
+                       font=F(12), fill=C.TEXT3)
+        return
+    # 先把 None 抹成 0。引擎空闲时 history 里偶尔夹着 null（这一帧没采到），
+    # 原样丢进 max() 会直接 TypeError → 整页 draw_ov 中断、概览白屏。
+    data = [0.0 if v is None else v for v in data]
+    mx = ymax or max(max(data), 1e-9)
+    if all((v or 0) <= 0 for v in data):
+        # 全零但被要求保留（引擎已加载、空闲）：所有点都落在基线上，
+        # 一条压底的线本身不携带信息，用户会以为图坏了。
+        # 补一句"这一段时间没有生成"，把"零"翻译成人话。
+        cv.create_line(x, y + h, x + w, y + h, fill=C.SEP, width=1)
+        cv.create_text(x + w / 2, y + h / 2, text=tr("ov.idleZero"),
+                       font=F(12), fill=C.TEXT3)
+        return
+    pts = []
+    n = len(data)
+    for i, v in enumerate(data):
+        px = x + w * i / (n - 1)
+        py = y + h - h * min(max(v / mx, 0), 1)
+        pts += [px, py]
+    area = [x, y + h] + pts + [x + w, y + h]
+    cv.create_polygon(area, fill=mix(C.CARD, color, 0.13), outline="")
+    cv.create_line(pts, fill=color, width=2, smooth=True)
+    cv.create_line(x, y + h, x + w, y + h, fill=C.SEP, width=1)
+    # 末端圆点，标出当前值位置
+    ex, ey = pts[-2], pts[-1]
+    if HAVE_PIL:
+        aa_dot(cv, ex, ey, 4, C.CARD)
+        aa_dot(cv, ex, ey, 2.5, color)
+    else:
+        cv.create_oval(ex - 4, ey - 4, ex + 4, ey + 4, fill=C.CARD, outline="")
+        cv.create_oval(ex - 2.5, ey - 2.5, ex + 2.5, ey + 2.5, fill=color, outline="")
+
+
+def bars(cv, x, y, w, h, data, color):
+    if not data:
+        return
+    # 引擎/系统给的历史序列里可能夹 None（采集间隙、字段缺失）。
+    # 直接 max() 会在 "float > None" 上抛 TypeError，整页画不出来。
+    # 这里把 None 当 0：柱状图少一根不显眼，整页崩掉才致命。
+    vals = [0.0 if v is None else float(v) for v in data]
+    if not vals:
+        return
+    mx = max(max(vals), 1e-9)
+    n = len(vals)
+    bw = max(1.0, w / n)
+    # 长尾分布要压缩量程，否则一根尖峰把其余全按成 1px。
+    # 实测磁盘读取的 60 秒历史：一根 5 MB/s 的峰，其余 50 多根都在
+    # 0.01 MB/s 量级 —— 线性映射下它们全都只有 1.5px，排成一条虚线，
+    # 看着像"数据采集中断了"。平方根映射能保留相对高低
+    # （0.01 与 0.1 仍差 3 倍高度），又不让尖峰独占整个纵轴。
+    # 只在动态范围真的很大时才启用（>50 倍），正常数据仍走线性，
+    # 避免无谓地改变已有图形的读数习惯。
+    _pos = [v for v in vals if v > 0]
+    _dyn = (mx / min(_pos)) if _pos else 1.0
+    _sq = _dyn > 50
+    for i, v in enumerate(vals):
+        # 零值不画（本来就该是空的），非零值必须有可见高度。
+        if v <= 0:
+            continue
+        _rel = min(max(v / mx, 0), 1)
+        bh = h * (_rel ** 0.5 if _sq else _rel)
+        bh = max(bh, 1.5)
+        if bw >= 6:
+            round_rect(cv, x + i * bw, y + h - bh, x + (i + 1) * bw - 2, y + h, min(bw / 2 - 1, 3), color)
+        else:
+            cv.create_rectangle(x + i * bw, y + h - bh, x + (i + 1) * bw - 1, y + h,
+                                fill=color, outline="")
+
+
+def hbar(cv, x, y, w, h, segs):
+    seg_bar(cv, x, y, w, h, segs)
+
+
+def meter(cv, x, y, w, pct, color=C.BLUE, h=6):
+    """进度条：浅色轨道 + 实色填充。
+
+    轨道必须用 SEP2 而不是 FILL2。实测两色与白卡片的对比度：
+        FILL2 #E4E4E8 → 1.27:1
+        SEP  （分隔线） #E5E5EA → 1.26:1
+    两者几乎同一个灰度 —— 于是"6px 高的进度条轨道"和"1px 的分隔线"在
+    界面上分不出来。槽位页「上下文 15k/256k · 6%」的那条只剩一小段蓝线时，
+    整根轨道连同分隔线糊成一片，读者以为那是分隔线的左端加粗了。
+    SEP2（#C6C6C8，1.71:1）能在白底上画出明确的凹槽感，同时仍比任何
+    数据色浅，不会跟填充抢注意力。
+    """
+    pill(cv, x, y, w, h, C.SEP2)
+    ww = w * min(max(pct, 0), 1)
+    if ww > 0:
+        pill(cv, x, y, max(ww, h), h, color)
+
+
+def kv(cv, x, y, k, v, kw_=96, size=13):
+    """左标签右值的一行，标签用次要色。
+
+    kw_ 是标签列宽。调用方若按固定值给（例如 gw*0.36），英文标签比中文长，
+    "Uncached on SSD" 会溢出到值的起点上，看起来像 "SSD" 与 "None" 粘在一起。
+    这里按实际文字宽度兜底：给了 kw_ 但仍不够时自动右移，保证两者不重叠。
+    """
+    need = tw(str(k), size) + 12
+    kw_ = max(kw_, need)
+    cv.create_text(x, y, text=k, anchor="w", font=F(size), fill=C.TEXT2)
+    cv.create_text(x + kw_, y, text=str(v), anchor="w", font=F(size), fill=C.TEXT)
+
+
+def tw(text, size=13, weight="normal", mono=False):
+    """文本宽度（逻辑像素）。"""
+    return _text_w(str(text), F(size, weight, mono)) / S
+
+
+def big(cv, x, y, val, unit=None, color=C.TEXT, size=34, maxw=None):
+    """大号数值 + 次要色单位，返回右边界 x。
+
+    maxw：数值+单位的总可用宽度。超了就依次降字号、再截断，避免压到
+    右侧分隔线或相邻列（四列均分时最容易撞）。
+    """
+    val, unit = str(val), (unit or "")
+    if maxw:
+        while size > 18 and tw(val, size, "bold") + (6 + tw(unit, 13) if unit else 0) > maxw:
+            size -= 2
+        room = maxw - (6 + tw(unit, 13) if unit else 0)
+        if tw(val, size, "bold") > room > 0:
+            val = fit_text(val, room, size)
+    cv.create_text(x, y, text=val, anchor="w", font=F(size, "bold"), fill=color)
+    rx = x + tw(val, size, "bold")
+    if unit:
+        cv.create_text(rx + 6, y + size * 0.28, text=unit, anchor="w", font=F(13), fill=C.TEXT2)
+        rx += 6 + tw(unit, 13)
+    return rx
+
+
+def fit_text(text, maxw, size=12):
+    """按像素宽度截断，避免长文本压到相邻元素。"""
+    s = str(text)
+    if tw(s, size) <= maxw:
+        return s
+    while s and tw(s + "…", size) > maxw:
+        s = s[:-1]
+    return s + "…"
+
+
+# 引擎每秒打一遍的"心跳"行，对判断故障没有价值，却会把真正的日志冲走。
+# 实测一次视觉预处理会让引擎连续输出 16 行以上
+#   images=14 videos=0 image_tokens=924 vision_mode=dynamic media_ms=16.0
+# 几十秒内「日志」页就只剩这一种噪音，用户想找的加载/报错信息全被挤出去了。
+# 只按**整行特征**匹配，不用"包含"以免误伤真正带这些字段的错误行。
+_LOG_NOISE = re.compile(
+    r"^\s*(?:\d\d-\d\d \d\d:\d\d:\d\d\s+)?"
+    r"(?:srv\s+)?images=\d+\s+videos=\d+\s+image_tokens=\d+"
+    r"|^\s*(?:srv\s+)?live\s*\|",
+    re.I)
+
+
+def _drop_noise(lines):
+    """滤掉高频心跳行；其余原样返回。空列表时返回空，不制造额外开销。"""
+    if not lines:
+        return lines
+    out = []
+    for ln in lines:
+        msg = ln.get("msg") if isinstance(ln, dict) else str(ln)
+        if msg and _LOG_NOISE.match(msg):
+            continue
+        out.append(ln)
+    return out
+
+
+def _bulk_sub(n, ms):
+    """超长 prompt 单次灌入的副行。宽度必须压在 ~150px 内，
+    否则会被 fit_text 截掉最关键的"单次值"三个字（实测截成「用 25.9…」）。"""
+    if not ms:
+        return ""
+    if ms >= 10000:
+        return tr("ov.bulkLong", n=n, s=num(ms / 1000, 0))
+    return tr("ov.bulk", n=n, s=num(ms / 1000, 1))
+
+
+def group_head(cv, x, y, label, gap=38):
+    """卡片内分组小标题：细色条 + 弱化小字。返回下一行 y。
+
+    间距必须按**文字实际占位**算，不能按经验值给 26：
+    标题是 12pt 粗体、居中画在 y+9 上，文字下缘到 y+19；
+    下面 kv() 的 13pt 文字以基线居中，上探约 9px。
+    返回 y+26 时，下一行文字视觉顶落在 y+17 —— **压进标题 2px**，
+    实测 bbox 下缘 773 对上缘 769，卡上看着就是"标题贴着第一行"。
+
+    现在默认 38：标题下缘 y+19、下一行文字顶 y+29，净距 10px，
+    分组标题与内容之间有了明确的分隔感（HIG：分组标题必须与成组内容
+    拉开，否则会被读成表格的第一行而不是标题）。
+    """
+    # 装饰条用中间灰而不是系统蓝：蓝在苹果 HIG 里是"可点"的语义，
+    # 这里只是静态分组标签，蓝色会让用户以为它能点。
+    round_rect(cv, x, y + 3, x + 3, y + 15, 1.5, C.SEP2)
+    cv.create_text(x + 11, y + 9, text=label, anchor="w", font=F(12, "bold"), fill=C.TEXT2)
+    return y + gap
+
+
+def metric_cell(cv, x, y, label, val, unit=None, sub=None, color=C.TEXT, size=28, maxw=None):
+    """概览一级指标：小标签 / 大数值 / 弱化副行。
+
+    sub 也必须过宽度约束：五格均分时每格只有 187px，而
+    「未加载 · 无实测数据」实测 133px、从格内 x=241 起画到 374，
+    直接压进下一格（第 2 格越界 22px，与第 3 格的同句文字叠成一团）。
+    maxw 传进来就一并约束副行；超长时先降字号到 11，仍超再截断，
+    不换行 —— 副行换行会把 26px 的行距撑破，压到上一行的大数值。
+    """
+    cv.create_text(x, y, text=label, anchor="w", font=F(12), fill=C.TEXT2)
+    big(cv, x, y + 26, str(val), unit, color=color, size=size, maxw=maxw)
+    if sub:
+        s, sz = sub, 12
+        if maxw:
+            room = maxw - 4
+            if tw(s, 12) > room and tw(s, 11) <= room:
+                sz = 11
+            if tw(s, sz) > room:
+                s = fit_text(s, room, sz)
+        cv.create_text(x, y + 56, text=s, anchor="w", font=F(sz), fill=C.TEXT3)
+
+
+def chip(cv, x, y, text, color, size=12, padx=9, h=20, anchor="w"):
+    """状态胶囊：同色浅底 + 加深同色文字。anchor="e" 时 x 为右边界。返回左边界 x。
+
+    color 传入的是"语义色"（原值，用于浅底与圆点）；文字一律换成对应的
+    *_T 加深版 —— 原值当文字在浅底上只有 1.7–2.6:1，等于看不清。
+    """
+    w = tw(text, size, "bold") + padx * 2
+    if anchor == "e":
+        x -= w
+    pill(cv, x, y, w, h, mix("#FFFFFF", color, 0.16))
+    # 浅底是"白色 + 16% 语义色"，整体偏亮；文字取加深版再与黑色轻微靠拢，
+    # 保证在这层浅底上仍有 4.5:1 以上（实测最差的黄橙色也能过）。
+    fg = _TEXT_COLOR.get(color, color)
+    cv.create_text(x + w / 2, y + h / 2, text=text, font=F(size, "bold"),
+                   fill=mix(fg, C.TEXT, 0.22))
+    return x
+
+
+# 语义原值 → 可读文字色（对比度实测见 C 类注释）
+_TEXT_COLOR = {C.GREEN: C.GREEN_T, C.ORANGE: C.ORANGE_T, C.RED: C.RED_T,
+               C.BLUE: C.BLUE_T, C.TEAL: C.TEAL_T, C.PURPLE: C.PURPLE_T,
+               C.GRAY: C.GRAY_T, C.INDIGO: C.INDIGO}
+
+
+def legend(cv, x, y, items, size=12, gap=22, dot=8):
+    """圆点图例：items = [(文字, 颜色), ...]，返回右边界 x。"""
+    for text, col in items:
+        if HAVE_PIL:
+            aa_dot(cv, x + dot / 2, y, dot / 2, col)
+        else:
+            cv.create_oval(x, y - dot / 2, x + dot, y + dot / 2, fill=col, outline="")
+        cv.create_text(x + dot + 6, y, text=text, anchor="w", font=F(size), fill=C.TEXT2)
+        x += dot + 6 + tw(text, size) + gap
+    return x - gap
+
+
+# ---------------------------------------------------------------- 控件（Canvas 自绘，贴合 HIG）
+def _bg_of(parent):
+    try:
+        return parent.cget("bg")
+    except Exception:
+        return C.BG
+
+
+_FONT_CACHE = {}
+
+
+def _text_w(text, font):
+    key = tuple(font)
+    f = _FONT_CACHE.get(key)
+    if f is None:
+        f = tkfont.Font(font=font)
+        _FONT_CACHE[key] = f
+    return f.measure(text)
+
+
+class Btn(tk.Canvas):
+    """胶囊按钮。primary 蓝底白字，secondary 灰底，plain 无底，danger 红字。"""
+
+    KINDS = {
+        "primary": (C.BLUE, "#FFFFFF", C.BLUE_D, C.BLUE_D),
+        "secondary": (C.FILL2, C.TEXT, C.HOVER, C.HOVER),
+        "plain": (C.BG, C.BLUE, C.FILL, C.FILL2),
+        "danger": (C.FILL2, C.RED, C.HOVER, C.HOVER),
+    }
+
+    def __init__(self, parent, text, cmd, kind="secondary", h=30, padx=14, font=None):
+        self.kind = kind
+        self.cmd = cmd
+        self.text = text
+        self.h = h
+        self.padx = padx
+        self.font = font or F(13, "bold")
+        self._hover = False
+        self._press = False
+        self._enabled = True
+        super().__init__(parent, bg=_bg_of(parent), highlightthickness=0, bd=0,
+                         cursor="hand2", height=P(h), width=P(self._tw()))
+        self.bind("<Enter>", lambda e: self._set(hover=True))
+        self.bind("<Leave>", lambda e: self._set(hover=False, press=False))
+        self.bind("<ButtonPress-1>", lambda e: self._set(press=True))
+        self.bind("<ButtonRelease-1>", self._release)
+        self.bind("<Configure>", lambda e: self._draw())
+        self._draw()
+
+    def _tw(self):
+        return _text_w(self.text, self.font) + self.padx * 2
+
+    def _set(self, hover=None, press=None):
+        if hover is not None:
+            self._hover = hover
+        if press is not None:
+            self._press = press
+        self._draw()
+
+    def _release(self, e):
+        was = self._press
+        self._press = False
+        self._draw()
+        if was and self._enabled and 0 <= e.x <= self.winfo_width() and 0 <= e.y <= self.winfo_height():
+            self.cmd()
+
+    def set_text(self, text):
+        self.text = text
+        self.configure(width=P(self._tw()))
+        self._draw()
+
+    def set_enabled(self, on):
+        self._enabled = on
+        self.configure(cursor="hand2" if on else "arrow")
+        self._draw()
+
+    def _draw(self):
+        self.delete("all")
+        base, fg, hover, press = self.KINDS.get(self.kind, self.KINDS["secondary"])
+        if not self._enabled:
+            fill, fg = C.FILL, C.TEXT3
+        elif self._press:
+            fill = press
+        elif self._hover:
+            fill = hover
+        else:
+            fill = base
+        w = self.winfo_width() / S
+        if w <= 1:
+            w = self._tw()
+        h = self.winfo_height() / S
+        if h <= 1:
+            h = self.h
+        cv = SC(self)
+        round_rect(cv, 0, 0, w, h, h / 2, fill)
+        cv.create_text(w / 2, h / 2, text=self.text, font=self.font, fill=fg)
+
+
+class Switch(tk.Canvas):
+    """iOS 风格开关，绑定 BooleanVar。"""
+
+    def __init__(self, parent, var, cmd=None, w=44, h=26):
+        self.var = var
+        self.cmd = cmd
+        self.w, self.h = w, h
+        self._pos = 1.0 if var.get() else 0.0
+        super().__init__(parent, bg=_bg_of(parent), highlightthickness=0, bd=0,
+                         width=P(w), height=P(h), cursor="hand2")
+        self.bind("<Button-1>", self._toggle)
+        self._draw()
+
+    def _toggle(self, _e=None):
+        self.var.set(not self.var.get())
+        if self.cmd:
+            self.cmd()
+        self._animate()
+
+    def _animate(self, dur=0.18):
+        """开关滑动：ease-out 缓动，60fps 连续插值。"""
+        target = 1.0 if self.var.get() else 0.0
+        start = self._pos
+        t0 = time.time()
+        self._anim_id = getattr(self, "_anim_id", 0) + 1
+        mine = self._anim_id
+
+        def step():
+            if mine != self._anim_id:
+                return
+            k = min(1.0, (time.time() - t0) / dur)
+            e = 1 - (1 - k) ** 3
+            self._pos = start + (target - start) * e
+            try:
+                self._draw()
+            except tk.TclError:
+                return
+            if k < 1:
+                self.after(16, step)
+
+        step()
+
+    def _draw(self):
+        self.delete("all")
+        cv = SC(self)
+        pill(cv, 0, 0, self.w, self.h, mix(C.FILL2, C.GREEN, self._pos))
+        r = (self.h - 4) / 2
+        cx = 2 + r + (self.w - 4 - 2 * r) * self._pos
+        if HAVE_PIL:
+            aa_dot(cv, cx, 2 + r, r, "#FFFFFF")
+        else:
+            cv.create_oval(cx - r, 2, cx + r, self.h - 2, fill="#FFFFFF", outline="")
+
+
+class Seg(tk.Canvas):
+    """分段控件：灰轨 + 白色选中胶囊。options = [(key, label), ...]"""
+
+    def __init__(self, parent, options, value=None, cmd=None, h=30, padx=14, font=None):
+        self.options = list(options)
+        self.value = value if value is not None else options[0][0]
+        self.cmd = cmd
+        self.h = h
+        self.font = font or F(13)
+        self._hover = None
+        self._anim_id = 0
+        self.widths = [_text_w(lbl, self.font) + padx * 2 for _, lbl in self.options]
+        total = sum(self.widths) + 4
+        self._sel_i = self._index_of(self.value)
+        self._sel_x = self._x_of(self._sel_i)
+        self._sel_w = self.widths[self._sel_i]
+        super().__init__(parent, bg=_bg_of(parent), highlightthickness=0, bd=0,
+                         height=P(h), width=P(total), cursor="hand2")
+        self.bind("<Motion>", self._motion)
+        self.bind("<Leave>", lambda e: (setattr(self, "_hover", None), self._draw()))
+        self.bind("<Button-1>", self._click)
+        self._draw()
+
+    def _index_of(self, key):
+        for i, (k, _) in enumerate(self.options):
+            if k == key:
+                return i
+        return 0
+
+    def _x_of(self, i):
+        return 2 + sum(self.widths[:i])
+
+    def _hit(self, x):
+        x = x / S
+        acc = 2
+        for i, w in enumerate(self.widths):
+            if acc <= x < acc + w:
+                return i
+            acc += w
+        return None
+
+    def _motion(self, e):
+        i = self._hit(e.x)
+        if i != self._hover:
+            self._hover = i
+            self._draw()
+
+    def _click(self, e):
+        i = self._hit(e.x)
+        if i is None:
+            return
+        key = self.options[i][0]
+        if key != self.value:
+            self.value = key
+            self._animate_to(i)
+            if self.cmd:
+                self.cmd(key)
+
+    def set_value(self, key):
+        """程序设置：不做滑动动画。"""
+        self.value = key
+        self._anim_id += 1
+        self._sel_i = self._index_of(key)
+        self._sel_x = self._x_of(self._sel_i)
+        self._sel_w = self.widths[self._sel_i]
+        self._draw()
+
+    def _animate_to(self, idx, dur=0.16):
+        """选中胶囊从旧位置滑到新位置，宽度同步过渡。"""
+        x0, w0 = self._sel_x, self._sel_w
+        x1, w1 = self._x_of(idx), self.widths[idx]
+        self._sel_i = idx
+        self._anim_id += 1
+        mine = self._anim_id
+        t0 = time.time()
+
+        def step():
+            if mine != self._anim_id:
+                return
+            k = min(1.0, (time.time() - t0) / dur)
+            e = 1 - (1 - k) ** 3
+            self._sel_x = x0 + (x1 - x0) * e
+            self._sel_w = w0 + (w1 - w0) * e
+            try:
+                self._draw()
+            except tk.TclError:
+                return
+            if k < 1:
+                self.after(16, step)
+
+        step()
+
+    def _draw(self):
+        self.delete("all")
+        total = sum(self.widths) + 4
+        cv = SC(self)
+        round_rect(cv, 0, 0, total, self.h, G.R_CTRL, C.FILL)
+        if self._hover is not None and self._hover != self._sel_i:
+            hx = self._x_of(self._hover)
+            round_rect(cv, hx, 2, hx + self.widths[self._hover], self.h - 2,
+                       (self.h - 4) / 2, C.FILL2)
+        sx, sw = self._sel_x, self._sel_w
+        round_rect(cv, sx - 0.5, 1.5, sx + sw + 0.5, self.h - 1.5, (self.h - 3) / 2, C.SEP)
+        round_rect(cv, sx, 2, sx + sw, self.h - 2, (self.h - 4) / 2, C.CARD)
+        for i, (key, label) in enumerate(self.options):
+            x = self._x_of(i)
+            cv.create_text(x + self.widths[i] / 2, self.h / 2, text=label, font=self.font,
+                           fill=C.TEXT if key == self.value else C.TEXT2)
+
+
+class Slider(tk.Canvas):
+    """连续滑块：圆角轨道 + 可拖动圆钮 + 刻度。
+
+    为什么不用 ttk.Scale：它长得像 90 年代的控件，和这套自绘 UI 完全是两种语言，
+    而且没法画刻度与常用值吸附。用户对槽位的诉求是"从 1 滑到 6 那种"，
+    本质是"连续可拖、拖着就能看到数字变"，不是在一排按钮里挑一个。
+
+    snap 是一组常用值：拖到附近 1.2 格内会吸过去（对齐 3 / 6 / 12 这类习惯值），
+    但不强制 —— 用户仍然能停在 4 或 7 上。这样做是因为并发槽位常取 1/3/6/12，
+    精确拖到这几个整数很烦，而完全自由拖动又滑不准。
+    """
+
+    def __init__(self, parent, lo, hi, value, cmd=None, snap=(), w=260, h=34):
+        self.lo, self.hi = lo, hi
+        self.snap = tuple(snap)
+        self.cmd = cmd
+        self.w, self.h = w, h
+        self.pad = 12                       # 两端留出圆钮半径，避免拖到边上被裁
+        self.value = self._clamp(value)
+        self._drag = False
+        self._hover = False
+        super().__init__(parent, bg=_bg_of(parent), highlightthickness=0, bd=0,
+                         width=P(w), height=P(h), cursor="hand2")
+        self.bind("<ButtonPress-1>", self._press)
+        self.bind("<B1-Motion>", self._motion)
+        self.bind("<ButtonRelease-1>", self._release)
+        self.bind("<Enter>", lambda _e: (setattr(self, "_hover", True), self._draw()))
+        self.bind("<Leave>", lambda _e: (setattr(self, "_hover", False), self._draw()))
+        self._draw()
+
+    # ---- 坐标换算
+    def _clamp(self, v):
+        try:
+            v = int(round(float(v)))
+        except (TypeError, ValueError):
+            v = self.lo
+        return max(self.lo, min(self.hi, v))
+
+    def _x_of(self, v):
+        """值 → 圆钮中心 x。
+
+        不用线性映射：槽位范围是 1–64，而实际常用的是 1–8。
+        线性映射下 3 落在 6.7% 处、6 落在 8% 处 —— 整个"常用区"挤在最左
+        一小截里，根本滑不准（用户看到的"圆钮贴着左端"就是这个原因）。
+        这里改用对数映射：1…64 八倍程等分整条轨道，1→3 与 3→6 各占一段，
+        拖动时每一段的手感一样，这才叫"从 1 滑到 6"。
+        """
+        lo, hi = self.lo, max(self.lo + 1, self.hi)
+        frac = math.log(max(v, lo) / lo) / math.log(hi / lo)
+        return self.pad + frac * (self.w - 2 * self.pad)
+
+    def _v_of(self, x):
+        lo, hi = self.lo, max(self.lo + 1, self.hi)
+        frac = (x - self.pad) / max(1.0, (self.w - 2 * self.pad))
+        frac = max(0.0, min(1.0, frac))
+        return lo * (hi / lo) ** frac
+
+    def set_value(self, v, fire=False):
+        v = self._clamp(v)
+        if v == self.value:
+            return
+        self.value = v
+        self._draw()
+        if fire and self.cmd:
+            self.cmd(v)
+
+    # ---- 交互
+    def _press(self, e):
+        self._drag = True
+        self._apply(e.x / S)
+
+    def _motion(self, e):
+        if self._drag:
+            self._apply(e.x / S)
+
+    def _release(self, _e):
+        self._drag = False
+        self._draw()
+
+    def _apply(self, x):
+        v = int(round(self._v_of(x)))
+        # 吸附：拖到常用值附近时吸过去。
+        # 阈值按"屏幕距离"判断而不是按数值差：对数是每段感觉一样，
+        # 用数值差做阈值会让 3 附近的吸附范围远大于 48 附近。
+        if self.snap:
+            vx = self._x_of(v)
+            cand = min(self.snap, key=lambda s: abs(self._x_of(s) - vx))
+            if abs(self._x_of(cand) - vx) <= 7:      # 7 逻辑像素内吸附
+                v = cand
+        v = self._clamp(v)
+        if v != self.value:
+            self.value = v
+            self._draw()
+            if self.cmd:
+                self.cmd(v)
+        else:
+            self._draw()
+
+    # ---- 绘制
+    def _draw(self):
+        self.delete("all")
+        cv = SC(self)
+        # 纵向布局（h=42）：上 22px 放轨道与圆钮，下 16px 放数字。
+        # 之前数字画在 h-1、轨道中心在 h/2-3，两者在 34px 高度里叠在一起，
+        # 截图确认数字被圆钮压住一半。
+        cy = 16
+        ty = cy - 2
+        # 轨道：已选段用主色，未选段用填充色
+        round_rect(cv, self.pad, ty, self.w - self.pad, ty + 4, 2, C.FILL2)
+        x = self._x_of(self.value)
+        if x > self.pad + 1:
+            round_rect(cv, self.pad, ty, x, ty + 4, 2, C.BLUE)
+        # 刻度点：每个常用值一个，告诉用户"能停在哪"。
+        # 对数刻度下这些点会自然散开，而不是全挤在左端。
+        for v in (self.snap or (self.lo, self.hi)):
+            if not (self.lo <= v <= self.hi):
+                continue
+            gx = self._x_of(v)
+            on = v <= self.value
+            cv.create_oval(gx - 1.5, ty + 0.5, gx + 1.5, ty + 3.5,
+                           fill=C.BLUE if on else C.CARD,
+                           outline=C.BLUE if on else C.SEP2, width=1)
+        # 圆钮：白底 + 浅描边；悬停/拖动时描边加深并放大
+        r = 9 if (self._hover or self._drag) else 8
+        cv.create_oval(x - r, cy - r, x + r, cy + r, fill="#FFFFFF",
+                       outline=C.SEP2 if not (self._hover or self._drag) else C.GRAY,
+                       width=1)
+        cv.create_oval(x - r + 3, cy - r + 3, x + r - 3, cy + r - 3,
+                       fill=C.BLUE, outline="")
+        # 数字跟着圆钮走（Mac 滑块的做法），并且单独占一条基线，压不到轨道
+        cv.create_text(x, self.h - 6, text=str(self.value), font=F(12, "bold"),
+                       fill=C.TEXT)
+
+
+def _round_pts(x0, y0, x1, y1, r, n=4):
+    """圆角矩形的采样点列，供 `create_polygon(smooth=1)` 使用。
+
+    每角给 n 个点（避开正切点本身）：样条经过首末两点、在中间点附近弯曲，
+    把每角展成一小段圆弧，相邻的直边段落自然是直线。
+    直接给四个角点会得到椭圆角——被"吹圆"了，与贴图版的直角感不一致。
+    """
+    r = max(0.0, min(r, (x1 - x0) / 2, (y1 - y0) / 2))
+    if r <= 0:
+        return [x0, y0, x1, y0, x1, y1, x0, y1]
+    pts = []
+    for cx, cy, a0 in ((x1 - r, y0 + r, -90), (x1 - r, y1 - r, 0),
+                       (x0 + r, y1 - r, 90), (x0 + r, y0 + r, 180)):
+        for i in range(n + 1):
+            a = math.radians(a0 + 90.0 * i / n)
+            pts.append(cx + r * math.cos(a))
+            pts.append(cy + r * math.sin(a))
+    return pts
+
+
+class RCard(tk.Frame):
+    """圆角卡片容器：背景由 Canvas 自绘，内部放真实控件。
+
+    inner 用 grid 管理，这样卡片会向父容器申报内容的自然高度；
+    只用 place 的话卡片没有几何管理子控件，pack(fill="x") 时高度会塌成 1。
+
+    背景走 Tk 自带的 `create_rectangle(smooth=1)`，不走 `_aa_photo` 贴图。
+    原因不是视觉，是启动时间：贴图键里含宽高，卡片宽度要等父容器布局完才
+    知道，于是「布局 → 尺寸确定 → 生成贴图」必然在布局回调里再跑一遍。
+    14 张卡片 × 3 层圆角块 = 42 次 2× 超采样，实测把预建工具页那一次
+    布局从 80 ms 推到 238 ms；服务页、引擎页同理。整块 42 ms 的耗时里
+    有 160 ms 是 `_aa_photo`。
+    `smooth=1` 是 Tk 8.6 自带的分段样条圆角，与贴图版的视觉差别只在阴影：
+    本机实测最大通道差 7/255，非零像素占 0.9%，肉眼不可辨。
+    """
+
+    def __init__(self, parent, pad=G.PAD, fill=C.CARD, radius=G.R_CARD, outline=None, **kw):
+        super().__init__(parent, bg=_bg_of(parent), **kw)
+        self._fill = fill
+        self._radius = radius
+        self._outline = outline
+        self._cv = tk.Canvas(self, bg=_bg_of(parent), highlightthickness=0, bd=0)
+        self._cv.place(x=0, y=0, relwidth=1, relheight=1)
+        self.inner = tk.Frame(self, bg=fill)
+        self.inner.grid(row=0, column=0, sticky="nsew", padx=P(pad), pady=P(pad))
+        self.grid_rowconfigure(0, weight=1)
+        self.grid_columnconfigure(0, weight=1)
+        self._last = None
+        self.bind("<Configure>", lambda e: self._redraw())
+        self._redraw()
+
+    def _redraw(self):
+        w = self.winfo_width()
+        h = self.winfo_height()
+        if w <= 1 or h <= 1:
+            return
+        if (w, h) == self._last:
+            return                       # 尺寸没变就不重画，<Configure> 会连发多次
+        self._last = (w, h)
+        cv = self._cv
+        cv.delete("all")
+        r = min(self._radius * S, w / 2, h / 2)
+        for dy, col in ((2 * S, C.SH1), (1 * S, C.SH2), (0, self._fill)):
+            cv.create_polygon(_round_pts(0, dy, w, h + dy, r),
+                              fill=col, outline=col, smooth=1, splinesteps=10)
+        if self._outline:
+            cv.create_polygon(_round_pts(0, 0, w, h, r),
+                              fill="", outline=self._outline, width=max(1, round(S)),
+                              smooth=1, splinesteps=10)
+
+
+class Chip(tk.Canvas):
+    """状态/能力胶囊控件：同色浅底 + 加深同色文字。"""
+
+    def __init__(self, parent, text, color, size=12, padx=9, h=20):
+        w = tw(text, size, "bold") + padx * 2
+        super().__init__(parent, bg=_bg_of(parent), highlightthickness=0, bd=0,
+                         width=P(w), height=P(h))
+        chip(SC(self), 0, 0, text, color, size=size, padx=padx, h=h)
+
+
+class ConnectDialog(tk.Toplevel):
+    """连接设置：引擎地址与密钥。
+
+    客户端模式下这是唯一必需的操作 —— 没有它，用户只能自己去翻 JSON 文件
+    改 upstream。服务端模式下这个对话框用于把地址切到远端（或切回来）。
+    """
+
+    def __init__(self, master, app):
+        super().__init__(master, bg=C.BG)
+        self.app = app
+        self.title(tr("conn.title"))
+        sw, sh = self.winfo_screenwidth(), self.winfo_screenheight()
+        w, h = P(520), P(360)
+        self.geometry(f"{w}x{h}+{max(20, (sw - w) // 2)}+{max(20, (sh - h) // 3)}")
+        self.resizable(False, False)
+        self.transient(master)
+
+        pad = tk.Frame(self, bg=C.BG)
+        pad.pack(fill="both", expand=True, padx=P(G.PAGE), pady=P(G.PAGE))
+
+        tk.Label(pad, text=tr("conn.title"), bg=C.BG, fg=C.TEXT, font=F(19, "bold"),
+                 anchor="w").pack(fill="x")
+        tk.Label(pad, text=tr("conn.sub"), bg=C.BG, fg=C.TEXT2, font=F(12), anchor="w",
+                 justify="left", wraplength=P(460)).pack(fill="x", pady=(P(4), P(G.S3)))
+
+        def field(label, value, show=None):
+            tk.Label(pad, text=label, bg=C.BG, fg=C.TEXT3, font=F(12),
+                     anchor="w").pack(fill="x", pady=(P(G.S2), P(2)))
+            e = tk.Entry(pad, bg=C.CARD, fg=C.TEXT, font=F(13), relief="flat",
+                         highlightthickness=1, highlightbackground=C.SEP,
+                         highlightcolor=C.BLUE, insertbackground=C.TEXT, show=show)
+            e.insert(0, value or "")
+            e.pack(fill="x", ipady=P(6))
+            return e
+
+        self.e_url = field(tr("conn.url"), self.app.up.base or "http://127.0.0.1:8080")
+        self.e_key = field(tr("conn.key"), getattr(self.app.up, "key", "") or "", show="•")
+
+        self.msg = tk.Label(pad, text="", bg=C.BG, fg=C.TEXT3, font=F(12), anchor="w",
+                            justify="left", wraplength=P(460))
+        self.msg.pack(fill="x", pady=(P(G.S2), 0))
+
+        bar = tk.Frame(pad, bg=C.BG)
+        bar.pack(fill="x", side="bottom", pady=(P(G.S3), 0))
+        Btn(bar, tr("conn.save"), self._save, kind="primary").pack(side="right")
+        Btn(bar, tr("conn.test"), self._test, kind="secondary").pack(
+            side="right", padx=(0, P(G.S2)))
+        Btn(bar, tr("wiz.cancel"), self.destroy, kind="plain").pack(side="right",
+                                                                    padx=(0, P(G.S2)))
+
+    def _read(self):
+        url = self.e_url.get().strip().rstrip("/")
+        if url and not url.startswith(("http://", "https://")):
+            url = "http://" + url
+        return url, self.e_key.get().strip()
+
+    def _test(self):
+        url, key = self._read()
+        self.msg.configure(text=tr("conn.testing"), fg=C.TEXT3)
+
+        def work():
+            ok, detail = False, ""
+            try:
+                up = Upstream(url, key)
+                d = up.get_json("/health", timeout=8)
+                ok = isinstance(d, dict)
+            except Exception as e:
+                detail = str(e)
+            self.after(0, lambda: self.msg.configure(
+                text=(tr("conn.testOk") if ok else tr("conn.testFail", e=detail)),
+                fg=(C.GREEN_T if ok else C.RED)))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _save(self):
+        url, key = self._read()
+        if not url:
+            self.msg.configure(text=tr("conn.badUrl"), fg=C.RED)
+            return
+        try:
+            self.app._save({"upstream": url, "api_key": key})
+        except Exception as e:
+            self.msg.configure(text=str(e), fg=C.RED)
+            return
+        self.app.up = Upstream(url, key)
+        self.app.settings["upstream"] = url
+        self.app.settings["api_key"] = key
+        # 本机/客户端身份可能变了：重算要不要显示「引擎」页
+        self.app.local = (_is_loopback(url) or bool(self.app.engine_cmd
+                                                    or self.app.engine_config))
+        try:
+            mb.showinfo(tr("conn.title"), tr("conn.saved"))
+        except Exception:
+            pass
+        self.destroy()
+
+
+class SetupWizard(tk.Toplevel):
+    """首次运行向导：识别本机 → 安装引擎 → 选择模型 → 启动。
+
+    为什么需要它：启动器原先假设引擎已装好并在运行，所有页面都从引擎取数。
+    一台刚拿到软件的机器上，界面就是一屏「–%」「0.0 GiB」，用户既不知道
+    自己能不能跑，也不知道该装什么。这个向导把这条路径补上，且每一步都
+    只依赖已经能拿到的信息（本机硬件读系统接口，引擎版本读发行页）。
+    """
+
+    STEPS = ("hw", "engine", "model", "start")
+
+    def __init__(self, master, app):
+        super().__init__(master, bg=C.BG)
+        self.app = app
+        self.step = 0
+        self.cancel_ev = threading.Event()
+        self._q = queue.Queue()          # 后台线程 → 主线程（见 _drain）
+        self.hwdata = None
+        self.engine_ok = False
+        self.engine_root = None
+        self.latest_tag = None
+        self.latest_ver = None
+        self.dl_busy = False
+        self._dl_waitver = False         # 点了下载、正在等版本号
+        self._drain_on = False           # 队列轮询是否已在运行
+        self._conn_busy = False          # 客户端正在试连
+        self.chosen = None               # 选中的模型 id
+        self.var_cards = {}
+        self.hwdata = None
+        self.engine_ok = False
+        self.engine_root = None
+        self.role = None                 # "local" / "client"，第一步由用户自己选
+
+        self.title(tr("wiz.title"))
+        # 先隐藏、内容排好再显示。否则窗口会先出现一个空白框，几十毫秒后
+        # 才被填满 —— 用户看到的是"打开了但点不动"。
+        self.withdraw()
+        sw, sh = self.winfo_screenwidth(), self.winfo_screenheight()
+        w, h = P(760), P(620)
+        self.geometry(f"{w}x{h}+{max(20, (sw - w) // 2)}+{max(20, (sh - h) // 3)}")
+        self.minsize(P(680), P(560))
+        self.transient(master)
+        self.protocol("WM_DELETE_WINDOW", self._close)
+
+        # 顶部：步骤指示
+        self.head = tk.Frame(self, bg=C.BG)
+        self.head.pack(fill="x", padx=P(G.PAGE), pady=(P(G.PAGE), 0))
+        self.title_lbl = tk.Label(self.head, text="", bg=C.BG, fg=C.TEXT,
+                                  font=F(21, "bold"), anchor="w")
+        self.title_lbl.pack(fill="x")
+        self.sub_lbl = tk.Label(self.head, text="", bg=C.BG, fg=C.TEXT2, font=F(13),
+                                anchor="w", justify="left", wraplength=P(700))
+        self.sub_lbl.pack(fill="x", pady=(P(4), 0))
+
+        self.dots = tk.Canvas(self.head, bg=C.BG, height=P(22), highlightthickness=0, bd=0)
+        self.dots.pack(fill="x", pady=(P(G.S2), 0))
+
+        # 中部：内容（每步重建）
+        self.body = tk.Frame(self, bg=C.BG)
+        self.body.pack(fill="both", expand=True, padx=P(G.PAGE), pady=(P(G.S2), 0))
+
+        # 底部：动作区
+        self.foot = tk.Frame(self, bg=C.BG)
+        self.foot.pack(fill="x", padx=P(G.PAGE), pady=P(G.PAGE))
+        self.btn_box = tk.Frame(self.foot, bg=C.BG)
+        self.btn_box.pack(side="right")
+        self.foot_msg = tk.Label(self.foot, text="", bg=C.BG, fg=C.TEXT3, font=F(12),
+                                 anchor="w", justify="left", wraplength=P(430))
+        self.foot_msg.pack(side="left", fill="x", expand=True)
+
+        # 首屏用宿主窗口调度，不用本 Toplevel 的 after：Toplevel 尚未映射时
+        # 它自己的 after 队列不推进，向导会一直停在空白第一步（实测如此）。
+        host = master if master is not None else self
+        host.after(16, self._step_role)
+        # 队列轮询在这里一次启动、全程运行。早期版本只在硬件步里启动它，
+        # 于是客户端步投进去的试连结果永远取不出来（卡在"正在连接…"），
+        # 引擎步投进去的版本/下载进度也一样会烂在队列里。
+        host.after(40, self._drain)
+
+    # ---------- 骨架 ----------
+    def _draw_dots(self):
+        try:
+            cv = self.dots
+            if not cv.winfo_exists():
+                return
+            cv.delete("all")
+        except Exception:
+            return
+        n = len(self.STEPS)
+        x = 0
+        for i in range(n):
+            col = C.BLUE if i <= self.step else C.FILL2
+            cv.create_oval(P(x), P(6), P(x + 8), P(14), fill=col, outline="")
+            x += 16
+        cv.configure(scrollregion=(0, 0, P(x), P(22)))
+
+    def _alive(self):
+        """向导是否还活着。
+
+        构造时排了 after(16, _step_role)、after(40, _drain)，这些回调在
+        向导被销毁后仍会触发一次：此时 title_lbl 已随父控件一起销毁，
+        configure 会抛 TclError「invalid command name」。步骤函数进门前
+        先问这一句，比每处 try/except 更省事。
+        """
+        try:
+            return bool(self.winfo_exists()) and bool(self.title_lbl.winfo_exists())
+        except Exception:
+            return False
+
+    def _set_head(self, title, sub):
+        if not self._alive():
+            return
+        self.title_lbl.configure(text=title)
+        self.sub_lbl.configure(text=sub)
+        self._draw_dots()
+
+    def _clear(self, box):
+        # 容器可能已经随父控件一起销毁（向导关得快时，构造阶段排的
+        # after(16, _step_role) 仍会跑一次）。那时 winfo_children() 抛
+        # TclError「bad window path name」，界面上看不出来，但后台报错。
+        try:
+            kids = box.winfo_children()
+        except Exception:
+            return
+        for w in kids:
+            try:
+                w.destroy()
+            except Exception:
+                pass
+
+    def _buttons(self, *specs):
+        """specs: (text, cmd, kind) ；重建底部按钮行。"""
+        self._clear(self.btn_box)
+        for text, cmd, kind in specs:
+            b = Btn(self.btn_box, text, cmd, kind=kind)
+            b.pack(side="right", padx=(P(G.S2), 0))
+
+    def _msg(self, text, col=None):
+        try:
+            self.foot_msg.configure(text=text, fg=col or C.TEXT3)
+        except Exception:
+            pass
+
+    # ---------- 步骤 0：角色选择 ----------
+    def _step_role(self):
+        """先问用户要本机部署还是连接已有引擎。
+
+        这一步不能省：早期版本默认本机，客户端用户被迫看一遍"安装引擎"，
+        而结论行还会劝他"去连有显卡的服务器"—— 等于绕了一圈又回到原地。
+        """
+        if not self._alive():
+            return
+        self.step = -1                    # 步骤指示不点亮，下面单画两张卡
+        self._set_head(tr("wiz.roleTitle"), tr("wiz.roleSub"))
+        self._clear(self.body)
+        self._msg("")
+        self.role = None
+
+        choices = [
+            ("local", "wiz.roleLocal", "wiz.roleLocalWhy", C.GREEN),
+            ("client", "wiz.roleClient", "wiz.roleClientWhy", C.BLUE),
+        ]
+        self.role_cards = {}
+
+        def pick(k):
+            self.role = k
+            self._paint_role()
+
+        def bind_all(w, k):
+            # 递归绑到每一个子控件。RCard 自带 pad=16 的内边距，只绑内部 Frame
+            # 的话，点在卡片边缘那圈留白上没有任何反应 —— 看起来像"卡住"。
+            w.bind("<Button-1>", lambda e, kk=k: pick(kk))
+            try:
+                w.configure(cursor="hand2")
+            except tk.TclError:
+                pass                     # Label 之外的控件不一定接受 cursor
+            for c in w.winfo_children():
+                bind_all(c, k)
+
+        for key, title_k, why_k, accent in choices:
+            card_ = RCard(self.body)
+            card_.pack(fill="x", pady=(0, P(G.S3)))
+            f = tk.Frame(card_.inner, bg=C.CARD)
+            f.pack(fill="x")
+            dot = tk.Canvas(f, bg=C.CARD, highlightthickness=0, bd=0,
+                            width=P(22), height=P(22))
+            dot.pack(side="left", anchor="n", pady=(P(2), 0))
+            txtf = tk.Frame(f, bg=C.CARD)
+            txtf.pack(side="left", fill="x", expand=True, padx=(P(G.S2), 0))
+            tk.Label(txtf, text=tr(title_k), bg=C.CARD, fg=C.TEXT,
+                     font=F(15, "bold"), anchor="w").pack(fill="x")
+            tk.Label(txtf, text=tr(why_k), bg=C.CARD, fg=C.TEXT2, font=F(12),
+                     anchor="w", justify="left", wraplength=P(600)).pack(
+                         fill="x", pady=(P(4), 0))
+            self.role_cards[key] = (f, dot, accent)
+            bind_all(card_, key)
+
+        self._buttons((tr("wiz.cancel"), self._close, "plain"),
+                      (tr("wiz.roleGo"), self._role_next, "primary"))
+        self._paint_role()
+        # 首屏元素已全部就位，这里把窗口提到最前并抢焦点。此前的卡顿有一半
+        # 来自窗口还没真正映射就点不进去，用户只能等它自己出现。
+        try:
+            self.deiconify()
+            self.lift()
+            self.focus_force()
+        except tk.TclError:
+            pass
+
+    def _paint_role(self):
+        # 选中状态的容器外框也要跟着变，否则只有文字区有反馈、圆角卡仍是灰的
+        for key, (f, dot, accent) in self.role_cards.items():
+            on = key == self.role
+            dot.delete("all")
+            r = P(9)
+            if on:
+                dot.create_oval(P(2), P(2), P(2 + 2 * r), P(2 + 2 * r),
+                                outline=accent, width=P(2))
+                dot.create_oval(P(7), P(7), P(2 + 2 * r - 5), P(2 + 2 * r - 5),
+                                fill=accent, outline="")
+            else:
+                dot.create_oval(P(2), P(2), P(2 + 2 * r), P(2 + 2 * r),
+                                outline=C.SEP, width=P(1))
+
+    def _role_next(self):
+        if not self.role:
+            self._msg(tr("wiz.rolePick"), C.ORANGE_T)
+            return
+        if self.role == "local":
+            self._step_hw()
+        else:
+            self._step_client()
+
+    # ---------- 步骤 0b：客户端连接 ----------
+    def _step_client(self):
+        """客户端不需要引擎，只要地址和密钥。填完直接完成向导。"""
+        if not self._alive():
+            return
+        self.step = 0
+        self._set_head(tr("wiz.roleClient"), tr("wiz.clientSub"))
+        self._clear(self.body)
+        self._msg("")
+
+        box = RCard(self.body)
+        box.pack(fill="x")
+        inner = box.inner
+
+        def field(label, value, show=None):
+            tk.Label(inner, text=label, bg=C.CARD, fg=C.TEXT3, font=F(12),
+                     anchor="w").pack(fill="x", pady=(P(G.S2), P(2)))
+            e = tk.Entry(inner, bg=C.BG, fg=C.TEXT, font=F(13),
+                         relief="flat", highlightthickness=1, highlightbackground=C.SEP,
+                         highlightcolor=C.BLUE, insertbackground=C.TEXT, show=show)
+            e.insert(0, value or "")
+            e.pack(fill="x", ipady=P(6))
+            return e
+
+        self.c_url = field(tr("conn.url"), self.app.up.base or "")
+        self.c_key = field(tr("conn.key"), getattr(self.app.up, "key", "") or "", show="•")
+        tk.Label(inner, text=tr("wiz.clientHint"), bg=C.CARD, fg=C.TEXT2, font=F(12),
+                 anchor="w", justify="left", wraplength=P(620)).pack(
+                     fill="x", pady=(P(G.S3), 0))
+
+        self._buttons((tr("wiz.cancel"), self._close, "plain"),
+                      (tr("wiz.roleBack"), self._step_role, "secondary"),
+                      (tr("conn.save"), self._client_save, "primary"))
+
+    def _client_save(self):
+        """保存地址并**立刻连一次**，连上了才算完成。
+
+        早期版本保存完就静默关窗，只在状态栏写一句"重启程序后完全生效" ——
+        用户填完地址看到窗口消失、主界面一片空，无法判断是连上了还是没连上，
+        实测反馈就是"输入地址后就没有下一步了，根本连不上"。地址填错、密钥
+        填错这类最常见的错必须当场说清，而不是留给重启后才发现。
+        """
+        url = self.c_url.get().strip().rstrip("/")
+        if not url:
+            self._msg(tr("wiz.client.needUrl"), C.ORANGE_T)
+            return
+        if not url.startswith(("http://", "https://")):
+            url = "http://" + url
+        key = self.c_key.get().strip()
+        if getattr(self, "_conn_busy", False):
+            return
+        self._conn_busy = True
+        self._msg(tr("wiz.client.testing"), C.TEXT3)
+        self._buttons((tr("wiz.cancel"), self._close, "plain"))
+
+        def work():
+            # 在后台线程里试连：局域网地址不通时会等满超时，不能占主线程。
+            up = Upstream(url, key)
+            err = ""
+            info = {}
+            try:
+                up.get_json("/v1/models", timeout=6)
+                try:
+                    info = up.get_json("/health", timeout=4) or {}
+                except Exception:
+                    info = {}
+            except urllib.error.HTTPError as e:
+                err = ("auth" if e.code in (401, 403) else "http:%d" % e.code)
+            except Exception as e:
+                err = "net:" + type(e).__name__
+            self._q.put(("conn", (url, key, err, info), None))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _conn_done(self, url, key, err, info):
+        """试连结果落地。成功才写配置并关窗，失败就留在本页说清原因。"""
+        if not self.winfo_exists():
+            return
+        self._conn_busy = False
+        if err:
+            # 两类错分开说：密钥不对 vs 根本连不上，处理动作完全不同
+            msg = (tr("wiz.client.badKey") if err == "auth"
+                   else tr("wiz.client.unreach", u=url, e=err.replace("net:", "")))
+            self._msg(msg, C.ORANGE_T)
+            self._buttons((tr("wiz.cancel"), self._close, "plain"),
+                          (tr("wiz.roleBack"), self._step_role, "secondary"),
+                          (tr("wiz.client.retry"), self._client_save, "primary"))
+            return
+        try:
+            self.app._save({"upstream": url, "api_key": key})
+        except Exception as e:
+            self._msg(str(e), C.ORANGE_T)
+            return
+        self.app.up = Upstream(url, key)
+        self.app.settings["upstream"] = url
+        self.app.settings["api_key"] = key
+        # 走这条路径的用户在前一页明确选了「连接已有引擎」，所以默认结果是客户端。
+        # 不能再按 url 反推"是不是本机部署"：用户完全可能连的就是本机另一个进程里
+        # 的引擎，或 SSH 隧道映射出来的 127.0.0.1，按地址判会把客户端误认成
+        # 本机部署，引擎页又冒出来，等于白选一次。
+        # 唯一例外：本程序自己配了引擎启动命令、且地址指向本机 —— 那他确实在
+        # 管自己的引擎，「启动/停止/重启」这一页要留着。
+        self.app.local = bool(_is_loopback(url)
+                              and (self.app.engine_cmd or self.app.engine_config))
+        model = (info or {}).get("model") or ""
+        # 连上了**先给一张回执卡**再关窗。原来成功就立刻 _close()，窗口一闪
+        # 就没了，用户看不出"连上了"和"什么都没发生"的区别——反馈里正是
+        # 「输入地址后就没有下一步了」。回执卡列出连到的地址、引擎报的模型
+        # 与显存，再让用户自己点「完成」。
+        self._set_head(tr("wiz.client.okTitle"), tr("wiz.client.okSub"))
+        self._clear(self.body)
+        self.step = 1
+        self._draw_dots()
+        box = RCard(self.body)
+        box.pack(fill="x")
+        rows = [("conn.url", url),
+                ("wiz.client.okModel", model or tr("wiz.client.okModelNone"))]
+        ctx = (info or {}).get("max_context") or 0
+        if ctx:
+            rows.append(("wiz.client.okCtx", "%d k tokens" % (ctx // 1024)))
+        # 只列 /health 真有的字段。显存、量化档这些不在这里返回，就不要编。
+        for i, (k, v) in enumerate(rows):
+            row = tk.Frame(box.inner, bg=C.CARD)
+            row.pack(fill="x", pady=(0 if i == 0 else P(6), 0))
+            tk.Label(row, text=tr(k), bg=C.CARD, fg=C.TEXT3, font=F(12),
+                     anchor="w", width=16).pack(side="left")
+            tk.Label(row, text=str(v), bg=C.CARD, fg=C.TEXT, font=F(13),
+                     anchor="w", justify="left", wraplength=P(520)).pack(
+                         side="left", fill="x", expand=True)
+        tk.Label(self.body, text=tr("wiz.client.okHint"), bg=C.BG, fg=C.TEXT3,
+                 font=F(12), anchor="w", justify="left",
+                 wraplength=P(660)).pack(fill="x", pady=(P(G.S3), 0))
+        self._msg("")
+        self._buttons((tr("wiz.client.done"), self._client_done, "primary"))
+        # 客户端模式下"引擎"页要隐藏、导航组要重排 —— 必须重建，不能等重启。
+        try:
+            self.app.tab_keys = (TAB_KEYS_ALL if self.app.local else TAB_KEYS)
+            if self.app.tab not in self.app.tab_keys:
+                self.app.tab = "ov"
+            self.app.build()
+        except Exception:
+            pass
+
+    def _client_done(self):
+        self._close()
+
+
+    # ---------- 步骤 1：识别本机 ----------
+    def _step_hw(self):
+        if not self._alive():
+            return
+        self.step = 0
+        self._set_head(tr("wiz.hwTitle"), tr("wiz.hwSub"))
+        self._clear(self.body)
+        self._msg(tr("wiz.reading"), C.TEXT3)
+        self._buttons((tr("wiz.cancel"), self._close, "plain"))
+
+        box = RCard(self.body)
+        box.pack(fill="x")
+        self.hw_rows = {}
+        for key in ("gpu", "vram", "cpu", "ram", "verdict"):
+            r = tk.Frame(box.inner, bg=C.CARD)
+            r.pack(fill="x", pady=(0, P(6)))
+            tk.Label(r, text=tr("wiz.hw." + key), bg=C.CARD, fg=C.TEXT3, font=F(12),
+                     width=14, anchor="w").pack(side="left")
+            v = tk.Label(r, text="–", bg=C.CARD, fg=C.TEXT, font=F(13), anchor="w",
+                         justify="left", wraplength=P(520))
+            v.pack(side="left", fill="x", expand=True)
+            self.hw_rows[key] = v
+
+        def work_hw():
+            # 后台线程只把结果放进队列，绝不直接碰 Tk。
+            # 实测跨线程调 Toplevel.after / master.after 都不可靠：线程已经
+            # 跑完、回调却始终不执行，界面就永远停在"正在读取"。
+            err = ""
+            d = {}
+            try:
+                d = local_hw(force=True)
+            except Exception as e:
+                err = str(e)
+            self._q.put(("hw", d, err))
+
+        def work_ver():
+            # 版本查询单独一条线程：断网时它要等满 6 秒超时，不能把硬件读数
+            # 一起卡住 —— 硬件 0.35 秒就有，用户没必要盯着空表等 6 秒。
+            try:
+                tag, _ = engine_latest_version()
+            except Exception:
+                tag = None
+            self._q.put(("ver", tag, None))
+
+        threading.Thread(target=work_hw, daemon=True).start()
+        threading.Thread(target=work_ver, daemon=True).start()
+        self._drain_start()
+
+    def _drain_start(self):
+        """启动队列轮询；已经在跑就什么都不做。每一步切换时都可以放心调。"""
+        if getattr(self, "_drain_on", False):
+            return
+        self._drain()
+
+    def _drain(self):
+        """主线程轮询后台结果。40ms 一次，开销可以忽略。
+
+        任何一步都可能往队列里投后台结果（硬件、版本、下载、试连），所以
+        轮询**一旦开始就一直续**，不能只在某一步里启动一次 —— 早期版本只在
+        _step_hw 里调了一次，客户端页投进去的试连结果永远取不出来，界面
+        就卡在"正在连接…"，而对方引擎其实是好的。
+        `_drain_on` 兼作"已排下一轮"的标记，重复启动不会串成两条链。
+        """
+        if getattr(self, "_drain_on", False):
+            return
+        self._drain_on = True
+        try:
+            while True:
+                kind, a, b = self._q.get_nowait()
+                if kind == "hw":
+                    self._hw_done(a, b or "")
+                elif kind == "ver":
+                    self._ver_done(a)
+                elif kind == "prog":
+                    self._eng_prog(*a)
+                elif kind == "dl":
+                    self._eng_done(*a)
+                elif kind == "conn":
+                    self._conn_done(*a)
+                elif kind == "models":
+                    self._models_done(a, b or "")
+                elif kind == "ui":
+                    a[0]()          # 后台线程托付的任意界面动作，见 _ui()
+        except queue.Empty:
+            pass
+        except Exception:
+            pass
+        try:
+            if not self.winfo_exists():
+                self._drain_on = False
+                return
+            # 续上下一轮轮询。优先走宿主窗口：本 Toplevel 未映射时它的
+            # after 不推进，轮询会在这里断掉，后台结果就再也取不出来。
+            # 但宿主也可能不可用（无头测试、或宿主自己已销毁），此时退回
+            # 自己的 after —— 只要有事件循环在转，这一轮就能接上。
+            self._drain_on = False           # 下一轮才能重新进入
+            host = self.master
+            target = host if host is not None else self
+            try:
+                target.after(40, self._drain)
+            except tk.TclError:
+                if target is not self:
+                    self.after(40, self._drain)
+        except Exception:
+            self._drain_on = False
+
+    def _ui(self, fn):
+        """后台线程 → 界面的安全投递：只入队，由 _drain 在主线程取出执行。
+
+        不能在这里调 after()。实测跨线程调用 Tk 的 after（Toplevel 的、
+        宿主窗口的都一样）会静默失败：线程已跑完、回调永远不执行，也不抛错，
+        界面就停在"正在读取"。入队是纯 Python 操作，绝不会失败；
+        _drain 本来就在主线程按 40ms 轮询，正好接着用。
+        """
+        self._q.put(("ui", (fn,), None))
+
+    def _ver_done(self, tag):
+        if not self.winfo_exists():
+            return
+        self._ver_busy = False
+        self.latest_tag = tag
+        self.latest_ver = _ver_tuple(tag)
+        # 用户点了「下载并安装」、我们正在等他这次查询：查到就接着下，
+        # 查不到才停手并说明原因。这条路径以前是断的，点了没反应。
+        if getattr(self, "_dl_waitver", False):
+            self._dl_waitver = False
+            self.dl_busy = False
+            if tag:
+                self._start_download()
+            else:
+                self._eng_paint_missing(tr("wiz.eng.verFail"))
+                self._msg(tr("wiz.eng.noRelease"), C.ORANGE_T)
+            return
+        # 若已经停在「引擎未找到」这一步，整页重画：版本号、目标目录、按钮都要更新
+        if (hasattr(self, "eng_hint_lbl") and self.step == 1 and not self.engine_ok
+                and not self.dl_busy):
+            self._eng_paint_missing()
+
+    def _hw_done(self, d, err=""):
+        if not self.winfo_exists():
+            return
+        if err:
+            # 读不到硬件时要说清是读不到，而不是继续显示一排破折号
+            self._msg(tr("wiz.hw.readFailed", e=err), C.ORANGE_T)
+            self._buttons((tr("wiz.cancel"), self._close, "plain"),
+                          (tr("wiz.next"), self._step_engine, "primary"))
+            return
+        self.hwdata = d
+        gpus = d.get("gpus") or []
+        if gpus:
+            g0 = gpus[0]
+            self.hw_rows["gpu"].configure(
+                text=g0.get("name") or "–")
+            vt = (g0.get("mem_total") or 0) / 1073741824.0
+            self.hw_rows["vram"].configure(text=f"{vt:.1f} GiB" if vt else "–")
+        else:
+            self.hw_rows["gpu"].configure(text=tr("wiz.hw.noGpu"))
+            self.hw_rows["vram"].configure(text="–")
+        self.hw_rows["cpu"].configure(text=d.get("cpu_name") or "–")
+        rt = (d.get("ram_total") or 0) / 1073741824.0
+        self.hw_rows["ram"].configure(text=f"{rt:.1f} GiB" if rt else "–")
+
+        vt = max(((g.get("mem_total") or 0) for g in gpus), default=0) / 1073741824.0
+        rt = (d.get("ram_total") or 0) / 1073741824.0
+        # 用编目里最小的模型大小做一次适配，给出"这台机器能不能跑"的正面回答。
+        # 结论只陈述这台机器的事实与速度，不替用户决定该去连服务器 —— 选本机还是
+        # 客户端是上一步用户自己选的，这里只负责把后果讲清楚。
+        sizes = [parse_size_gib(c["size"]) for c in MODEL_CATALOG if c.get("size")]
+        if sizes and vt:
+            size = min(sizes)
+            v, ratio, key = fit_verdict(size, vt, rt)
+            sp = fit_speed_hint(ratio, vt, rt - _RAM_FLOOR, size)
+            txt = {FIT_OK: "wiz.hw.verdictOk",
+                   FIT_TIGHT: "wiz.hw.verdictTight",
+                   FIT_SLOW: "wiz.hw.verdictSlow"}.get(v)
+            if txt:
+                self.hw_rows["verdict"].configure(
+                    text=tr(txt, v=round(vt, 1), r=round(rt, 1), s=sp),
+                    fg=(C.TEXT2 if v != FIT_OK else C.TEXT))
+            else:
+                self.hw_rows["verdict"].configure(
+                    text=tr("wiz.hw.verdictNoRam", v=round(vt, 1), r=round(rt, 1)),
+                    fg=C.ORANGE_T)
+        else:
+            self.hw_rows["verdict"].configure(text=tr("wiz.hw.verdictNoGpu"), fg=C.ORANGE_T)
+
+        self._msg("")
+        self._buttons((tr("wiz.cancel"), self._close, "plain"),
+                      (tr("wiz.next"), self._step_engine, "primary"))
+
+    # ---------- 步骤 2：引擎 ----------
+    def _step_engine(self):
+        if not self._alive():
+            return
+        self.step = 1
+        self._set_head(tr("wiz.engTitle"), tr("wiz.engSub"))
+        self._clear(self.body)
+        self._msg("")
+
+        box = RCard(self.body)
+        box.pack(fill="x")
+        self.eng_state_lbl = tk.Label(box.inner, text=tr("wiz.eng.checking"), bg=C.CARD,
+                                      fg=C.TEXT, font=F(14), anchor="w", justify="left",
+                                      wraplength=P(640))
+        self.eng_state_lbl.pack(fill="x")
+        self.eng_hint_lbl = tk.Label(box.inner, text="", bg=C.CARD, fg=C.TEXT3, font=F(12),
+                                     anchor="w", justify="left", wraplength=P(640))
+        self.eng_hint_lbl.pack(fill="x", pady=(P(6), 0))
+        self.eng_bar = tk.Canvas(box.inner, bg=C.CARD, height=P(8), highlightthickness=0, bd=0)
+        self.eng_bar.pack(fill="x", pady=(P(G.S2), 0))
+
+        self._buttons((tr("wiz.cancel"), self._close, "plain"))
+        # 检测已装引擎：看安装目录，再看运行中的引擎上报的版本
+        root = engine_install_dir()
+        ver = engine_local_version(root)
+        running = (self.app.M or {}).get("engine") or {}
+        rver = running.get("version")
+        if ver or os.path.isfile(os.path.join(root, "bin", "basalt.exe")):
+            self.engine_ok = True
+            self.engine_root = root
+            self._eng_paint(tr("wiz.eng.installed", v=ver or rver or "–"), "", True)
+        elif rver:
+            # 引擎在别处运行（或由用户自己启动），不需要再装
+            self.engine_ok = True
+            self.engine_root = None
+            self._eng_paint(tr("wiz.eng.running", v=rver), tr("wiz.eng.runningHint"), True)
+        else:
+            self._eng_paint_missing()
+
+    def _eng_paint_missing(self, note=""):
+        """未安装状态。目标目录写进正文，版本查不到也照样给三条可走的路。"""
+        dest = engine_install_dir()
+        try:
+            os.makedirs(dest, exist_ok=True)
+        except Exception:
+            pass
+        state = tr("wiz.eng.missing")
+        if not self.latest_tag:
+            state += "  " + tr("wiz.eng.noRelease")
+        hint = tr("wiz.eng.missingHint",
+                  p=dest,
+                  v=(self.latest_tag or tr("wiz.eng.verUnknown")),
+                  s=round(81687865 / 1048576, 1))
+        if note:
+            hint = note + "\n" + hint
+        self._eng_paint(state, hint, False)
+        specs = [(tr("wiz.eng.skip"), self._step_model, "plain")]
+        if not self.latest_tag:
+            # 版本没查到时，把重试放在显眼位置；下载按钮保留但点了会提示先重试
+            specs.append((tr("wiz.eng.retry"), self._eng_retry_ver, "secondary"))
+        specs.append((tr("wiz.eng.manual"), self._eng_manual, "secondary"))
+        specs.append((tr("wiz.eng.download"), self._eng_download, "primary"))
+        self._buttons(*specs)
+
+    def _eng_paint(self, main, hint, ok):
+        self.eng_state_lbl.configure(text=main, fg=(C.TEXT if ok else C.TEXT))
+        self.eng_hint_lbl.configure(text=hint)
+        if ok:
+            self._buttons((tr("wiz.cancel"), self._close, "plain"),
+                          (tr("wiz.next"), self._step_model, "primary"))
+
+    def _eng_retry_ver(self):
+        """重新查版本。结果投递仍走队列，不在后台线程碰界面。"""
+        if getattr(self, "_ver_busy", False):
+            return
+        self._ver_busy = True
+        self.eng_state_lbl.configure(text=tr("wiz.eng.rechecking"), fg=C.TEXT3)
+
+        def work():
+            tag, _ = engine_latest_version()
+            self._q.put(("ver", tag, None))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _eng_download(self):
+        """点「下载并安装」。
+
+        早期版本在版本号还没查到时直接提示"稍后重试"并静默重查 —— 用户点了
+        「下载并安装」却什么都没发生，看起来就是"根本不动"。现在：没版本号
+        就**先查版本，查到后自动接着下载**，用户点一次就够；只有真的查不到
+        才停下来说清楚。
+        """
+        if self.dl_busy or getattr(self, "_dl_waitver", False):
+            return
+        if not self.latest_tag:
+            self._dl_waitver = True
+            self.dl_busy = True
+            self.eng_state_lbl.configure(text=tr("wiz.eng.dlWaitVer"), fg=C.TEXT3)
+            self.eng_hint_lbl.configure(text=tr("wiz.eng.dlWaitVerHint"))
+            self._buttons((tr("wiz.cancel"), self._close, "plain"))
+
+            def work():
+                tag, _ = engine_latest_version()
+                self._q.put(("ver", tag, None))
+
+            threading.Thread(target=work, daemon=True).start()
+            return
+        self._start_download()
+
+    def _start_download(self):
+        """真正开始下载。进度走队列，界面由 _eng_prog 刷新。"""
+        if self.dl_busy and not getattr(self, "_dl_waitver", False):
+            return
+        self._dl_waitver = False
+        self.dl_busy = True
+        self._prog_det = False
+        dest = engine_install_dir()
+        # 直接改文字，不走 _eng_paint：后者会先把按钮换成"下一步"再被覆盖，
+        # 下载中的界面不该出现这个能跳过的入口。
+        self.eng_state_lbl.configure(text=tr("wiz.eng.downloading", v=self.latest_tag),
+                                     fg=C.TEXT)
+        self.eng_hint_lbl.configure(text=tr("wiz.eng.dlHint"))
+        self._buttons((tr("wiz.eng.skip"), self._step_model, "plain"),
+                      (tr("wiz.cancel"), self._close, "plain"))
+
+        def prog(done, total, rate, stage):
+            self._q.put(("prog", (done, total, rate, stage), None))
+
+        def work():
+            # 任何异常都要变成"下载失败"回到界面。后台线程里抛出去只会
+            # 打印到不可见的 stderr，界面则永远停在"正在下载"，进度条
+            # 也永远不动 —— 用户看到的就是"点了下载根本不动"。
+            try:
+                ok, msg, root = download_engine(self.latest_tag, self.latest_ver, dest,
+                                                progress=prog, cancel=self.cancel_ev)
+            except Exception as e:
+                ok, msg, root = False, "%s: %s" % (type(e).__name__, e), None
+            self._q.put(("dl", (ok, msg, root), None))
+
+        threading.Thread(target=work, daemon=True).start()
+        self._prog_t0 = time.time()
+        self._prog_anim()
+
+    def _prog_anim(self):
+        """总长未知时的活动条：一条窄块在主槽上来回走。
+
+        镜像站把 Content-Length 抹掉时百分比根本算不出来，原先的代码在这种情况下
+        pct 恒为 0，进度条一格不亮 —— 用户看到的就是「说在下载，但什么都没有」。
+        活动条至少能证明进程在动。
+        """
+        if not self.dl_busy or not self.winfo_exists():
+            return
+        if getattr(self, "_prog_det", True):
+            pass                                    # 确定进度时不需要动画
+        else:
+            self._phase = (getattr(self, "_phase", 0.0) + 0.022) % 1.4
+            self._draw_bar(None)
+        try:
+            self.after(40, self._prog_anim)
+        except tk.TclError:
+            pass
+
+    def _draw_bar(self, frac):
+        """frac=None 画活动条，否则画 0..1 的确定进度。"""
+        cv = getattr(self, "eng_bar", None)
+        if cv is None or not cv.winfo_exists():
+            return
+        cv.delete("all")
+        w = max(1.0, cv.winfo_width() / S)
+        h = 8.0
+        round_rect(cv, 0, 0, w, h, h / 2, C.FILL)
+        if frac is None:
+            seg = w * 0.28
+            x = (getattr(self, "_phase", 0.0) - 0.14) * w
+            x0, x1 = max(0.0, x), min(w, x + seg)
+            if x1 - x0 > 2:
+                round_rect(cv, x0, 0, x1, h, h / 2, C.BLUE)
+        else:
+            f = min(1.0, max(0.0, frac))
+            if f > 0:
+                round_rect(cv, 0, 0, max(h, w * f), h, h / 2, C.BLUE)
+
+    def _eng_prog(self, done, total, rate, stage):
+        if not self.winfo_exists() or not hasattr(self, "eng_bar"):
+            return
+        mb = done / 1048576.0
+        el = max(0.001, time.time() - getattr(self, "_prog_t0", time.time()))
+        spd = mb / el
+        if stage == "unzip":
+            self._prog_det = True
+            frac = (done / total) if total else None
+            self._draw_bar(frac)
+            self.eng_hint_lbl.configure(
+                text=tr("wiz.eng.unzipping", p=round((frac or 0) * 100)))
+            return
+        if total:
+            self._prog_det = True
+            frac = done / total
+            self._draw_bar(frac)
+            self.eng_hint_lbl.configure(
+                text=tr("wiz.eng.dlStat", p=round(frac * 100),
+                        d=mb, t=total / 1048576.0, s=spd))
+        else:
+            # 总长未知：画活动条，只报已收字节与速度，不编造百分比
+            self._prog_det = False
+            self._draw_bar(None)
+            self.eng_hint_lbl.configure(text=tr("wiz.eng.dlStatNoTotal", d=mb, s=spd))
+
+    def _eng_done(self, ok, msg, root):
+        self.dl_busy = False
+        if not self.winfo_exists():
+            return
+        if ok:
+            self.engine_ok = True
+            self.engine_root = root
+            ver = engine_local_version(root)
+            self._eng_paint(tr("wiz.eng.installed", v=ver or self.latest_tag or "–"), "", True)
+            self._msg(tr("wiz.eng.done"))
+        else:
+            # 下载失败时不能直接调 _eng_paint —— 它会把按钮换成"下一步"，
+            # 用户就没有重试入口了。重画完整的未安装页，并把失败原因摆在正文。
+            self._eng_paint_missing(note=tr("wiz.eng.failed") + "  " + (msg or ""))
+            self._msg(tr("wiz.eng.failedHint"), C.ORANGE_T)
+
+    def _eng_manual(self):
+        """打不下载得动的时候，给一条一定能走通的路：手动下载 + 放到哪。"""
+        try:
+            webbrowser.open(ENGINE_RELEASES_PAGE)
+        except Exception:
+            pass
+        dest = engine_install_dir()
+        try:
+            os.makedirs(dest, exist_ok=True)
+        except Exception:
+            pass
+        self._eng_paint(tr("wiz.eng.manualTitle"),
+                        tr("wiz.eng.manualHint", p=dest), False)
+        self._buttons((tr("wiz.cancel"), self._close, "plain"),
+                      (tr("wiz.eng.recheck"), self._step_engine, "secondary"),
+                      (tr("wiz.eng.skip"), self._step_model, "primary"))
+
+    # ---------- 步骤 3：模型 ----------
+    def _step_model(self):
+        if not self._alive():
+            return
+        """列出**引擎上真实存在的模型**让用户选。
+
+        早期版本把写死的 MODEL_CATALOG 平铺出来当选项，那是"推荐装什么"，
+        不是"这台引擎上有什么"：用户连上一台已经跑着模型的引擎，看到的却是
+        两个编目条目，与自己引擎里的模型对不上，而且根本没有"选择"这个动作。
+        现在先向引擎要一次 /v1/models，按 id 分组列出；拿不到才退回编目。
+        """
+        self.step = 2
+        self._set_head(tr("wiz.modelTitle"), tr("wiz.modelSub"))
+        self._clear(self.body)
+        self._msg(tr("wiz.model.loading"), C.TEXT3)
+        self.chosen = getattr(self, "chosen", None)
+        self.var_cards = {}
+        self.model_src = "engine"
+        self._buttons((tr("wiz.cancel"), self._close, "plain"))
+
+        def work():
+            items = []
+            err = ""
+            try:
+                d = self.app.up.get_json("/v1/models", timeout=8) or {}
+                items = d.get("data") or d.get("models") or []
+            except Exception as e:
+                err = type(e).__name__
+            self._q.put(("models", (items, err), None))
+
+        self._drain_start()
+        threading.Thread(target=work, daemon=True).start()
+
+    def _models_done(self, items, err=""):
+        """拿到引擎模型清单后画卡片。拿不到就退回编目并说明。
+
+        调用方投递的是 ("models", (items, err), None)，所以这里先拆元组 ——
+        早期写法直接把整个元组当 items，卡片列表永远是空的，界面白屏。
+        """
+        if isinstance(items, tuple):
+            items = list(items) + [err]
+            items, err = (items[0] or []), (items[1] or err or "")
+        if not self.winfo_exists():
+            return
+        if self.step != 2:
+            # 用户已经走到别的步骤了，这份结果过期，丢掉即可。
+            return
+        self._clear(self.body)
+        if not items:
+            self.model_src = "catalog"
+            self._model_placeholder(err)
+            return
+        try:
+            self._model_cards_from_engine(items)
+        except Exception:
+            # 画卡片失败不能让整页空着：这是用户直接看得见的步骤，
+            # 必须落到"说清原因 + 还能继续"的退路上。
+            import traceback as _tb
+            _tb.print_exc()
+            self._clear(self.body)
+            self._model_placeholder(err or "build")
+
+    def _model_cards_from_engine(self, items):
+        """引擎返回的模型逐条成卡；同一 base 的变体归到一组。"""
+        def base_of(mid):
+            parts = str(mid).replace("_", "-").split("-")
+            return "-".join(parts[:3]) if len(parts) > 3 else "-".join(parts)
+
+        groups = {}
+        cur = ((self.app.M or {}).get("models") or [])
+        live = {str(m.get("id") or "").lower(): m for m in cur if isinstance(m, dict)}
+        for it in items:
+            if not isinstance(it, dict):
+                continue
+            mid = str(it.get("id") or "").strip()
+            if not mid:
+                continue
+            groups.setdefault(base_of(mid), []).append(it)
+
+        vt, rt = self._hw_caps()
+        self.var_cards = {}
+        for base, members in groups.items():
+            head = tk.Frame(self.body, bg=C.BG)
+            head.pack(fill="x", pady=(0, P(G.S2)))
+            tk.Label(head, text=base, bg=C.BG, fg=C.TEXT, font=F(14, "bold"),
+                     anchor="w").pack(side="left")
+            if len(members) > 1:
+                tk.Label(head, text=tr("wiz.model.variants", n=len(members)), bg=C.BG,
+                         fg=C.TEXT3, font=F(12), anchor="w").pack(
+                             side="left", padx=(P(G.S2), 0))
+            for it in members:
+                self._model_one(it, vt, rt, live)
+
+        tk.Label(self.body, text=tr("wiz.model.engineHint"), bg=C.BG, fg=C.TEXT3,
+                 font=F(12), anchor="w", justify="left",
+                 wraplength=P(680)).pack(fill="x", pady=(P(G.S2), 0))
+        self._buttons((tr("wiz.cancel"), self._close, "plain"),
+                      (tr("wiz.eng.skip"), self._step_engine, "secondary"),
+                      (tr("wiz.model.skip"), self._model_skip, "secondary"),
+                      (tr("wiz.next"), self._model_next, "primary"))
+        self._paint_model()
+
+    def _model_one(self, it, vt, rt, live):
+        mid = str(it.get("id") or "")
+        st = ((it.get("status") or {}).get("value") or "").lower()
+        if st not in ("loaded", "loading", "unloaded"):
+            st = ""
+        ctx = it.get("context_length") or (it.get("meta") or {}).get("n_ctx") or 0
+        arch = (it.get("architecture") or {})
+        mods = arch.get("input_modalities") or []
+        card_ = RCard(self.body)
+        card_.pack(fill="x", pady=(0, P(G.S2)))
+        top = tk.Frame(card_.inner, bg=C.CARD)
+        top.pack(fill="x")
+        tk.Label(top, text=mid, bg=C.CARD, fg=C.TEXT, font=F(15, "bold"),
+                 anchor="w").pack(side="left")
+        if st:
+            col = {"loaded": C.GREEN_T, "loading": C.ORANGE_T}.get(st, C.TEXT3)
+            Chip(top, tr("wiz.model.st." + st), col).pack(side="right")
+        info = []
+        if ctx:
+            info.append(tr("wiz.model.ctx", n=ctx // 1024))
+        if mods:
+            info.append(" + ".join(str(x) for x in mods))
+        # 显存这类适配判断只在能拿到本机硬件时给；客户端模式没有本机硬件，
+        # 不能凭空断言"装不下"。
+        if vt:
+            g = parse_size_gib(it.get("size") or 0)
+            if g:
+                verdict, ratio, key = fit_verdict(g, vt, rt)
+                info.append(f"{g:.1f} GiB")
+                if verdict:
+                    col = {FIT_OK: C.GREEN_T, FIT_TIGHT: C.ORANGE_T,
+                           FIT_SLOW: C.ORANGE_T, FIT_NO: C.RED}.get(verdict, C.TEXT3)
+                    Chip(top, tr(key), col).pack(side="right", padx=(0, P(6)))
+        tk.Label(card_.inner, text="  ·  ".join(info), bg=C.CARD, fg=C.TEXT2,
+                 font=F(12), anchor="w", justify="left",
+                 wraplength=P(640)).pack(fill="x", pady=(P(4), 0))
+
+        mark = tk.Label(card_.inner, text="", bg=C.CARD, fg=C.BLUE,
+                        font=F(12, "bold"), anchor="e")
+        mark.pack(side="bottom", fill="x")
+        self.var_cards[mid] = mark
+
+        def sel(cid=mid):
+            self.chosen = cid
+            self._paint_model()
+
+        def bind_all(w):
+            w.bind("<Button-1>", lambda e, cid=mid: sel())
+            try:
+                w.configure(cursor="hand2")
+            except tk.TclError:
+                pass
+            for c in w.winfo_children():
+                bind_all(c)
+        bind_all(card_)
+
+    def _hw_caps(self):
+        vt = rt = 0.0
+        if self.hwdata:
+            vt = max(((g.get("mem_total") or 0) for g in (self.hwdata.get("gpus") or [])),
+                     default=0) / 1073741824.0
+            rt = (self.hwdata.get("ram_total") or 0) / 1073741824.0
+        return vt, rt
+
+    def _model_placeholder(self, err):
+        """引擎没给出模型清单时的退路：说明原因，仍可继续（模型页可选）。"""
+        box = RCard(self.body)
+        box.pack(fill="x")
+        why = (tr("wiz.model.noEngineKey") if err in ("HTTPError",)
+               else tr("wiz.model.noEngine"))
+        tk.Label(box.inner, text=why, bg=C.CARD, fg=C.TEXT, font=F(14), anchor="w",
+                 justify="left", wraplength=P(640)).pack(fill="x")
+        tk.Label(box.inner, text=tr("wiz.model.catalogHint"), bg=C.CARD, fg=C.TEXT2,
+                 font=F(12), anchor="w", justify="left",
+                 wraplength=P(640)).pack(fill="x", pady=(P(6), 0))
+        self._buttons((tr("wiz.cancel"), self._close, "plain"),
+                      (tr("wiz.model.retry"), self._step_model, "secondary"),
+                      (tr("wiz.model.skip"), self._model_skip, "primary"))
+
+
+    def _model_next(self):
+        if not self.chosen:
+            self._msg(tr("wiz.model.pick"), C.ORANGE_T)
+            return
+        self._step_start()
+
+    def _model_skip(self):
+        self._msg(tr("wiz.model.pickWarn"), C.TEXT3)
+        self._step_start()
+
+    def _paint_model(self):
+        """没选模型时把「继续」压到不可用，选中的卡打勾。
+
+        原来是无论选不选，点「继续」都能往下走，用户以为选过了，其实什么都没记。
+        """
+        for cid, mark in getattr(self, "var_cards", {}).items():
+            mark.configure(text=(tr("wiz.model.selected") if cid == self.chosen else ""))
+        if self.chosen:
+            self._msg("")
+        else:
+            self._msg(tr("wiz.model.pick"), C.TEXT3)
+
+    # ---------- 步骤 4：启动 ----------
+    def _step_start(self):
+        if not self._alive():
+            return
+        self.step = 3
+        self._set_head(tr("wiz.startTitle"), tr("wiz.startSub"))
+        self._clear(self.body)
+        self._msg("")
+
+        box = RCard(self.body)
+        box.pack(fill="x")
+        rows = [
+            ("wiz.start.engine", tr("wiz.start.yes") if self.engine_ok else tr("wiz.start.no")),
+            ("wiz.start.dir", self.engine_root or "–"),
+            ("wiz.start.next", tr("wiz.start.nextHint")),
+        ]
+        for k, v in rows:
+            r = tk.Frame(box.inner, bg=C.CARD)
+            r.pack(fill="x", pady=(0, P(6)))
+            tk.Label(r, text=tr(k), bg=C.CARD, fg=C.TEXT3, font=F(12), width=14,
+                     anchor="w").pack(side="left")
+            tk.Label(r, text=v, bg=C.CARD, fg=C.TEXT, font=F(13), anchor="w",
+                     justify="left", wraplength=P(520)).pack(side="left", fill="x", expand=True)
+
+        self._buttons((tr("wiz.done"), self._finish, "primary"))
+
+    def _finish(self):
+        # 把引擎位置写进配置，主界面据此出现「引擎」页
+        try:
+            if self.engine_root:
+                exe = os.path.join(self.engine_root, "bin", "basalt.exe")
+                if os.path.isfile(exe):
+                    self.app.settings["engine_cmd"] = f'"{exe}" serve'
+                    self.app.settings["engine_cwd"] = self.engine_root
+                    self.app.settings["engine_config"] = os.path.join(
+                        self.engine_root, "basalt_config.json")
+                    self.app._save({k: self.app.settings[k] for k in
+                                    ("engine_cmd", "engine_cwd", "engine_config")})
+                    self.app.eng_load()
+        except Exception:
+            pass
+        self._close()
+
+    def _close(self):
+        self.cancel_ev.set()
+        try:
+            self.destroy()
+        except Exception:
+            pass
+
+
+
+# 专家分层的颜色语义。注意这是**点阵描边色**，不是告警色：
+# 一台 12GB 卡跑 35B MoE，绝大多数专家必然在盘/内存上，
+# 若用纯红(FF3B30)、纯橙去描 573 个格子，整块板会变成一片"报警墙"，
+# 而实际上这是这台机器的正常形态，不是故障。
+# 所以从外到内选暖-冷-中性三档，只有"对卡"这一层用紫（真正罕见的情形）：
+#   显存  绿  —— 最好的位置
+#   对卡  紫  —— 需要跨卡取数，最该被注意
+#   内存  橙  —— 次优
+#   固态  棕  —— 常态，用量最小
+TIER_COLOR = {0: C.GREEN, 1: C.PURPLE, 2: C.ORANGE, 3: "#A0785A"}
+TIER_NAME = {0: "vram", 1: "peer", 2: "ram", 3: "ssd"}
+# 点阵里**实心填充**用的同族浅色。图例里的小六边形也用它，两处必须是同一套值。
+# 用浅底 + 深描边的"实心"，而不是直接用 TIER_COLOR 的饱和色：
+# 576 个格里若有 295 个是饱和棕实心，整块板会压成一片"糊墙"，
+# 层与层之间反而看不出边界。浅底保住层次，深描边保住辨识度。
+# 稀缺层例外：只有几格时反而要用饱和色实心 —— 全场唯一的重色，
+# 一眼就能数清"这层到底几格"。
+TIER_FILL = {0: "#D6F0DF", 1: "#E4DBF7", 2: "#FDE2C4", 3: "#E7D6C6"}
+
+# 专家地图配色。不照搬原版的深色碳板 —— 那是暗色控制台的局部，
+# 搬进这套浅色 macOS 界面会像贴上去的一块。这里让点阵成为卡片自己的主体面：
+#   板面   浅一档的磨砂底（比卡片灰、比页面白），像仪表盘上凹进去的一块
+#   休眠格 只有极淡的六边形轮廓 —— 576 个点本身构成"纹理"
+#   非显存格 用这一层自己的语义色描边（与顶部图例一致）
+#   被路由格 实心填充该语义色 —— 实心/空心是本质差别，比深浅变化好认
+MAP_BG = "#F7F7FA"           # 板面：比卡片(白)深一档，比页面(#F2F2F7)浅一档
+MAP_BG_EDGE = "#E6E6EB"      # 板面内描边，制造"凹陷"感
+# 显存层（t=0）的格子：本机 457/576 都落在这层，是整块点阵的"底纹"。
+# 必须安静但不能消失 —— 板面是 #F7F7FA，若描边也用 #DCDCE1，
+# 差 0.03 的亮度等于什么都看不见，一屏读起来像"点阵没画出来"。
+MAP_CELL = "#CFCFD6"         # 休眠格轮廓：比板面深一档，看得见但不出挑
+MAP_CELL_FILL = "#F2F2F7"    # 休眠格填充：几乎与板面同色，只留六边形边线
+# 热度色标两端：左端冷灰（刚被路由过一次），右端铜金（这一阵一直在用）。
+# 这两个名字原来只有 HOT 有定义、MAP_OUTLINE 根本不存在，
+# 而色标循环里两个都要用 —— 一走到"有热度"的分支就 NameError，
+# 整页 draw_ov 抛异常、概览直接白屏（之前一直被 has_map 为假遮着）。
+MAP_OUTLINE = "#B9BCC6"      # 冷端
+MAP_OUTLINE_HOT = "#C08A3E"  # 铜金热端
+
+
+def _tier_fill(t, f):
+    """某层某热度下的填充色：低热度淡、高热度浓，但始终是这一层的色。"""
+    return mix("#FFFFFF", TIER_COLOR.get(t, C.GRAY), 0.18 + 0.72 * f)
+
+
+def hex_points(cx, cy, r):
+    """尖角朝上的正六边形顶点（r 为外接圆半径）。
+
+    选尖角朝上而不是平顶：行内水平间距 = √3·r、行间 1.5·r、奇数行错开半格，
+    576 格能密铺成一块连续的点阵；矩形必须留缝才分得开，密了就连成一片。
+    """
+    pts = []
+    for i in range(6):
+        a = math.radians(60 * i - 90)      # -90° 起，第一个顶点在正上方
+        pts.extend((cx + r * math.cos(a), cy + r * math.sin(a)))
+    return pts
+
+
+
+# ---------------------------------------------------------------- 侧栏（macOS 设置.app 风格）
+def draw_nav_icon(cv, key, x, y, color, size=20):
+    """在 Canvas 上画一枚线性图标，左上角 (x, y)，逻辑尺寸 size。"""
+    s = size / 20.0
+    def pt(*pairs):
+        # pairs 是 20x20 逻辑坐标里的折线点；先按图标尺寸缩放，再平移到 (x, y)。
+        # 缺了平移会让所有用 line 画的图标挤在 Canvas 左上角。
+        return [(v * s + (x if i % 2 == 0 else y)) for i, v in enumerate(pairs)]
+    def line(*pairs):
+        cv.create_line(*pt(*pairs), fill=color, width=max(1, round(1.5 * s)),
+                       capstyle="round", joinstyle="round")
+    def rect(x1, y1, x2, y2, r=3):
+        round_rect(cv, x + x1 * s, y + y1 * s, x + x2 * s, y + y2 * s,
+                   r * s, "", color)
+    kind = (NAV_ICONS.get(key) or ("rect",))[0]
+    if kind == "rect":
+        rect(2, 3, 18, 17, 3)
+        line(2, 7, 18, 7)
+    elif kind == "columns":
+        rect(2, 4, 8, 16, 2); rect(12, 4, 18, 16, 2)
+    elif kind == "chip":
+        rect(5, 5, 15, 15, 2)
+        for p in ((8, 2, 8, 5), (12, 2, 12, 5), (8, 15, 8, 18), (12, 15, 12, 18),
+                  (2, 8, 5, 8), (2, 12, 5, 12), (15, 8, 18, 8), (15, 12, 18, 12)):
+            line(*p)
+    elif kind == "wave":
+        line(2, 12, 5, 12, 7, 7, 10, 15, 13, 9, 15, 12, 18, 12)
+    elif kind == "gear":
+        rect(6, 6, 14, 14, 2)
+        for a in range(0, 360, 45):
+            import math
+            r = math.radians(a)
+            line(10 + 6 * math.cos(r), 10 + 6 * math.sin(r),
+                 10 + 8 * math.cos(r), 10 + 8 * math.sin(r))
+    elif kind == "cube":
+        line(10, 2, 18, 6, 18, 14, 10, 18, 2, 14, 2, 6, 10, 2)
+        line(2, 6, 10, 10, 18, 6); line(10, 10, 10, 18)
+    elif kind == "stack":
+        for dy in (0, 4, 8):
+            line(3, 5 + dy, 10, 2 + dy, 17, 5 + dy, 10, 8 + dy, 3, 5 + dy)
+    elif kind == "list":
+        for dy in (0, 6, 12):
+            cv.create_oval(x + 2.5 * s, y + (3 + dy) * s, x + 4.5 * s, y + (5 + dy) * s, fill=color)
+            line(8, 4 + dy, 18, 4 + dy)
+    elif kind == "lines":
+        line(3, 5, 17, 5); line(3, 10, 17, 10); line(3, 15, 12, 15)
+    elif kind == "bubble":
+        round_rect(cv, x + 2 * s, y + 3 * s, x + 18 * s, y + 15 * s, 5 * s, "", color)
+        line(6, 15, 4, 18, 4, 14)
+    elif kind == "gauge":
+        import math
+        cv.create_arc(x + 2 * s, y + 3 * s, x + 18 * s, y + 19 * s,
+                      start=0, extent=180, style="arc", outline=color, width=max(1, round(1.5 * s)))
+        line(10, 11, 15, 7)
+    elif kind == "doc":
+        line(5, 2, 13, 2, 16, 5, 16, 18, 5, 18, 5, 2)
+        line(13, 2, 13, 5, 16, 5); line(8, 10, 13, 10); line(8, 14, 13, 14)
+    elif kind == "wrench":
+        line(15, 3, 10, 8); line(7, 7, 4, 10, 6, 12, 8, 10, 13, 15, 11, 17, 6, 12)
+        cv.create_oval(x + 13 * s, y + 2 * s, x + 17 * s, y + 6 * s, outline=color,
+                       width=max(1, round(1.5 * s)))
+
+
+class NavItem(tk.Canvas):
+    """侧栏一行：图标 + 标题。选中态为填充胶囊，悬停为浅底。"""
+
+    def __init__(self, parent, key, label, selected, cmd, w):
+        self.key = key
+        self.label = label
+        self.cmd = cmd
+        self.hover = False
+        self.selected = selected
+        # 不要用 self._w / self._h：Tkinter 内部把 _w 用作控件路径名（字符串）
+        self._nav_w, self._nav_h = w, 34
+        super().__init__(parent, bg=_bg_of(parent), highlightthickness=0, bd=0,
+                         width=P(w), height=P(self._nav_h), cursor="hand2")
+        self.bind("<Enter>", lambda _e: self._set_hover(True))
+        self.bind("<Leave>", lambda _e: self._set_hover(False))
+        self.bind("<Button-1>", lambda _e: self.cmd(self.key))
+        self.bind("<Configure>", lambda _e: self._draw())
+        self._draw()
+
+    def _set_hover(self, on):
+        if self.hover != on:
+            self.hover = on
+            self._draw()
+
+    def set_selected(self, on):
+        if self.selected != on:
+            self.selected = on
+            self._draw()
+
+    def _draw(self):
+        self.delete("all")
+        # Canvas 的 width/height 以物理像素返回；除以 S 还原成逻辑像素，
+        # 后续交给 SC 统一缩放。若直接用 P() 再画会二次放大。
+        w = self.winfo_width() / S if self.winfo_width() > 1 else self._nav_w
+        h = self.winfo_height() / S if self.winfo_height() > 1 else self._nav_h
+        fill = C.BLUE if self.selected else (C.FILL2 if self.hover else "")
+        cv = SC(self)
+        if fill:
+            round_rect(cv, 0, 0, w, h, 8, fill, "")
+        fg = "#FFFFFF" if self.selected else C.TEXT
+        draw_nav_icon(cv, self.key, 14, (h - 20) / 2, fg)
+        cv.create_text(46, h / 2, text=self.label, anchor="w",
+                       fill=fg, font=F(14, "bold" if self.selected else "normal"))
+
+
+# ---------------------------------------------------------------- Salty（与引擎控制台一致）
+SALTY_PROMPT = "\n\n".join([
+    "You are Salty, the assistant built into Basalt's web console. Basalt is an LLM inference server.",
+    "Use your tools. Call live_state before answering anything about this server, its model or its speed. "
+    "Call search_docs and read_doc before explaining a feature or suggesting configuration, and do not "
+    "answer those from memory.",
+    "Suggest config changes as a JSON snippet of the model entry, using only keys you saw in the docs or "
+    "in the live config.",
+    "If the tools do not show it, say you do not know.",
+    "You get at most 6 rounds of tool calls per question. Plan them: call several tools in one round when "
+    "you can. When the budget runs out you will be told, and then you answer from what you have.",
+    "Keep answers short."])
+SALTY_TOOLS = [
+    {"type": "function", "function": {"name": "live_state",
+     "description": "The live state of this server: version, loaded model and quant, GPUs and VRAM, context, "
+                    "slots, recent and best decode and prefill speed, the last prompt and its cache hit, "
+                    "expert tier shares, the model's config entry and the last Benchmark.",
+     "parameters": {"type": "object", "properties": {}}}},
+    {"type": "function", "function": {"name": "search_docs",
+     "description": "Search Basalt's documentation. Returns the top sections as path#heading with a short snippet.",
+     "parameters": {"type": "object", "properties": {"query": {"type": "string", "description": "Words to search for"}},
+                    "required": ["query"]}}},
+    {"type": "function", "function": {"name": "read_doc",
+     "description": "Read one documentation page, or only the section under a heading.",
+     "parameters": {"type": "object", "properties": {
+         "path": {"type": "string", "description": "Page path relative to docs/, for example configuration/gpus.md"},
+         "section": {"type": "string", "description": "Heading text of one section"}},
+         "required": ["path"]}}},
+]
+SALTY_MAX_ROUNDS = 6
+SALTY_LAST_ROUND = ("Tool budget used up. Answer the question now from the tool results above, without calling "
+                    "any tools. If something is still unknown, say so.")
+
+
+def salty_live_state(M, cfg, bench):
+    """把状态对象压成一段 Salty 能读的文本（对应控制台的 chatLiveState）。"""
+    if not M:
+        return "No state available."
+    eng = M.get("engine") or {}
+    live = M.get("live") or {}
+    best = M.get("best") or {}
+    hw = M.get("hardware") or {}
+    st = M.get("hardware_static") or {}
+    reqs = req_list(M)
+    r0 = reqs[0] if reqs else {}
+    L = []
+    L.append(f"Time: {time.strftime('%Y-%m-%d %H:%M:%S')}")
+    if eng.get("version"):
+        L.append(f"Basalt {eng['version']}" + (f" ({eng['commit']})" if eng.get("commit") else ""))
+    if eng.get("model"):
+        L.append(f"Loaded model: {model_display(eng['model'])} · quant {eng.get('quant')} · context {eng.get('context')} "
+                 f"of {eng.get('max_context')} · slots {eng.get('batch_slots')}")
+    if eng.get("spill"):
+        sp = eng["spill"]
+        L.append(f"Experts on SSD: {sp.get('experts')}/{sp.get('total')} ({gib(sp.get('bytes'))})")
+    elif eng.get("expert_total"):
+        L.append(f"Experts: {eng.get('expert_slots')}/{eng.get('expert_total')} held in VRAM")
+    gpus = hw.get("gpus") or []
+    names = [g.get("name") for g in (st.get("gpus") or [])]
+    for i, g in enumerate(gpus):
+        nm = names[i] if i < len(names) and names[i] else f"GPU {g.get('index')}"
+        L.append(f"{nm}: {gib(g.get('mem_used'))} / {gib(g.get('mem_total'))} VRAM · util {g.get('util')}% "
+                 f"· {g.get('temp')}°C · {num(g.get('power'), 0)} W")
+    if hw.get("ram_total"):
+        L.append(f"RAM: {gib(hw.get('ram_used'))} / {gib(hw.get('ram_total'))}")
+    if r0.get("decode_tok_s"):
+        L.append(f"Last request: {r0.get('path')} · decode {num(r0.get('decode_tok_s'), 1)} tok/s "
+                 f"· {kt(r0.get('output_tokens'))} out · TTFT {num(r0.get('ttft_s'), 2)} s")
+    if r0.get("prompt_tokens"):
+        reused = r0.get("reused") or 0
+        L.append(f"Last prompt: {kt(r0['prompt_tokens'])} tok · cache hit "
+                 f"{round(reused / r0['prompt_tokens'] * 100)}%")
+    if isinstance(r0.get("hit_rate"), (int, float)):
+        L.append(f"Expert lookups: vram {round(r0['hit_rate']*100)}% · pcie "
+                 f"{round((r0.get('pcie_share') or 0)*100)}%")
+    if (best.get("decode") or {}).get("tok_s"):
+        L.append(f"Best decode: {num(best['decode']['tok_s'], 1)} tok/s")
+    if (best.get("prefill") or {}).get("tok_s"):
+        L.append(f"Best prefill: {num(best['prefill']['tok_s'], 1)} tok/s")
+    if cfg and cfg.get("entry"):
+        L.append("Model config entry: " + json.dumps(cfg["entry"], ensure_ascii=False))
+    if bench and bench.get("rows"):
+        parts = [f"{k} {num(v.get('tps'), 1)} tok/s" for k, v in bench["rows"].items() if v]
+        if parts:
+            L.append("Last Bench (thinking off): " + ", ".join(parts))
+    if live.get("state"):
+        L.append(f"Engine state: {live['state']} · queued {live.get('queued', 0)}")
+    return "\n".join(L)
+
+
+# ---------------------------------------------------------------- 基准（照搬控制台 bench.js 的四个固定用例）
+BENCH_ORDER = ["conv", "struct", "prose", "prefill"]
+BENCH_PROMPTS = {
+    "conv": "Explain how a B-tree differs from an LSM tree, with a worked example of each. About 600 words.",
+    "struct": 'Output a JSON array of 200 objects, no prose, no fence. Keys in order: "id" (1..200), '
+              '"name" ("item_"+id), "category" (cycle alpha,beta,gamma,delta), "value" (id*7), '
+              '"active" (true if id even), "tags" (["t1","t2"]). Start with [ end with ].',
+    "prose": "Write an essay on the Odyssey.",
+}
+BENCH_PARAMS = {"conv": (1200, 0.6), "struct": (8192, 0), "prose": (1200, 0.6)}
+BENCH_FILLER_CHARS = 32700   # 约 16.7k token，与 bench.sh 读取的 /etc/services 同量级
+_M32 = 0xFFFFFFFF
+
+
+def bench_filler(chars=BENCH_FILLER_CHARS):
+    """带种子的替身文本：同一台机器每次生成完全一致，结果可复现。"""
+    state = [20260910]
+
+    def rnd():
+        a = (state[0] + 0x6D2B79F5) & _M32
+        state[0] = a
+        t = ((a ^ (a >> 15)) * ((1 | a) & _M32)) & _M32
+        t = (((t + (((t ^ (t >> 7)) * ((61 | t) & _M32)) & _M32)) & _M32) ^ t) & _M32
+        return ((t ^ (t >> 14)) & _M32) / 4294967296.0
+
+    syl = ["ba", "ko", "ne", "tri", "su", "mx", "dh", "ra", "qu", "li", "vo", "ze", "pro", "net", "sync",
+           "dat", "mon", "gw", "ssl", "rpc", "ftp", "smt", "ldap", "ntp", "x11"]
+    words = ["service", "gateway", "remote", "control", "protocol", "server", "agent", "daemon", "transfer",
+             "session", "monitor", "relay", "name", "mail", "port", "bridge", "access", "message",
+             "registry", "channel"]
+
+    def pick(lst):
+        return lst[int(rnd() * len(lst))]
+
+    out = []
+    total = 0
+    while total < chars:
+        name = "".join(pick(syl) for _ in range(3 + int(rnd() * 3)))
+        port = 1 + int(rnd() * 65535)
+        proto = "tcp" if rnd() < 0.5 else "udp"
+        comment = pick(words) + ((" " + pick(words)) if rnd() < 0.5 else "")
+        line = f"{name}\t\t{port}/{proto}\t\t# {comment}\n"
+        out.append(line)
+        total += len(line)
+    return "".join(out)[:chars]
+
+
+def bench_body(fid, model, nonce):
+    if fid == "prefill":
+        return {"model": model,
+                "messages": [{"role": "user",
+                              "content": f"Document {nonce}:\n" + bench_filler() +
+                                         "\n\nIn one sentence, what is this document?"}],
+                "max_tokens": 32, "temperature": 0,
+                "chat_template_kwargs": {"enable_thinking": False}}
+    mx, temp = BENCH_PARAMS[fid]
+    return {"model": model, "messages": [{"role": "user", "content": BENCH_PROMPTS[fid]}],
+            "max_tokens": mx, "temperature": temp,
+            "chat_template_kwargs": {"enable_thinking": False}}
+
+
+def _ok(v):
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and v == v and v > 0
+
+
+def bench_spec(n, draft_n, accepted):
+    if not (draft_n > 0) or not (n > accepted):
+        return None
+    return {"acc": 100.0 * accepted / draft_n, "len": n / (n - accepted)}
+
+
+def bench_timings(resp, wall_ms):
+    t = (resp or {}).get("timings") or {}
+    u = (resp or {}).get("usage") or {}
+    s = wall_ms / 1000.0
+    est = False
+
+    def take(v, fb):
+        nonlocal est
+        if _ok(v):
+            return v
+        est = True
+        return fb
+
+    n = t.get("predicted_n") if _ok(t.get("predicted_n")) else (u.get("completion_tokens") if _ok(u.get("completion_tokens")) else 0)
+    prompt_n = t.get("prompt_n") if _ok(t.get("prompt_n")) else (u.get("prompt_tokens") if _ok(u.get("prompt_tokens")) else 0)
+    if not n and not prompt_n:
+        return None
+    tps = take(t.get("predicted_per_second"), (n / s) if n and s > 0 else 0)
+    prompt_tps = take(t.get("prompt_per_second"), (prompt_n / s) if prompt_n and s > 0 else 0)
+    dn = t.get("draft_n") if _ok(t.get("draft_n")) else 0
+    da = t.get("draft_n_accepted") if isinstance(t.get("draft_n_accepted"), (int, float)) else 0
+    return {"n": n, "tps": tps, "promptN": prompt_n, "promptTps": prompt_tps,
+            "draftN": dn, "accepted": da, "spec": bench_spec(n, dn, da),
+            "est": est or not resp.get("timings")}
+
+
+def bench_row(fid, T):
+    if fid == "prefill":
+        return {"tps": T["promptTps"], "n": T["promptN"], "est": T["est"]}
+    sp = T["spec"]
+    return {"tps": T["tps"], "n": T["n"], "acc": sp["acc"] if sp else None,
+            "len": sp["len"] if sp else None, "est": T["est"]}
+
+
+TAB_KEYS = ("ov", "slots", "hw", "models", "lib", "svc", "req", "logs", "chat", "bench", "docs", "tools", "set")
+# 「引擎」页只在能管到引擎进程与配置时出现（引擎在本机，或配置了 engine_cmd / engine_config）
+TAB_ENGINE = "eng"
+TAB_KEYS_ALL = TAB_KEYS[:5] + (TAB_ENGINE,) + TAB_KEYS[5:]
+
+# macOS 设置.app 式侧栏分组。顺序即显示顺序；eng 仅本机模式出现。
+NAV_GROUPS = (
+    ("nav.monitor", ("ov", "slots", "hw", "svc")),
+    ("nav.engine",  ("eng", "models", "lib")),
+    ("nav.tools",   ("req", "logs", "chat", "bench", "docs", "tools")),
+    ("nav.system",  ("set",)),
+)
+
+# 侧栏图标：每个键一组 SVG 风格的路径点（在 20x20 的逻辑坐标里），用 Canvas 画线。
+# 全部为线性图标，1.5px 描边，和 SF Symbols 的视觉重量一致。
+NAV_ICONS = {
+    "ov":     ("rect",),
+    "slots":  ("columns",),
+    "hw":     ("chip",),
+    "svc":    ("wave",),
+    "eng":    ("gear",),
+    "models": ("cube",),
+    "lib":    ("stack",),
+    "req":    ("list",),
+    "logs":   ("lines",),
+    "chat":   ("bubble",),
+    "bench":  ("gauge",),
+    "docs":   ("doc",),
+    "tools":  ("wrench",),
+}
+
+
+def _is_loopback(url):
+    try:
+        host = urllib.parse.urlparse(url).hostname or ""
+    except Exception:
+        return False
+    return host in ("127.0.0.1", "localhost", "::1", "0.0.0.0") or host.startswith("127.")
+
+
+def taskbar_show(root):
+    """强制主窗口在 Windows 任务栏里占一个按钮。
+
+    Tk 在 Windows 上建的主窗口默认不带 WS_EX_APPWINDOW。只要同一进程里
+    还有别的顶层窗口（首次设置向导就是个 Toplevel），Windows 就会把任务栏
+    按钮合并过去，或者干脆不给主窗口建按钮。这时选「保留后台」最小化，
+    窗口在任务栏里找不到 —— 用户的原话是"右下角任务栏里看不到"。
+
+    WS_EX_APPWINDOW 的语义就是"强制放进任务栏"，加上即可。其它平台没有
+    这个扩展样式，直接跳过；失败也不能影响启动（Tk 的 hwnd 在某些主题下
+    取不到，取不到就维持原样）。
+    """
+    if sys.platform != "win32":
+        return False
+    try:
+        import ctypes
+        import ctypes.wintypes as wt
+        u32 = ctypes.WinDLL("user32", use_last_error=True)
+        u32.GetAncestor.argtypes = [wt.HWND, ctypes.c_uint]
+        u32.GetAncestor.restype = wt.HWND
+        u32.GetWindowLongW.argtypes = [wt.HWND, ctypes.c_int]
+        u32.GetWindowLongW.restype = ctypes.c_long
+        u32.SetWindowLongW.argtypes = [wt.HWND, ctypes.c_int, ctypes.c_long]
+        u32.SetWindowLongW.restype = ctypes.c_long
+        root.update_idletasks()
+        # winfo_id() 给的是子窗口，要沿父链取真正的顶层窗口
+        top = u32.GetAncestor(root.winfo_id(), 2)      # GA_ROOT
+        if not top:
+            return False
+        GWL_EXSTYLE = -20
+        WS_EX_APPWINDOW = 0x00040000
+        WS_EX_TOOLWINDOW = 0x00000080
+        ex = u32.GetWindowLongW(top, GWL_EXSTYLE)
+        # 带 TOOLWINDOW 的窗口被排除在任务栏之外，必须去掉，否则加 APPWINDOW 无效
+        ex = (ex | WS_EX_APPWINDOW) & ~WS_EX_TOOLWINDOW
+        u32.SetWindowLongW(top, GWL_EXSTYLE, ex)
+        return bool(u32.GetWindowLongW(top, GWL_EXSTYLE) & WS_EX_APPWINDOW)
+    except Exception:
+        return False
+
+
+class TrayIcon:
+    """右下角通知区（托盘）常驻图标。
+
+    用户点「保留后台」时期望的是像微信那样缩到右下角，而不是留在任务栏
+    中间 —— 那里只能看到任务栏按钮，还要占一格。走 Shell_NotifyIcon，
+    带一个右键菜单：显示窗口 / 退出并停止引擎。
+
+    实现要点：
+      · 需要一个**隐藏的宿主窗口**来接收托盘消息（WM_TRAY 回调）。
+        用 Tk 自己的 hwnd 也行，但 Tk 的消息循环会吞掉我们关心的回调，
+        所以另建一个只带 WndProc 的隐藏窗口，消息在 WndProc 里直接处理。
+      · 图标直接取主窗口的 HICON，不额外读 ico 文件，避免打包后路径问题。
+      · 退出时必须 NIM_DELETE，否则图标会残留在托盘里直到鼠标划过。
+    """
+
+    WM_TRAY = 0x0400 + 20      # WM_USER + 20
+    NIM_ADD, NIM_MODIFY, NIM_DELETE = 0, 1, 2
+    NIF_MESSAGE, NIF_ICON, NIF_TIP = 0x01, 0x02, 0x04
+    WM_LBUTTONUP, WM_LBUTTONDBLCLK, WM_RBUTTONUP = 0x0202, 0x0203, 0x0205
+    TPM_LEFTALIGN, TPM_RETURNCMD = 0x0000, 0x0100
+    ID_SHOW, ID_QUIT = 1001, 1002
+
+    def __init__(self, root, tip, on_show, on_quit):
+        self.ok = False
+        self.root = root
+        self.on_show = on_show
+        self.on_quit = on_quit
+        self.tip = tip
+        self._hwnd = None
+        self._added = False
+        self._menu_show = tip
+        self._menu_quit = tip
+        if sys.platform != "win32":
+            return
+        try:
+            self._build(tip)
+            self.ok = True
+        except Exception:
+            self.ok = False
+
+    def set_menu_text(self, show_text, quit_text):
+        """语言切换时更新右键菜单文案。"""
+        self._menu_show = show_text
+        self._menu_quit = quit_text
+        if self.ok:
+            try:
+                self.set_tip(self.tip)
+            except Exception:
+                pass
+
+    # ---------- 内部 ----------
+    def _build(self, tip):
+        import ctypes
+        import ctypes.wintypes as wt
+        self.ct = ctypes
+        self.wt = wt
+        self.u32 = ctypes.WinDLL("user32", use_last_error=True)
+        self.k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        self.shell = ctypes.WinDLL("shell32", use_last_error=True)
+
+        u32 = self.u32
+        u32.GetAncestor.argtypes = [wt.HWND, ctypes.c_uint]
+        u32.GetAncestor.restype = wt.HWND
+        u32.SendMessageW.argtypes = [wt.HWND, ctypes.c_uint,
+                                     wt.WPARAM, wt.LPARAM]
+        u32.SendMessageW.restype = wt.LPARAM
+        u32.LoadIconW.argtypes = [wt.HINSTANCE, wt.LPCWSTR]
+        u32.LoadIconW.restype = wt.HANDLE
+        u32.CreatePopupMenu.restype = wt.HANDLE
+        u32.AppendMenuW.argtypes = [wt.HANDLE, ctypes.c_uint,
+                                    ctypes.c_size_t, wt.LPCWSTR]
+        u32.DestroyMenu.argtypes = [wt.HANDLE]
+        u32.SetForegroundWindow.argtypes = [wt.HWND]
+        u32.GetCursorPos.argtypes = [ctypes.POINTER(wt.POINT)]
+        u32.TrackPopupMenu.argtypes = [wt.HANDLE, ctypes.c_uint, ctypes.c_int,
+                                       ctypes.c_int, ctypes.c_int, wt.HWND,
+                                       ctypes.c_void_p]
+        u32.TrackPopupMenu.restype = ctypes.c_int
+        u32.PostMessageW.argtypes = [wt.HWND, ctypes.c_uint,
+                                     wt.WPARAM, wt.LPARAM]
+
+        # 图标：优先用主窗口当前的图标（exe 里已嵌入），取不到就退回资源 1
+        main = u32.GetAncestor(self.root.winfo_id(), 2)
+        self._main_hwnd = main
+        WM_GETICON, ICON_SMALL2, ICON_SMALL, ICON_BIG = 0x007F, 2, 0, 1
+        hicon = 0
+        for kind in (ICON_SMALL2, ICON_SMALL, ICON_BIG):
+            h = u32.SendMessageW(main, WM_GETICON, kind, 0)
+            if h:
+                hicon = h
+                break
+        if not hicon:
+            hicon = u32.LoadIconW(None, ctypes.cast(32512, wt.LPCWSTR))
+        self._hicon = hicon
+
+        class NOTIFYICONDATA(ctypes.Structure):
+            _fields_ = [("cbSize", wt.DWORD), ("hWnd", wt.HWND),
+                        ("uID", ctypes.c_uint), ("uFlags", ctypes.c_uint),
+                        ("uCallbackMessage", ctypes.c_uint),
+                        ("hIcon", wt.HANDLE), ("szTip", wt.WCHAR * 128),
+                        ("dwState", wt.DWORD), ("dwStateMask", wt.DWORD),
+                        ("szInfo", wt.WCHAR * 256),
+                        ("uTimeoutOrVersion", ctypes.c_uint),
+                        ("szInfoTitle", wt.WCHAR * 64),
+                        ("dwInfoFlags", wt.DWORD)]
+
+        class WNDCLASS(ctypes.Structure):
+            _fields_ = [("style", ctypes.c_uint), ("lpfnWndProc", ctypes.c_void_p),
+                        ("cbClsExtra", ctypes.c_int), ("cbWndExtra", ctypes.c_int),
+                        ("hInstance", wt.HINSTANCE), ("hIcon", wt.HANDLE),
+                        ("hCursor", wt.HANDLE), ("hbrBackground", wt.HANDLE),
+                        ("lpszMenuName", wt.LPCWSTR),
+                        ("lpszClassName", wt.LPCWSTR)]
+
+        WC = ctypes.WINFUNCTYPE(wt.LPARAM, wt.HWND, ctypes.c_uint,
+                                wt.WPARAM, wt.LPARAM)
+        u32.DefWindowProcW.argtypes = [wt.HWND, ctypes.c_uint,
+                                       wt.WPARAM, wt.LPARAM]
+        u32.DefWindowProcW.restype = wt.LPARAM
+        u32.RegisterClassW.argtypes = [ctypes.POINTER(WNDCLASS)]
+        u32.RegisterClassW.restype = wt.ATOM
+        u32.CreateWindowExW.argtypes = [
+            wt.DWORD, wt.LPCWSTR, wt.LPCWSTR, wt.DWORD, ctypes.c_int,
+            ctypes.c_int, ctypes.c_int, ctypes.c_int, wt.HWND, wt.HMENU,
+            wt.HINSTANCE, ctypes.c_void_p]
+        u32.CreateWindowExW.restype = wt.HWND
+        u32.DestroyWindow.argtypes = [wt.HWND]
+
+        _self = self
+
+        def proc(hwnd, msg, wp, lp):
+            if msg == _self.WM_TRAY:
+                ev = lp & 0xFFFF
+                if ev in (_self.WM_LBUTTONUP, _self.WM_LBUTTONDBLCLK):
+                    _self._safe(_self.on_show)
+                elif ev == _self.WM_RBUTTONUP:
+                    _self._popup(hwnd)
+                return 0
+            return u32.DefWindowProcW(hwnd, msg, wp, lp)
+
+        self._proc = WC(proc)         # 必须留引用，否则被 GC 后回调失效
+
+        clsname = "BasaltTrayWnd_%d" % os.getpid()
+        wc = WNDCLASS()
+        wc.lpfnWndProc = ctypes.cast(self._proc, ctypes.c_void_p)
+        wc.hInstance = self.k32.GetModuleHandleW(None)
+        wc.lpszClassName = clsname
+        u32.RegisterClassW(ctypes.byref(wc))
+        # 隐藏宿主窗口：没有它就没有消息循环去接托盘回调
+        self._hwnd = u32.CreateWindowExW(0, clsname, "basalt-tray", 0,
+                                         0, 0, 0, 0, 0, 0,
+                                         wc.hInstance, None)
+        if not self._hwnd:
+            raise RuntimeError("CreateWindowEx failed")
+
+        nid = NOTIFYICONDATA()
+        nid.cbSize = ctypes.sizeof(NOTIFYICONDATA)
+        nid.hWnd = self._hwnd
+        nid.uID = 1
+        nid.uFlags = (self.NIF_MESSAGE | self.NIF_ICON | self.NIF_TIP)
+        nid.uCallbackMessage = self.WM_TRAY
+        nid.hIcon = hicon
+        nid.szTip = (tip or "Basalt Launcher")[:127]
+        self._nid = nid
+        self.shell.Shell_NotifyIconW(self.NIM_ADD, ctypes.byref(nid))
+        self._added = True
+
+    def _safe(self, fn):
+        try:
+            fn()
+        except Exception:
+            pass
+
+    def _popup(self, hwnd):
+        u32 = self.u32
+        wt = self.wt
+        ct = self.ct
+        u32.PostMessageW(hwnd, 0x0000, 0, 0)      # WM_NULL：让菜单能正常关掉
+        menu = u32.CreatePopupMenu()
+        u32.AppendMenuW(menu, 0, self.ID_SHOW, self._menu_show)
+        u32.AppendMenuW(menu, 0x00000800, 0, None)   # MF_SEPARATOR
+        u32.AppendMenuW(menu, 0, self.ID_QUIT, self._menu_quit)
+        pt = wt.POINT()
+        u32.GetCursorPos(ct.byref(pt))
+        u32.SetForegroundWindow(hwnd)
+        cmd = u32.TrackPopupMenu(menu, self.TPM_LEFTALIGN | self.TPM_RETURNCMD,
+                                 pt.x, pt.y, 0, hwnd, None)
+        u32.DestroyMenu(menu)
+        if cmd == self.ID_SHOW:
+            self._safe(self.on_show)
+        elif cmd == self.ID_QUIT:
+            self._safe(self.on_quit)
+
+    # ---------- 对外 ----------
+    def set_tip(self, tip):
+        self.tip = tip
+        if not self.ok:
+            return
+        try:
+            self._nid.szTip = (tip or "Basalt Launcher")[:127]
+            self.shell.Shell_NotifyIconW(self.NIM_MODIFY,
+                                         self.ct.byref(self._nid))
+        except Exception:
+            pass
+
+    def remove(self):
+        """从托盘移除。退出时必须调用，否则图标会残留到鼠标划过为止。"""
+        if not self.ok or not self._added:
+            return
+        try:
+            self.shell.Shell_NotifyIconW(self.NIM_DELETE,
+                                         self.ct.byref(self._nid))
+        except Exception:
+            pass
+        self._added = False
+        try:
+            if self._hwnd:
+                self.u32.DestroyWindow(self._hwnd)
+                self._hwnd = None
+        except Exception:
+            pass
+
+
+# ---------------------------------------------------------------- 主程序
+class App:
+    def __init__(self, root, up: Upstream, tab=None, settings=None, sources=None):
+        self.root = root
+        self.up = up
+        self.M = None
+        self.logs = []
+        self.log_filter = "all"
+        self.q = queue.Queue()
+        self.lq = queue.Queue()
+        self.mq = queue.Queue()
+        self.dq = queue.Queue()
+        self.sq = queue.Queue()          # /v1/status 与 /health
+        self.lbq = queue.Queue()         # 模型库抓取结果
+        # 后台线程 → UI 线程的通用回调队列（见 _ui / _drain_ui）
+        self._uiq = queue.Queue()
+        self.S_status = None
+        self.S_health = None
+        self.P_data = None
+        self.stop = threading.Event()
+        self.tab = tab if tab in TAB_KEYS_ALL else "ov"
+        self.last_draw = 0
+        self.connected = False
+        # 是否曾经连上过引擎。没连上过就不主动发轮询请求 —— 对着关着的端口
+        # 发请求在 Windows 上每次要等 1.5 s，会连带拖住界面响应。
+        self._ever_connected = False
+        self.svc_idle = True
+        self.ui = None
+
+        # 右下角托盘图标（懒建：只在用户真的选「保留后台」时才建）
+        self._tray = None
+        self._tray_hidden_tops = []
+        self._tray_tipped = False
+
+        # 让主窗口在任务栏里占一个按钮。首次设置向导是 Toplevel，它一出现，
+        # Windows 就可能把任务栏按钮归并到向导上；主窗口再最小化，用户在
+        # 任务栏里就找不到自己的窗口了（"保留后台"看起来像关掉了）。
+        try:
+            taskbar_show(root)
+        except Exception:
+            pass
+
+        # 请求页
+        self.req_view = "rec"
+        self.mon = []
+        self.mon_cap = 0
+        self.mon_sel = None
+        self.mon_detail = None
+        self.mon_detail_at = 0
+        self.mon_fetching = False
+        self.mon_sig = None
+        self.mon_filter = "all"
+        self.mon_view = "read"
+
+        # 对话
+        self.chat_log = []
+        self.chat_abort = threading.Event()
+        self.chat_busy = False
+        self.chat_resp = None
+        self.chat_attach = []          # 附件：{name, kind, text/data}
+
+        # 基准
+        self.bench = None
+        # 按配置应用主题（首次构建界面之前生效）
+        try:
+            self._apply_theme(self.settings.get("theme") or "light")
+        except Exception:
+            pass
+
+        # 配置：来源已在 main() 里解析好；直接构造 App 时（如脚本调用）就地解析
+        if settings is None:
+            settings, sources = resolve_settings({})
+        self.settings = settings
+        self.sources = sources or {}
+        self.cfg_path = _CFG_PATH or CFG_LOCAL
+        self.slots = clamp_slots(settings.get("slots"))
+        # 滑块上"待应用"的值：用户拖动只改它，点「应用」才写进 self.slots
+        self.slots_pending = self.slots
+        self.custom_models = [str(m) for m in (settings.get("models") or []) if str(m).strip()]
+        self.switching = None          # 正在切换的模型 ID
+        self.bench_last = _CFG.get("bench") or settings.get("bench")
+
+        # 引擎进程（可选）：配置了 engine_cmd 才会出现启停按钮
+        self.engine_cmd = str(settings.get("engine_cmd") or "").strip()
+        self.engine_cwd = str(settings.get("engine_cwd") or "").strip()
+        self.engine_stop_cmd = str(settings.get("engine_stop_cmd") or "").strip()
+        self.engine_config = str(settings.get("engine_config") or "").strip()
+        self.models_dir = str(settings.get("models_dir") or "").strip()
+        # 守护脚本（自动拉起引擎的那个）：不停掉它，引擎会被旧参数拉回去
+        self.watchdog_stop_cmd = str(settings.get("watchdog_stop_cmd") or "").strip()
+        self.watchdog_start_cmd = str(settings.get("watchdog_start_cmd") or "").strip()
+        self.engine_proc = None
+        self.engine_tree = False     # Windows 下经 shell 启动（.bat/.cmd）时为 True
+        # 用户是否主动要求停止（engine_stop 置位、engine_start 清除）。
+        # 「进程退出了」这件事有两条路径会观察到：_engine_reader 的 p.wait()
+        # 和 engine_stop 里 reap 线程的 p.wait()。两者返回顺序不定，
+        # 用这个独立标志判「是不是被停的」，不去读 engine_state 的瞬时值。
+        self.engine_stop_req = threading.Event()
+        # idle / starting / running / ready / stopping / failed
+        self.engine_state = "idle"
+        self.engine_started_at = 0.0  # 本次启动的起始时间，用于「启动中 12s」秒表
+        self.engine_ready_s = 0.0     # 上次启动到就绪用了多久
+        self.engine_last_cmd = ""     # 最近一次实际执行的启动命令（已遮 api-key）
+        self._cfg_override = None     # 切换模型时临时指向「单模型配置」
+        self.eng_exe = ""             # 引擎二进制路径，eng_detect() 填入
+        self.eng_engine_dir = ""      # 引擎根目录（含 bin\ 与 .venv\）
+        self.eng_cfg = None           # 读到的 basalt_config.json
+        self.eng_cfg_path = None
+        self.eng_cfg_err = ""
+        self.eng_files = []           # 扫描到的 .basalt 文件
+        self.eng_port_info = None     # 按端口探测到的引擎进程
+        # 能不能管到引擎：引擎在本机，或明确配置了启动命令 / 配置文件
+        self.local = (_is_loopback(settings.get("upstream") or "")
+                      or bool(self.engine_cmd or self.engine_config))
+        self.tab_keys = TAB_KEYS_ALL if self.local else TAB_KEYS
+
+        # 模型库
+        self.lib_rows = []
+        self.lib_local = []          # 本机已装（体检结果）
+        self.lib_merged = []         # 文档清单 + 本机已装 合并后的表
+        self.lib_at = 0
+        self.lib_fetching = False
+        self.lib_pulling = False
+
+        # 文档
+        self.docs_results = []
+        self.docs_text = ""
+        self.docs_default_done = False
+
+        # 工具
+        self.tool_out = ""
+
+        root.title(tr("app.title") + " " + APP_VERSION)
+        sw = root.winfo_screenwidth()
+        sh = root.winfo_screenheight()
+        # 默认宽度按"侧栏 216 + 内容区 900"给足，否则模型库这类表格页右侧会被裁。
+        w = int(min(1220 * S, max(980 * S, sw - 120 * S)))
+        h = int(min(780 * S, max(600 * S, sh - 160 * S)))
+        root.geometry(f"{w}x{h}+{max(20, (sw - w) // 2)}+{max(20, (sh - h) // 3)}")
+        root.minsize(P(880), P(600))
+        root.configure(bg=C.BG)
+        root.protocol("WM_DELETE_WINDOW", self.on_close)
+
+        self.build()
+
+        threading.Thread(target=self._state_reader, daemon=True).start()
+        # 硬件静态信息（nvidia-smi / 注册表）在后台先探一次并缓存住。
+        # 绘制硬件页时只读缓存，否则首次进那一页要等 nvidia-smi 返回。
+        threading.Thread(target=lambda: local_hw_static(), daemon=True).start()
+        threading.Thread(target=self._log_reader, daemon=True).start()
+        threading.Thread(target=self._mon_loop, daemon=True).start()
+        threading.Thread(target=self._svc_loop, daemon=True).start()
+        self.root.after(120, self._pump)
+        self.root.after(1000, self._watchdog)
+
+    # ---------- 构建 / 重建（切换语言时整体重建） ----------
+    def build(self):
+        if self.ui is not None:
+            self.ui.destroy()
+        self.ui = tk.Frame(self.root, bg=C.BG)
+        self.ui.pack(fill="both", expand=True)
+        self._style()
+        self._topbar()
+        self._shell()
+        self._pages()
+        self.show(self.tab if self.tab in self.tab_keys else "ov")
+        # 重建后把缓存的文本放回去
+        self._restore_texts()
+        # 其余页面在空闲时逐页预建。切页本身已经降到 8ms，但**第一次**进
+        # 某页仍要现建控件：实测服务页 1.1 秒、工具页 1.05 秒、引擎页 0.6 秒。
+        # 用 after_idle 逐页建，主界面先出、每建完一页让出一次事件循环，
+        # 用户点得比预建快也不会卡（没建好的页当场建）。
+        self._prebuild_rest()
+        # 首次运行：等主窗口首帧画完、预建任务让出一次主循环之后再弹向导。
+        # 原来固定 700ms 会和 _prebuild_rest 的定时器排在一起，两个都在建控件，
+        # 向导窗口出现的那一下正好撞上，表现为"弹出来了但卡一会儿才能点"。
+        self.root.after(1200, self._maybe_first_run)
+
+    def _maybe_first_run(self):
+        """首次使用时弹向导，让用户自己选本机部署还是连接已有引擎。
+
+        角色选择对两类人都必要。早期版本只在本机模式弹，还默认往"装引擎"
+        走 —— 客户端用户要么看到一堆用不上的安装步骤，要么被结论文案劝去
+        连一台他根本不知道在哪的服务器。现在两人都从同一道选择题开始。
+        """
+        try:
+            if getattr(self, "_wiz_shown", False):
+                return
+            # 配置里已明确指向远端，且用户在别处已经连上：不必再问
+            up = (self.settings.get("upstream") or "").strip()
+            if up and not _is_loopback(up) and self.M:
+                return
+            root = engine_install_dir()
+            has_bin = os.path.isfile(os.path.join(root, "bin", "basalt.exe"))
+            running = bool((self.M or {}).get("engine", {}).get("version"))
+            if has_bin or running or self.engine_cmd:
+                return
+            self._wiz_shown = True
+            self.open_setup()
+        except Exception:
+            pass
+
+    def open_setup(self):
+        """打开首次设置向导（也可从引擎页手动打开）。"""
+        if getattr(self, "_wiz_open", False):
+            return                       # 已经开着就别再开第二个
+        try:
+            self._wiz_open = True
+            w = SetupWizard(self.root, self)
+
+            def _cleared(ev=None):
+                if ev is None or ev.widget is w:
+                    self._wiz_open = False
+            w.bind("<Destroy>", _cleared)
+        except Exception as e:
+            self._wiz_open = False
+            mb.showerror(tr("wiz.title"), str(e))
+
+    def _prebuild_rest(self):
+        """空闲时把其余页面的**控件**建好（不切换、不绘制）。
+
+        只建控件就能消掉首次进页的构建成本（建模页 42 ms、引擎页 46 ms）。
+        早先的版本还会顺便把每页切过去预绘一次，那是错的：13 个页面
+        place 在同一位置，每多建好一页，Tk 就要把所有已 place 的重叠子控件
+        重排一遍（实测建到 tools 时单次布局 347 ms），累计两秒多，正好
+        卡在窗口刚出现那一刻 —— 用户看到的就是"打开了但点不动"。
+
+        绘制成本改由各页首次进入时承担：ov 134 ms、hw 59 ms，秒开级别。
+        """
+        pending = [k for k in self.tab_keys
+                   if k not in self._built_pages and k != self.tab]
+
+        def step(i=0):
+            if i >= len(pending) or self.stop.is_set():
+                return
+            key = pending[i]
+            try:
+                if key not in self._built_pages:
+                    self._ensure_page(key)
+                    # 建完后立刻让 Tk 把新控件的几何算完。不在这里算，Tk 会
+                    # 把这一批攒到最后一次性布局，实测攒成单次 1016 ms 的长
+                    # 阻塞，正好压在向导弹出的时刻。逐个结算后最大阻塞
+                    # 403 ms，且切页仍是毫秒级。
+                    self.root.update_idletasks()
+            except Exception:
+                pass          # 预建失败不该影响主流程，进页时会再试
+            self.root.after(40, step, i + 1)
+
+        self.root.after(400, step)
+
+    def _shell(self):
+        """macOS 设置.app 式双栏：左侧固定分组导航，右侧内容区。"""
+        self.shell = tk.Frame(self.ui, bg=C.BG)
+        self.shell.pack(fill="both", expand=True)
+
+        nav_w = 190
+        nav = tk.Frame(self.shell, bg=mix(C.BG, C.SEP, 0.35), width=P(nav_w))
+        nav.pack(side="left", fill="y")
+        nav.pack_propagate(False)
+
+        self.content = tk.Frame(self.shell, bg=C.BG)
+        self.content.pack(side="left", fill="both", expand=True)
+
+        self.nav_items = {}
+        for gi, (label_key, keys) in enumerate(NAV_GROUPS):
+            keys = tuple(k for k in keys if k in self.tab_keys)
+            if not keys:
+                continue
+            # 客户端模式下这一组只剩模型与模型库，叫「引擎与模型」会让人以为
+            # 能在这里启停引擎。按实际内容改名。
+            if label_key == "nav.engine" and not self.local:
+                label_key = "nav.modelsOnly"
+            head = tk.Frame(nav, bg=mix(C.BG, C.SEP, 0.35))
+            head.pack(fill="x", pady=(P(G.S4 if gi == 0 else G.S5), P(G.S2)))
+            tk.Label(head, text=tr(label_key), bg=head.cget("bg"), fg=C.TEXT3,
+                     font=F(12, "bold"), anchor="w").pack(fill="x", padx=P(G.PAGE))
+            for key in keys:
+                item = NavItem(nav, key, tr("tab." + key),
+                               key == self.tab, self.show, nav_w - 2 * G.S2)
+                item.pack(fill="x", padx=P(G.S2), pady=1)
+                self.nav_items[key] = item
+
+    def _sync_nav(self):
+        for key, item in getattr(self, "nav_items", {}).items():
+            # hover 状态可能与画出来的不一致（切页时被清掉过），
+            # 强制重画一次，保证视觉与 self.hover 同步。
+            item.hover = False
+            item.set_selected(key == self.tab)
+            item._draw()
+
+    @staticmethod
+    def _alive(w):
+        """控件是否仍有效。build() 会销毁全部控件，缓存引用会变成失效的 Tcl 命令。"""
+        try:
+            return w is not None and bool(w.winfo_exists())
+        except Exception:
+            return False
+
+    def _restore_texts(self, page=None):
+        """把缓存的文本放回控件。page 给定时只恢复该页（按需构建用）。
+
+        语言切换 / build() 全量重建后，只有当前页会被 _ensure_page 重新构建；
+        其余页的控件引用都是已销毁的旧对象，必须先判活，否则 TclError。
+        """
+        if page is None or page == "chat":
+            w = getattr(self, "chattext", None)
+            if self.chat_log and self._alive(w):
+                w.configure(state="normal")
+                for tag, text in self.chat_log:
+                    w.insert("end", text, tag)
+                w.configure(state="disabled")
+                w.see("end")
+        if page is None or page == "docs":
+            w = getattr(self, "docs_text_widget", None)
+            if self.docs_text and self._alive(w):
+                w.configure(state="normal")
+                w.delete("1.0", "end")
+                # 走同一个渲染函数。之前这里是裸 insert，切走再切回来
+                # 文档会从"渲染过的"变回"一整坨 markdown 源码"。
+                self._docs_render(w, self.docs_text)
+                w.configure(state="disabled")
+            if self.docs_results and self._alive(getattr(self, "docs_tv", None)):
+                self._docs_fill()
+        if page is None or page == "tools":
+            w = getattr(self, "tool_text", None)
+            if self.tool_out and self._alive(w):
+                w.configure(state="normal")
+                w.delete("1.0", "end")
+                w.insert("end", self.tool_out)
+                w.configure(state="disabled")
+            elif self._alive(w):
+                # 没查过任何端点。切回来时不要把提示语弄丢（重新建页面时
+                # 提示是插进去的，切页恢复时若不补，框会变成一片空白）。
+                self._tool_set(tr("tools.endpointHint"))
+
+    def _save(self, patch):
+        """把改动写回配置文件（原子写入）。
+
+        目标文件优先用"本次真正读到的那份"；本次没读到任何文件时，
+        写成 CFG_LOCAL（程序目录），而不是 ~/.basalt-launcher.json ——
+        后者往往是旧的残缺文件，一份 {theme,lang} 会把 engine_cwd 等冲掉。
+        """
+        global _CFG
+        if not self.cfg_path:
+            self.cfg_path = CFG_LOCAL
+        cfg = dict(_CFG)
+        cfg.update(patch)
+        ok = save_cfg(cfg, self.cfg_path)
+        return ok
+
+    def _save_old_unused(self, patch):
+        """旧实现保留备查。
+
+        关键：写回的是"本次启动时真正读到的那份配置"，不是在用的默认值。
+        曾经出现过这样的事故 —— exe 先从 ~/.basalt-launcher.json 读到
+        {"slots":3}，用户一切页就 _save({"lang":...})，save_cfg 用
+        dict(_CFG) 拼出 {"slots":3,"lang":"zh"} 覆盖回去，仓库里那份真正的
+        配置（api_key、engine_cwd…）被抹掉，界面从此恒报"无法连接"。
+        """
+        cfg = dict(_CFG)
+        cfg.update(patch)
+        ok = save_cfg(cfg, self.cfg_path)
+        self.cfg_path = _CFG_PATH or self.cfg_path
+        return ok
+
+    def set_lang(self, lang):
+        global LANG
+        if lang == LANG:
+            return
+        LANG = lang
+        self.settings["lang"] = lang
+        self._save({"lang": lang})
+        self.root.title(tr("app.title") + " " + APP_VERSION)
+        # 托盘图标的提示与右键菜单是 Windows 原生控件，不走 Tk 的文案重建，
+        # 必须单独刷一次，否则切成英文后托盘里还是中文。
+        try:
+            if self._tray is not None:
+                tip = "%s %s" % (tr("app.title"), APP_VERSION)
+                self._tray.set_menu_text(tr("tray.show"), tr("tray.quit"))
+                self._tray.set_tip(tip)
+        except Exception:
+            pass
+        self.build()
+
+    # ---------- 样式 ----------
+    def _style(self):
+        s = ttk.Style()
+        try:
+            s.theme_use("clam")
+        except tk.TclError:
+            pass
+        s.configure(".", background=C.BG, foreground=C.TEXT, font=F(15))
+        s.configure("Treeview", background=C.CARD, fieldbackground=C.CARD, foreground=C.TEXT,
+                    font=F(13), rowheight=P(30), borderwidth=0, relief="flat",
+                    bordercolor=C.CARD, lightcolor=C.CARD, darkcolor=C.CARD)
+        s.configure("Treeview.Heading", background=C.CARD, foreground=C.TEXT2,
+                    font=F(12, "bold"), relief="solid", borderwidth=1, bordercolor=C.SEP,
+                    lightcolor=C.SEP, darkcolor=C.SEP, padding=(P(8), P(8)))
+        s.map("Treeview", background=[("selected", "#E8F1FF")], foreground=[("selected", C.TEXT)])
+        s.map("Treeview.Heading", background=[("active", C.CARD)])
+        # 滚动条：clam 主题下滚动条的宽度是由 arrowsize 推出来的，
+        # arrowsize=0 会让它退回最小值 —— 实测只有 4px，等于看不见。
+        # 用户反馈"上下滑动的都没，下面的内容我怎么看到"就是这一条。
+        # 现在：arrowsize 保留（但把箭头染成轨道色，视觉上不可见），
+        # 宽度由 arrowsize 决定。滑块用比背景深两档的灰，
+        # #C7C7CC 在 #F2F2F7 上对比度只有 1.35:1，远看还是一道白，
+        # #A1A1A6 才够"一眼看到有一条竖线在右边"。
+        for sb, orient in (("Vertical.TScrollbar", "vertical"),
+                           ("Horizontal.TScrollbar", "horizontal")):
+            s.configure(sb, background=C.SCROLL_THUMB, troughcolor=C.BG,
+                        bordercolor=C.BG, arrowcolor=C.BG,
+                        darkcolor=C.SCROLL_THUMB, lightcolor=C.SCROLL_THUMB,
+                        arrowsize=15, width=15, relief="flat", gripcount=0,
+                        borderwidth=0)
+            s.map(sb, background=[("pressed", C.SCROLL_THUMB_H),
+                                  ("active", C.SCROLL_THUMB_H)])
+            # 关键：clam 默认 layout 里 thumb 上下各有一个 arrow 元素，
+            # 即使 arrowcolor 染成背景色，那两块仍占住滑块两端、并把
+            # "滑块本身"的可视段压短。实测截图上滑块看起来只有一点点高、
+            # 和轨道分不开。把 layout 换成"只有 trough + thumb"，
+            # 滑块的绘制面积就等于真正的可滚动比例。
+            try:
+                s.layout(sb, [
+                    (f"{orient}.Scrollbar.trough", {"sticky": "nswe", "children": [
+                        (f"{orient}.Scrollbar.thumb", {"expand": "1", "sticky": "nswe"}),
+                    ]}),
+                ])
+            except tk.TclError:
+                pass
+
+    def btn(self, parent, text, cmd, kind="secondary"):
+        return Btn(parent, text, cmd, kind=kind)
+
+    def field(self, parent, placeholder=None, width=None, pad=10, h=30):
+        """圆角输入框：白底 + 发丝描边 + 原生 Entry。
+
+        pad 可调小，用于表格里需要精确控制列宽的场合（RCard 默认 pad=16 会把
+        Entry 撑到自然宽度，导致设了 width 也不生效）。
+        h 默认 30（表格/表单里的标准行高，与 btn 的实际渲染高度一致）。
+        需要与更高的按钮并排时才传更大的值。
+        """
+        box = RCard(parent, pad=pad, fill=C.CARD, radius=8, outline=C.SEP2)
+        e = tk.Entry(box.inner, bg=C.CARD, fg=C.TEXT, font=F(13), relief="flat", bd=0,
+                     insertbackground=C.TEXT, highlightthickness=0, width=1)
+        e.pack(fill="both", expand=True)
+        if width:
+            # 固定宽度 + 固定高度，并关掉几何传播：否则 grid 会按 Entry 的
+            # 自然尺寸(width=1)把卡片压成 19×1，表格整行塌陷。
+            #
+            # 高度不能再写死 30 再减去 2*pad：调用方传 pad=10 时内腔只剩 10px，
+            # 13 号字（约 20px）会被垂直裁掉一半 —— 实测「反分词」输入框里的
+            # 占位文字只露出上半截。
+            # 正确做法：卡片总高固定为 h，**压缩 pad** 让内腔至少 22px；
+            # 不能反过来加高卡片，否则表格行高会被顶开。
+            _pad = min(pad, max(0, (h - 22) // 2))
+            inner_h = h - 2 * _pad
+            box.configure(width=P(width), height=P(h))
+            box.grid_propagate(False)
+            box.grid_rowconfigure(0, minsize=P(inner_h))
+            box.grid_columnconfigure(0, minsize=P(width - 2 * _pad))
+            if _pad != pad:
+                box.inner.grid_configure(padx=P(_pad), pady=P(_pad))
+        if placeholder:
+            e.insert(0, placeholder)
+            e.configure(fg=C.TEXT3)
+            e.bind("<FocusIn>", lambda _e: (e.delete(0, "end"), e.configure(fg=C.TEXT)))
+        box.entry = e
+        return box
+
+    # ---------- 顶栏 ----------
+    def _topbar(self):
+        bar = tk.Frame(self.ui, bg=C.CARD, height=P(56))
+        bar.pack(fill="x")
+        bar.pack_propagate(False)
+        tk.Frame(self.ui, bg=C.SEP, height=1).pack(fill="x")
+        # 引擎未运行时统一提示：告诉用户为何各页是空的，以及下一步怎么做
+        self.offline_bar = tk.Frame(self.ui, bg=mix("#FFFFFF", C.ORANGE, 0.12), height=P(34))
+        self.offline_lbl = tk.Label(
+            self.offline_bar, text="", bg=mix("#FFFFFF", C.ORANGE, 0.12),
+            fg=mix(C.ORANGE, C.TEXT, 0.45), font=F(12), anchor="w", padx=P(G.PAGE))
+        self.offline_lbl.pack(fill="both", expand=True, pady=P(G.S2))
+        self.offline_bar.pack_propagate(False)
+        self.offline_shown = False
+
+        self.dot = tk.Canvas(bar, width=P(10), height=P(10), bg=C.CARD, highlightthickness=0)
+        self.dot.pack(side="left", padx=(P(G.PAGE), P(10)))
+        self._dot("gray")
+        tk.Label(bar, text="Basalt", bg=C.CARD, fg=C.TEXT, font=F(20, "bold")).pack(side="left")
+
+        # 顶栏只留语言切换与控制台入口；模型加载/引擎启停已移到各功能页，
+        # 避免小窗口下按钮堆叠溢出（Apple HIG：顶栏保持轻量，操作就近放置）。
+        # 必须先 pack 右侧按钮再 pack expand 的状态文字：Tk 的 pack 按先后顺序分配空间，
+        # 若 expand 的 stline 先占满，后 pack 的按钮会被挤出窗口外看不见。
+        self.b_lang = Btn(bar, tr("btn.lang"),
+                          lambda: self.set_lang("en" if LANG == "zh" else "zh"), kind="secondary")
+        self.b_lang.pack(side="right", padx=(0, P(G.PAGE)))
+        self.b_console = Btn(bar, tr("btn.console"), self.open_console, kind="secondary")
+        self.b_console.pack(side="right", padx=(0, P(G.S2)))
+        # 连接设置对所有模式都必要：客户端首次使用要填地址和密钥，
+        # 服务端也可能要切到远端引擎。放的是一级入口，不是藏进某个页里。
+        self.b_conn = Btn(bar, tr("btn.conn"), lambda: ConnectDialog(self.root, self),
+                          kind="secondary")
+        self.b_conn.pack(side="right", padx=(0, P(G.S2)))
+
+        self.stline = tk.Label(bar, text=tr("top.connecting"), bg=C.CARD, fg=C.TEXT2, font=F(13),
+                               anchor="w")
+        self.stline.pack(side="left", padx=(P(G.S3), 0), fill="x", expand=True)
+
+    def _dot(self, col):
+        m = {"gray": C.GRAY, "on": C.GREEN, "warn": C.ORANGE, "err": C.RED}[col]
+        self.dot.delete("all")
+        self.dot.create_oval(0, 0, P(10), P(10), fill=m, outline="")
+
+    def show(self, key):
+        if key not in self.tab_keys:
+            key = "ov"
+        self._ensure_page(key)
+        self.tab = key
+        # 滚轮滚动或窗口失焦时收不到 <Leave>，灰色 hover 块会残留在上一次
+        # 划过的项上（看起来像选中了两项）。切页时统一清掉。
+        for it in getattr(self, "nav_items", {}).values():
+            it.hover = False
+        self._sync_nav()
+        # 页面切换用 place + lift，不用 pack/pack_forget。
+        # 13 个页面都挂在同一个 content 里，pack_forget 一次会让父容器把
+        # 剩下的子控件重新分配一遍空间；切到 tools 实测要 1.18 秒，体感就是
+        # "点了没反应"。place 把每页固定在 (0,0) 铺满，切页只改 z 序，
+        # 不触发重排 —— 同一批页面实测全部降到 8ms 以内。
+        self._place_page(key)
+        self.pages[key].lift()
+        self.redraw(force=True)
+        if key in ("ov", "slots", "hw"):
+            # 切页时回到顶部，不要沿用上一页的滚动位置
+            try:
+                getattr(self, "cv_" + key).yview_moveto(0)
+            except Exception:
+                pass
+        if key == "models":
+            self._models_sig = None
+            self._models_draw()
+        elif key == "lib":
+            if not self.lib_rows and not self.lib_fetching:
+                self.lib_refresh()
+        elif key == "svc":
+            self._svc_refresh()
+        elif key == "eng":
+            self.eng_refresh()
+        elif key == "req":
+            self._mon_draw_list()
+        elif key == "bench":
+            self._bench_draw()
+        elif key == "tools":
+            self._tools_models()
+
+    # ---------- 页面骨架 ----------
+    # 页面按需构建：启动时只建首页，切到某页时才构建它。
+    # 13 页全建要 ~1.3s，而多数页用户一次都不打开。
+    PAGE_BUILDERS = {
+        "ov": "_page_canvas", "slots": "_page_slots", "hw": "_page_canvas",
+        "models": "_page_models", "lib": "_page_lib", "svc": "_page_svc",
+        "eng": "_page_eng", "req": "_page_req", "logs": "_page_logs",
+        "chat": "_page_chat", "bench": "_page_bench", "docs": "_page_docs",
+        "tools": "_page_tools",
+        "set": "_page_set",
+    }
+
+    def _pages(self):
+        self.pages = {}
+        self._built_pages = set()
+        # 每页铺满内容区，靠 z 序切换（见 show()）。内边距做在页面内部的
+        # 第一层 Frame 上，因为 place 没有 padx/pady。
+        for key in self.tab_keys:
+            outer = tk.Frame(self.content, bg=C.BG)
+            # 不在这一轮 place：13 个页面全叠在同一个位置，每建好一页都要让
+            # 父容器把所有已 place 的子控件重排一次（实测建到 tools 时单次
+            # 布局 347 ms，累计两秒多）。改成"谁被显示/预建，谁才 place"。
+            self.pages[key] = outer
+
+    def _place_page(self, key):
+        """把某页放进内容区（幂等）。place 与 lift 分开，避免重复布局。"""
+        outer = self.pages.get(key)
+        if outer is None or outer.winfo_manager() == "place":
+            return
+        outer.place(x=P(G.PAGE), y=P(G.S3), relwidth=1.0, relheight=1.0,
+                    width=-2 * P(G.PAGE), height=-(P(G.S3) + P(G.PAGE)))
+
+    def _ensure_page(self, key):
+        """首次切到某页时构建它的控件；重复调用无副作用。"""
+        if key in self._built_pages:
+            return
+        builder = getattr(self, self.PAGE_BUILDERS.get(key, "_page_canvas"), None)
+        if builder is None:
+            return
+        self._built_pages.add(key)
+        builder(key) if key in ("ov", "hw") else builder()
+        self._restore_texts(key)
+
+    def _page_canvas(self, key):
+        self._make_canvas(self.pages[key], key)
+
+    def _make_canvas(self, f, key):
+        """在给定容器里放一个可滚动的自绘画布，并挂到 self.cv_<key>。"""
+        cv = tk.Canvas(f, bg=C.BG, highlightthickness=0, width=1, height=1)
+        sb = ttk.Scrollbar(f, orient="vertical", command=cv.yview)
+        cv.configure(yscrollcommand=sb.set)
+        cv.pack(side="left", fill="both", expand=True)
+        sb.pack(side="right", fill="y")
+        cv.bind("<MouseWheel>", lambda e, c=cv: c.yview_scroll(-int(e.delta / 40), "units"))
+        cv.bind("<Configure>", lambda e: self.redraw(force=True))
+        setattr(self, "cv_" + key, SC(cv))
+
+    def _scroll_host(self, parent, key):
+        """给普通控件页套一个纵向滚动容器，返回可以往里 pack 的内层 Frame。
+
+        和 _make_canvas 的区别：那个是"引擎自己往画布上画"，这个用于"Tk 控件自己排版"的页面
+        （模型库这类表格 + 表单混排），内容和滚动条都要留在原生控件体系里。
+        """
+        host = tk.Frame(parent, bg=C.BG)
+        host.pack(fill="both", expand=True)
+        cv = tk.Canvas(host, bg=C.BG, highlightthickness=0, width=1, height=1)
+        sb = ttk.Scrollbar(host, orient="vertical", command=cv.yview)
+        cv.configure(yscrollcommand=sb.set)
+        cv.pack(side="left", fill="both", expand=True)
+        sb.pack(side="right", fill="y")
+
+        inner = tk.Frame(cv, bg=C.BG)
+        win = cv.create_window((0, 0), window=inner, anchor="nw")
+        inner.bind("<Configure>",
+                   lambda e: cv.configure(scrollregion=cv.bbox("all")))
+        # 画布宽度变化时把内层拉成同宽，否则内容会缩成一条；
+        # 同时保证内容不足一屏时停在顶部（否则画布会沿用上次的视口偏移）。
+        # 内层要比画布略窄：卡片自身有内边距，若严丝合缝对齐到画布右缘，
+        # 卡片右边框会被画布的 1px 裁剪吃掉，底部按钮行也会紧贴滚动条。
+        def _resize(e, c=cv, i=win):
+            c.itemconfigure(i, width=max(1, e.width - P(_SCROLL_GUTTER)))
+            bbox = c.bbox("all")
+            if bbox and bbox[3] <= e.height:
+                c.yview_moveto(0)
+        cv.bind("<Configure>", _resize)
+        # 鼠标在内层控件上时也能滚（滚轮事件默认不冒泡到画布）
+        def wheel(e, c=cv):
+            c.yview_scroll(-int(e.delta / 40), "units")
+            return "break"
+        cv.bind("<MouseWheel>", wheel)
+        for w in (inner,):
+            w.bind("<MouseWheel>", wheel)
+        setattr(self, "cv_" + key, cv)
+        return inner
+
+    def _page_slots(self):
+        """槽位页：顶部是槽位数量设置条，下面是每槽一张卡片。"""
+        f = self.pages["slots"]
+        bar = tk.Frame(f, bg=C.BG)
+        bar.pack(fill="x", pady=(0, P(G.S3)))
+        tk.Label(bar, text=tr("slots.count"), bg=C.BG, fg=C.TEXT2,
+                 font=F(13)).pack(side="left", padx=(0, P(G.S2)))
+        # 1–64 连续滑块（引擎 --max-running 的合法范围），吸附到 3 / 6 / 12 这类常用值。
+        # 原来是 [3] [6] [自定义] 三段 + 旁边一个输入框：既要点两下才能改，
+        # 又看不出"槽位到底能设多少"，用户要的是"从 1 滑到 6 那种"。
+        self.slots_slider = Slider(bar, SLOTS_MIN, SLOTS_MAX, self.slots,
+                                   cmd=self.set_slots_from_slider,
+                                   snap=(1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64),
+                                   w=320, h=42)
+        self.slots_slider.pack(side="left", padx=(0, P(G.S3)))
+        self.btn(bar, tr("slots.apply"), self.apply_slots, "primary").pack(side="left")
+        self.slots_note = tk.Label(bar, text="", bg=C.BG, fg=C.TEXT3, font=F(12), anchor="w")
+        self.slots_note.pack(side="left", padx=(P(G.S3), 0), fill="x", expand=True)
+        self._make_canvas(f, "slots")
+
+    # ---------- 槽位数量 ----------
+    def set_slots_from_slider(self, n):
+        """拖动时只更新待应用值，不立刻打引擎 —— 拖动过程中每像素都发请求会卡。"""
+        self.slots_pending = int(n)
+        self._slots_note_pending()
+
+    def _slots_note_pending(self):
+        cur = self.slots
+        pend = getattr(self, "slots_pending", cur)
+        if pend == cur:
+            self.slots_note.configure(
+                text=tr("slots.noteSame", n=cur), fg=C.TEXT3)
+        else:
+            self.slots_note.configure(
+                text=tr("slots.notePending", a=cur, b=pend), fg=C.ORANGE_T)
+
+    def apply_slots(self):
+        """把滑块上的值真正下发给引擎。
+
+        滑块拖动只改待应用值，松手也不自动重启 —— 改并发槽位会让引擎重载，
+        那是十几秒的事，必须由用户明确点「应用」。
+        """
+        n = clamp_slots(getattr(self, "slots_pending", self.slots), self.slots)
+        self.slots = n
+        self.slots_pending = n
+        self.settings["slots"] = n
+        self._save({"slots": n})
+        self.slots_slider.set_value(n)
+        self._slots_note_pending()
+        self.redraw(force=True)
+
+    def _slots_note(self, eng_total):
+        if not hasattr(self, "slots_note"):
+            return
+        # 英文单数单独走一条文案，见 slots.noteOk1 的说明
+        _n = int(eng_total or 0)
+        if eng_total == self.slots:
+            txt = tr("slots.noteOk1" if _n == 1 else "slots.noteOk", n=eng_total)
+        else:
+            txt = tr("slots.noteDiff1" if _n == 1 else "slots.noteDiff",
+                     n=eng_total, m=self.slots)
+        if txt != getattr(self, "_slots_note_txt", None):
+            self._slots_note_txt = txt
+            self.slots_note.configure(text=txt)
+
+    # ---------- 模型页 ----------
+    def _page_models(self):
+        f = self.pages["models"]
+        head = tk.Frame(f, bg=C.BG)
+        head.pack(fill="x", pady=(0, P(G.S2)))
+        tk.Label(head, text=tr("tab.models"), bg=C.BG, fg=C.TEXT,
+                 font=F(22, "bold")).pack(side="left")
+        self.models_cur = tk.Label(head, text="", bg=C.BG, fg=C.TEXT2, font=F(13))
+        self.models_cur.pack(side="left", padx=(P(G.S3), 0))
+        self.btn(head, tr("models.refresh"), self.models_refresh, "secondary").pack(side="right")
+        self.models_at = tk.Label(head, text="", bg=C.BG, fg=C.TEXT3, font=F(12))
+        self.models_at.pack(side="right", padx=(0, P(G.S3)))
+
+        tk.Label(f, text=tr("models.hint"), bg=C.BG, fg=C.TEXT3, font=F(12), anchor="w",
+                 justify="left", wraplength=P(920)).pack(fill="x", pady=(0, P(G.S3)))
+
+        # 切换进度横幅：/v1/load 是同步阻塞接口，实测冷切换要 20-22 秒。
+        # 这段时间里如果不给任何反馈，用户看到的就只是"点了一下，什么都没发生"。
+        # 放在列表上方而不是行内，是因为行内会被 _models_draw 重建掉。
+        self.models_busy = tk.Label(f, text="", bg=C.FILL, fg=C.TEXT2, font=F(13),
+                                    anchor="w", justify="left", wraplength=P(900),
+                                    padx=P(12), pady=P(9))
+        self.models_busy_vis = False
+
+        # 列表卡片按内容高度，不 expand。原来 fill="both", expand=True 会让它在
+        # 只有两个模型时也被拉到窗口底，卡片下方留下 350px 纯白 ——
+        # 用户直接问过"这一大片空白你怎么想的"。
+        box = RCard(f)
+        box.pack(fill="x")
+        self.models_box = box.inner
+
+        add = RCard(f)
+        add.pack(fill="x", pady=(P(G.S3), 0))
+        row = add.inner
+        tk.Label(row, text=tr("models.add"), bg=C.CARD, fg=C.TEXT,
+                 font=F(15, "bold")).pack(side="left")
+        # 模型 ID 最长也就四十几字符，输入框拉满整行既难看、也让"添加"按钮
+        # 离得老远。用 field 自带的固定宽度（内部会关掉几何传播），
+        # 不能在 pack 之后改 width —— RCard 的 grid 会把 Entry 重新压成 1 字符。
+        # 400 是实测"qwen4-35b-a3b-abliterated"（26 字符）加余量的宽度，
+        # 320 时占位提示会被截成"填模型 ID，如 qwen4-35b-a…"。
+        self.models_in = self.field(row, placeholder=tr("models.addHint"), width=400)
+        self.models_in.pack(side="left", padx=(P(G.S3), P(G.S2)))
+        self.models_in.entry.bind("<Return>", lambda _e: self.model_add_manual())
+        self.btn(row, tr("models.addBtn"), self.model_add_manual, "primary").pack(side="left")
+        self._models_sig = None
+        self._models_draw()
+
+    def _models_draw(self):
+        """重建模型列表。签名不变就不重建，避免每 250ms 刷一次。"""
+        if not hasattr(self, "models_box"):
+            return
+        M = self.M or {}
+        eng_models = M.get("models") or []
+        sig = json.dumps([(m.get("id"), (m.get("status") or {}).get("value"),
+                           bool(m.get("asleep")), m.get("source")) for m in eng_models]
+                         + [self.switching, self.custom_models], ensure_ascii=False)
+        loaded = next((m for m in eng_models if (m.get("status") or {}).get("value") == "loaded"), None)
+        if not self._weights_in():
+            loaded = None       # 与顶栏/概览页同一判定，避免三处对"现在跑的是谁"给出不同答案
+        cur = tr("models.current", id=model_display(loaded.get("id"))) if loaded else ""
+        if cur != getattr(self, "_models_cur_txt", None):
+            self._models_cur_txt = cur
+            self.models_cur.configure(text=cur)
+        # 横幅每帧都刷（不受 sig 门控）：它显示的是"已等待 N 秒"，必须持续走字，
+        # 否则又变成"点了没反应"。
+        self._models_busy_paint()
+        if sig == self._models_sig:
+            return
+        self._models_sig = sig
+        for w in self.models_box.winfo_children():
+            w.destroy()
+        if not eng_models and not self.custom_models:
+            tk.Label(self.models_box, text=tr("models.none"), bg=C.CARD, fg=C.TEXT3,
+                     font=F(15)).pack(pady=P(G.S4))
+            self._models_flush()
+            return
+        seen, rows = set(), []
+        for m in eng_models:
+            seen.add(m.get("id"))
+            rows.append((m.get("id"), m, False))
+        for mid in self.custom_models:
+            if mid not in seen:
+                rows.append((mid, None, True))
+        for i, (mid, m, manual) in enumerate(rows):
+            if i:
+                tk.Frame(self.models_box, bg=C.SEP, height=1).pack(fill="x")
+            self._model_row(mid, m, manual, len(eng_models))
+        self._models_flush()
+
+    def _models_busy_paint(self):
+        """切换进度横幅：显示目标模型与已等待秒数，完成后停留一小会儿再收起。"""
+        bl = getattr(self, "models_busy", None)
+        if bl is None:
+            return
+        sw = getattr(self, "switching", None)
+        if sw:
+            mid, _, kind = sw.partition(":")
+            waited = int(time.time() - getattr(self, "switch_at", 0))
+            name = model_display(mid) or mid
+            # 重启阶段有专门的说法（用户得知道"为什么不只是慢，是要重启引擎"），
+            # 这时优先显示它，而不是通用的"已等待 N 秒"
+            note = getattr(self, "_switch_note", "")
+            if note:
+                # 拼接处也要按语言走：「{note}　已等待 12 秒」在英文界面上会把
+                # 半句英文和半句中文拼在一起。分隔符用半角，全角空格在英文
+                # 字体下会撑成异常宽的空档。
+                txt = tr("models.busyNote", note=note, s=waited)
+            elif waited > 60:
+                txt = tr("models.busySlow", s=waited)
+            elif kind == "unload":
+                txt = tr("models.busyUnload", m=name, s=waited)
+            else:
+                txt = tr("models.busyLoad", m=name, s=waited)
+            bl.configure(text=txt, fg=C.TEXT2)
+            if not self.models_busy_vis:
+                bl.pack(fill="x", pady=(0, P(G.S2)), before=self.models_box.master)
+                self.models_busy_vis = True
+            return
+        # 刚完成：把"已切换到 X"留住 2 秒，否则按钮突然又可用、横幅突然消失，
+        # 用户无法确认这次切换到底成功没有。
+        done_at = getattr(self, "_switch_done_at", 0)
+        if done_at and time.time() - done_at < 2.0:
+            bl.configure(text=tr("models.busyDone", m=self._switch_done_name), fg=C.GREEN_T)
+            if not self.models_busy_vis:
+                bl.pack(fill="x", pady=(0, P(G.S2)), before=self.models_box.master)
+                self.models_busy_vis = True
+            return
+        # 失败：红字留 10 秒。切换失败是必须让用户看见的，不能一闪而过。
+        fail = getattr(self, "_switch_fail", "")
+        if fail:
+            if time.time() - getattr(self, "_switch_fail_at", 0) > 10:
+                self._switch_fail = ""
+            else:
+                bl.configure(text="✗ " + fail, fg=C.RED)
+                if not self.models_busy_vis:
+                    bl.pack(fill="x", pady=(0, P(G.S2)), before=self.models_box.master)
+                    self.models_busy_vis = True
+                return
+        if self.models_busy_vis:
+            bl.pack_forget()
+            self.models_busy_vis = False
+
+    def _models_flush(self):
+        """重建后强制刷新卡片区域：Tk 销毁子控件后偶尔会留下残影。"""
+        try:
+            self.models_box.update_idletasks()
+            card = self.models_box.master
+            if hasattr(card, "_redraw"):
+                card._redraw()
+            self.models_box.update_idletasks()
+        except Exception:
+            pass
+
+    def _model_row(self, mid, m, manual, n_eng=1):
+        row = tk.Frame(self.models_box, bg=C.CARD)
+        row.pack(fill="x", pady=P(G.S2))
+        left = tk.Frame(row, bg=C.CARD)
+        left.pack(side="left", fill="x", expand=True)
+        top = tk.Frame(left, bg=C.CARD)
+        top.pack(fill="x")
+        tk.Label(top, text=model_display(mid) or "–", bg=C.CARD, fg=C.TEXT,
+                 font=F(15, "bold")).pack(side="left")
+        src = tr("models.manual") if manual else ((m or {}).get("source") or "")
+        if src:
+            tk.Label(top, text=src, bg=C.CARD, fg=C.ORANGE_T if manual else C.TEXT3,
+                     font=F(12)).pack(side="left", padx=(P(G.S2), 0))
+        meta = []
+        # 标题走 model_display，会剥掉 -NVFP4 之类的量化后缀；而引擎的原始 id /
+        # 文件名是带后缀的。界面上「标题 Qwen4-35B-A3B」与「引擎里 Qwen4-35B-A3B-NVFP4」
+        # 并列出现时，用户会以为是两个东西。这里在标题下补一行原始 id，
+        # 只在两者确实不同时出现，说明"这是同一个模型的两种写法"。
+        if not manual and mid and mid != model_display(mid):
+            tk.Label(left, text=tr("models.rawId", v=mid), bg=C.CARD, fg=C.TEXT3,
+                     font=F(11, mono=True), anchor="w").pack(fill="x", pady=(P(2), 0))
+        if m:
+            arch = m.get("architecture") or {}
+            if "image" in (arch.get("input_modalities") or []):
+                meta.append((tr("models.vision"), C.TEAL_T))
+            ctx = m.get("context_length") or (m.get("meta") or {}).get("n_ctx")
+            if ctx:
+                meta.append((tr("models.ctx", n=kt(ctx)), C.INDIGO))
+            eff = (m.get("reasoning") or {}).get("supported_efforts") or []
+            if eff:
+                meta.append((tr("models.reasoning", n=len(eff)), C.PURPLE_T))
+        if meta:
+            chips = tk.Frame(left, bg=C.CARD)
+            chips.pack(fill="x", pady=(P(G.S1), 0))
+            for txt, col in meta:
+                Chip(chips, txt, col).pack(side="left", padx=(0, P(G.S2)))
+
+        right = tk.Frame(row, bg=C.CARD)
+        right.pack(side="right")
+        st = ((m or {}).get("status") or {}).get("value")
+        if manual:
+            st_txt, st_col = tr("models.unknown"), C.GRAY
+        elif m and m.get("asleep"):
+            st_txt, st_col = tr("models.status.asleep"), C.INDIGO
+        elif st == "loaded":
+            # 「已加载」= 此刻正在跑的模型。同一行右侧还有个「● 启动时加载」，
+            # 两者读起来像同一个意思，实测容易被当成"已经设过了"。
+            # 这里补一个"当前"限定，把两者分开：
+            #   已加载·当前  →  现在跑的就是它
+            #   ● 启动时加载  →  下次开机自动跑它
+            st_txt, st_col = tr("models.status.loaded"), C.GREEN_T
+        elif st == "starting":
+            st_txt, st_col = tr("models.status.starting"), C.ORANGE_T
+        elif st == "loading":
+            st_txt, st_col = tr("models.status.loading"), C.ORANGE_T
+        elif st == "failed":
+            # 引擎把某一模型标 failed 是个需要用户看见的状态：
+            # 它既不是"未加载"（可以点加载就好），也不是"加载中"（等着就好），
+            # 而是"这次加载已经失败，重试前得先处理"。混进"未加载"会让人反复点。
+            st_txt, st_col = tr("models.status.failed"), C.RED
+        else:
+            st_txt, st_col = tr("models.status.unloaded"), C.GRAY
+        Chip(right, st_txt, st_col).pack(side="left", padx=(0, P(G.S3)))
+
+        busy = bool(self.switching)
+        if st == "loaded" and not manual:
+            b = self.btn(right, tr("models.unload"), lambda x=mid: self.model_unload(x), "danger")
+        else:
+            txt = tr("models.switching") if self.switching == mid else tr("models.load")
+            b = self.btn(right, txt, lambda x=mid: self.model_load(x), "primary")
+        b.set_enabled(not busy)
+        b.pack(side="left")
+        if manual:
+            self.btn(right, tr("models.remove"),
+                     lambda x=mid: self.model_remove_manual(x), "plain").pack(
+                         side="left", padx=(P(G.S2), 0))
+            return
+        # 开机加载哪个模型由配置里 models 的第一条决定，此前只能手改 JSON。
+        # 两个模型以上才给按钮：只有一个时"设为启动"没有意义。
+        if self._boot_model() == mid:
+            # 用带前置圆点的说明徽标，而不是 Chip：Chip 的视觉语言在本界面里
+            # 一直是"状态"（已加载/未加载），而"启动时加载"说的是这台机器的设置
+            # 而非当前状态。混用会让用户以为它和"已加载"是同一类东西，
+            # 甚至把它当成一个能点的按钮 —— 实测第一次就点错了。
+            self._boot_badge(right).pack(side="left", padx=(P(G.S3), 0))
+        elif n_eng > 1:
+            self.btn(right, tr("models.boot"), lambda x=mid: self.model_set_boot(x),
+                     "plain").pack(side="left", padx=(P(G.S2), 0))
+        elif st != "loaded":
+            # 引擎配置里只有这一个模型：点"加载"虽然能成，但之后换不回来
+            # （引擎只认得配置里写着的模型，404 就是 404）。把话说在按钮旁边。
+            tk.Label(right, text=tr("models.onlyOne"), bg=C.CARD, fg=C.TEXT3,
+                     font=F(12)).pack(side="left", padx=(P(G.S2), 0))
+
+    # ---------- 启动模型 ----------
+    def _boot_badge(self, parent):
+        """「启动时加载」徽标：浅灰底 + 实心小圆点，明确表示"这是设置不是状态"。"""
+        txt = tr("models.bootTag")
+        w = tw(txt, 12, "bold") + 26
+        cv = tk.Canvas(parent, bg=C.CARD, highlightthickness=0, bd=0,
+                       width=P(w), height=P(24))
+        hm = P(24) / 2
+        pill(cv, 0, 0, P(w), P(20), C.FILL2)
+        cv.create_oval(P(9), hm - P(3), P(9) + P(6), hm + P(3),
+                       fill=C.INDIGO, outline="")
+        cv.create_text(P(20), hm, text=txt, anchor="w", font=F(12, "bold"), fill=C.TEXT2)
+        return cv
+
+    def _boot_model(self):
+        """返回配置文件里 models[0] 的 alias；读不到返回 ""。"""
+        p = self._cfg_file_path()
+        if not p or not os.path.isfile(p):
+            return ""
+        try:
+            with open(p, encoding="utf-8-sig") as fh:
+                models = (json.loads(self._strip_json_comments(fh.read())).get("models") or [])
+        except Exception:
+            return ""
+        return str((models[0] or {}).get("alias") or "") if models else ""
+
+    def _cfg_file_path(self):
+        return (getattr(self, "eng_cfg_path", None)
+                or (getattr(self, "settings", None) or {}).get("engine_config")
+                or "")
+
+    def model_set_boot(self, mid):
+        """把 mid 在 models[] 里提到第一位 —— 引擎启动时加载第一条。
+
+        只改顺序，不动任何参数；写盘前留 .bak。运行中的引擎不受影响，
+        因为启动模型只在进程起来那一刻被读取。
+        """
+        p = self._cfg_file_path()
+        if not p or not os.path.isfile(p):
+            self.lq.put(("lines", [{"t": time.time(), "src": "gui", "lvl": "error",
+                                    "msg": tr("models.bootNoCfg")}]))
+            return
+        name = model_display(mid) or mid
+        if not mb.askyesno(tr("models.boot"), tr("models.bootAsk", m=name, p=p)):
+            return
+        try:
+            with open(p, encoding="utf-8-sig") as fh:
+                raw = fh.read()
+            cfg = json.loads(self._strip_json_comments(raw))
+            models = cfg.get("models") or []
+            idx = next((i for i, x in enumerate(models) if str(x.get("alias")) == mid), None)
+            if idx is None:
+                raise ValueError(f"no entry with alias={mid}")
+            if idx != 0:
+                models.insert(0, models.pop(idx))
+                cfg["models"] = models
+                with open(p + ".bak", "wb") as g:
+                    g.write(raw.encode("utf-8"))
+                tmp = p + ".tmp"
+                with open(tmp, "w", encoding="utf-8") as fh:
+                    json.dump(cfg, fh, ensure_ascii=False, indent=2)
+                os.replace(tmp, p)
+            # eng_cfg 是引擎页的编辑缓存，磁盘变了要同步，否则引擎页一保存
+            # 就会用旧顺序把磁盘覆盖回去。
+            if getattr(self, "eng_cfg_path", "") == p:
+                self.eng_cfg = cfg
+            self.lq.put(("lines", [{"t": time.time(), "src": "gui", "lvl": "ok",
+                                    "msg": tr("models.bootDone", m=name)}]))
+        except Exception as e:
+            self.lq.put(("lines", [{"t": time.time(), "src": "gui", "lvl": "error",
+                                    "msg": tr("models.bootFail", e=str(e))}]))
+            return
+        self._models_sig = None
+        self._models_draw()
+
+    # ---------- 模型操作 ----------
+    def model_load(self, mid):
+        if self.switching or not mid:
+            return
+        self.switching = mid
+        self.switch_at = time.time()
+        self._switch_note = ""      # 清掉上一次切换留下的"正在重启引擎…"
+        self._switch_fail = ""      # 清掉上次的失败提示
+        self._models_sig = None
+        self._models_draw()
+        threading.Thread(target=self._model_switch, args=(mid,), daemon=True).start()
+
+    def _model_switch(self, mid):
+        """切换模型：先试引擎自带的 swap，不行就重启引擎换配置。
+
+        为什么不能只靠 /v1/load：
+        实测（basalt 0.7.3，12GB 显存 / 32GB 内存的开发机）——引擎一旦做过
+        一次 unload 或 swap，子进程就再也起不来了（日志停在
+        "exited before it was ready"，之后任何 /v1/load 都是 503），
+        必须重启宿主进程才能恢复。而"全新进程只加载一个模型"是可靠的
+        （实测 17-22 秒 ready，能正常推理）。
+
+        所以这里做成两级：先给引擎一次机会（有些部署/版本 swap 是好的），
+        503 或超时未成，就按"重启 + 单模型配置"走，并明确告知用户。
+        """
+        ok, why = self._try_api_load(mid)
+        if ok:
+            return
+        self.lq.put(("lines", [{"t": time.time(), "src": "gui", "lvl": "warn",
+                                "msg": f"引擎内切换失败（{why}），改为重启引擎加载 {mid}"}]))
+        self.lq.put(("swmsg", tr("models.restarting")))
+        self._wait_engine_quiet()
+        fine = self._restart_with_model(mid)
+        if not fine:
+            self.lq.put(("swfail", tr("models.switchFailed", m=model_display(mid) or mid)))
+    def _try_api_load(self, mid):
+        """走引擎自己的 /v1/load。返回 (是否成功, 失败原因)。"""
+        try:
+            self.up.post("v1/load", {"model": mid}, timeout=120)
+            # 接口回 200 不代表真跑起来了：引擎有时先应答再失败。
+            # 必须看到目标模型真的到了 loaded 才认账。
+            for _ in range(20):
+                time.sleep(1.5)
+                d = self.up.get_json("/v1/models", timeout=5)
+                for x in (d.get("data") or d.get("models") or []):
+                    if str(x.get("id")) == mid:
+                        st = (x.get("status") or {}).get("value")
+                        if st == "loaded":
+                            return True, ""
+                        if st == "failed":
+                            return False, tr("models.failSwap")
+            return False, tr("models.failNotLoaded")
+        except urllib.error.HTTPError as e:
+            return False, f"HTTP {e.code}"
+        except Exception as e:
+            return False, str(e)[:80]
+
+    def _wait_engine_quiet(self, limit=40):
+        """等引擎不再处于 loading/starting。
+
+        失败后引擎自身还有 2 次、每次间隔 15 秒的重试。这时就去做重启，
+        会和新引擎抢同一个端口/显存，结果是两边都起不来（实测表现为
+        "restart 返回 False 但单独调用又能成功"）。等它静下来再动，
+        重启才稳。
+        """
+        deadline = time.time() + limit
+        while time.time() < deadline:
+            try:
+                d = self.up.get_json("/v1/models", timeout=4)
+                busy = any((x.get("status") or {}).get("value") in ("loading", "starting")
+                           for x in (d.get("data") or d.get("models") or []))
+                if not busy:
+                    return True
+            except Exception:
+                return True      # 已经连不上了，说明它可以被重开
+            time.sleep(2.0)
+        return False
+
+    def _engine_exe_from_cfg(self, cfg_path):
+        """找不到 basalt.exe 时的兜底探测：读 .bat 内容 + 按目录结构找。
+
+        顺序：
+          1. engine_cmd 是 .bat/.cmd 时，读它内容里出现的 basalt*.exe；
+          2. engine_cwd / 配置所在目录下的 bin\\basalt.exe；
+          3. 同级 basalt-v*-windows-x64\\bin\\basalt.exe（官方解压形态）。
+        """
+        cands = []
+
+        cmd_txt = self.engine_cmd or ""
+        low = cmd_txt.strip().strip('"').lower()
+        if low.endswith(".bat") or low.endswith(".cmd"):
+            bat = cmd_txt.strip().strip('"')
+            if not os.path.isabs(bat) and self.engine_cwd:
+                bat = os.path.join(self.engine_cwd, bat)
+            try:
+                with open(bat, "r", encoding="utf-8-sig", errors="replace") as fh:
+                    txt = fh.read()
+                for m in re.finditer(r'([A-Za-z]:[^"\r\n]*?basalt[^"\r\n]*?\.exe)', txt, re.I):
+                    cands.append(m.group(1).strip())
+            except Exception:
+                pass
+
+        roots = [self.engine_cwd,
+                 os.path.dirname(cfg_path or ""),
+                 os.path.dirname(os.path.dirname(cfg_path or ""))]
+        for r in roots:
+            if not r:
+                continue
+            cands.append(os.path.join(r, "bin", "basalt.exe"))
+            try:
+                # 同目录可能同时躺了 v0.7.2 和 v0.7.3 两版，必须取版本号最大的
+                # 那个（用户升级后旧目录通常不会删），否则会用旧引擎重启。
+                vers = [d for d in os.listdir(r) if d.lower().startswith("basalt-v")]
+                vers.sort(key=lambda s: [int(x) if x.isdigit() else 0
+                                         for x in re.findall(r"\d+", s)], reverse=True)
+                for d in vers:
+                    cands.append(os.path.join(r, d, "bin", "basalt.exe"))
+            except Exception:
+                pass
+
+        for c in cands:
+            if c and os.path.isfile(c):
+                return c
+        return ""
+
+    def _restart_with_model(self, mid):
+        """重启引擎，配置里只保留目标模型。
+
+        写临时配置文件而不是改用户的 basalt_config.json —— 切换是运行时动作，
+        不该在用户不知情时改掉他手写的配置。重启完把临时文件留着（方便排错），
+        但启动器下次仍读原配置。
+        """
+        cfg_path = self.eng_cfg_path
+        # eng_cfg_path 是"引擎页当前加载的配置"，首次进入引擎页之前还是 None；
+        # 而切换模型时就可能需要它，所以退回用设置里的 engine_config。
+        if not cfg_path:
+            cfg_path = (getattr(self, "settings", None) or {}).get("engine_config")
+        if not cfg_path:
+            cfg_path = os.path.join(os.path.dirname(os.path.dirname(
+                getattr(self, "eng_exe", "") or "")), "basalt_config.json")
+        # exe 可能来自自动探测的 eng_exe，也可能只在 engine_cmd 里。
+        # engine_cmd 有三种常见写法，都要认：
+        #   1. "C:\Basalt\bin\basalt.exe" serve --config ...   （带引号）
+        #   2. C:\Basalt\bin\basalt.exe serve --config ...     （不带引号，路径无空格）
+        #   3. C:\Basalt\start-basalt.bat                      （包了一层 bat）
+        # 第 3 种最容易被漏掉：正则只找带引号的 .exe 时会直接判"没有 exe"，
+        # 于是切换永远在 0 秒内返回失败，用户看到的是"点了没反应"。
+        exe = getattr(self, "eng_exe", "") or ""
+        if not exe:
+            cmd_txt = self.engine_cmd or ""
+            m = re.search(r'"?([A-Za-z]:[^"]*?[\\/]basalt[^"]*?\.exe)"?', cmd_txt, re.I)
+            if m:
+                exe = m.group(1).strip()
+        if not exe:
+            exe = self._engine_exe_from_cfg(cfg_path)
+        if not (cfg_path and exe and os.path.isfile(cfg_path)):
+            self.lq.put(("lines", [{"t": time.time(), "src": "gui", "lvl": "error",
+                                    "msg": f"无法重启引擎：cfg={cfg_path} exe={exe} "
+                                           f"exists={os.path.isfile(cfg_path or '')}"}]))
+            return False
+        try:
+            with open(cfg_path, "r", encoding="utf-8-sig") as fh:
+                cfg = json.load(fh)
+        except Exception as e:
+            self.lq.put(("lines", [{"t": time.time(), "src": "gui", "lvl": "error",
+                                    "msg": f"读配置失败：{e}"}]))
+            return False
+        models = cfg.get("models") or []
+        keep = [m for m in models if str(m.get("alias")) == mid]
+        if not keep:
+            self.lq.put(("lines", [{"t": time.time(), "src": "gui", "lvl": "error",
+                                    "msg": f"配置里没有 alias={mid} 的模型条目"}]))
+            return False
+        cfg["models"] = keep
+        tmp = os.path.join(os.path.dirname(cfg_path) or ".", "_switch_model.json")
+        try:
+            with open(tmp, "w", encoding="utf-8") as fh:
+                json.dump(cfg, fh, ensure_ascii=False, indent=1)
+        except Exception as e:
+            self.lq.put(("lines", [{"t": time.time(), "src": "gui", "lvl": "error",
+                                    "msg": f"写临时配置失败：{e}"}]))
+            return False
+
+        # 启动命令统一由 engine_argv() 拼（含 exe / venv python / api-key），
+        # 这里只负责提供"只含目标模型"的临时配置路径。
+
+        if not self.eng_stop_all():
+            # 端口没能让出来：不要硬起新进程，否则它 bind 失败后立刻退出，
+            # 用户只会看到"又失败了一次"而不知道原因是旧引擎没停掉。
+            self.lq.put(("lines", [{"t": time.time(), "src": "gui", "lvl": "error",
+                                    "msg": "旧引擎未能停止，8080 端口仍被占用，已放弃切换"}]))
+            return False
+        time.sleep(1.0)
+        # 切换时让引擎读「只含目标模型」的临时配置：靠 overrides 传给
+        # engine_argv()，而不是去改 engine_cmd 这种字符串状态。
+        # engine_cwd 保持不动——配置里 models/ 是相对 cwd 解析的。
+        prev = getattr(self, "_cfg_override", None)
+        self._cfg_override = tmp
+        try:
+            self.engine_start()
+        finally:
+            self._cfg_override = prev
+        # 冷启动时间：引擎进程 ~1s 起来，权重 12 秒 loaded，之后还要内部
+        # 预热两次 3841/3969 token 的提示词（约 7 秒）才真正可服务。
+        # 实测从点到可用约 20-25 秒，机器忙时更久。给 180 秒，
+        # 中间靠横幅秒表反馈进度；同时一旦发现进程已经退出就立刻失败，
+        # 不必空等满 180 秒。
+        ok = False
+        for _ in range(180):
+            time.sleep(1.0)
+            # 进程已退出 = 起不来（端口被占 / 配置错），立即收手
+            p = getattr(self, "engine_proc", None)
+            if p is not None and p.poll() is not None:
+                self.lq.put(("lines", [{"t": time.time(), "src": "gui", "lvl": "error",
+                                        "msg": f"引擎进程启动后立即退出（code={p.returncode}）"}]))
+                break
+            try:
+                d = self.up.get_json("/v1/models", timeout=4)
+                lst = d.get("data") or d.get("models") or []
+                for x in lst:
+                    if str(x.get("id")) == mid and \
+                            (x.get("status") or {}).get("value") == "loaded":
+                        ok = True
+                        break
+            except Exception:
+                continue
+            if ok:
+                break
+        # 无论成败都要还原，否则下次在引擎页点"重启"会继续用只含一个模型的
+        # 临时配置，另一个模型就永远回不来了。
+        self._cfg_override = prev
+        if ok:
+            self.lq.put(("swdone", model_display(mid) or mid))
+            # 走到这里说明引擎现在只认这一个模型：原来的配置里有几个、现在只剩一个，
+            # 必须告诉用户"再切回去要改配置重启"，否则他会以为按钮坏了。
+            try:
+                with open(cfg_path, "r", encoding="utf-8-sig") as fh:
+                    n_total = len((json.load(fh).get("models") or []))
+            except Exception:
+                n_total = 0
+            if n_total > 1:
+                self.lq.put(("lines", [{"t": time.time(), "src": "gui", "lvl": "warn",
+                                        "msg": tr("models.singleModelNote",
+                                                  m=model_display(mid) or mid, n=n_total)}]))
+        return ok
+
+    def model_unload(self, mid):
+        if self.switching or not mid:
+            return
+        if not mb.askyesno(tr("dlg.unload"), tr("dlg.unloadAsk")):
+            return
+        self.switching = mid + ":unload"
+        self.switch_at = time.time()
+        self._models_sig = None
+        self._models_draw()
+        threading.Thread(target=self._model_post, args=("v1/unload", mid), daemon=True).start()
+
+    def _model_post(self, path, mid):
+        try:
+            # /v1/load 是同步阻塞接口：实测冷切换 21.6 秒才返回。60 秒对大模型不够，
+            # 超时后线程被掐断但引擎仍在加载，界面会误报失败。给到 300 秒，
+            # 真正的进度反馈由 _models_busy_paint 的分秒计时承担。
+            self.up.post(path, {"model": mid}, timeout=300)
+        except urllib.error.HTTPError as e:
+            self.lq.put(("lines", [{"t": time.time(), "src": "gui", "lvl": "error",
+                                    "msg": f"{path} {mid} failed: HTTP {e.code}"}]))
+        except Exception as e:
+            self.lq.put(("lines", [{"t": time.time(), "src": "gui", "lvl": "error",
+                                    "msg": f"{path} {mid} failed: {e}"}]))
+
+    def _check_switch(self):
+        """卸载完成后解除中间态。
+
+        加载/切换不在这里收尾：那条路径由 _model_switch 自己发 swdone/swfail，
+        因为它可能在"引擎原地 swap 失败 → 重启进程"之间来回走，
+        中间必然会出现目标模型短暂 unloaded 的窗口，这里如果也判"完成"，
+        会把正在重启的切换提前判成功。
+        """
+        if not self.switching:
+            return
+        mid, _, kind = self.switching.partition(":")
+        if kind != "unload":
+            return
+        models = (self.M or {}).get("models") or []
+        m = next((x for x in models if x.get("id") == mid), None)
+        st = ((m or {}).get("status") or {}).get("value")
+        done = st != "loaded"
+        if done or time.time() - getattr(self, "switch_at", 0) > 180:
+            timed_out = not done
+            self.switching = None
+            self._models_sig = None
+            if not timed_out:
+                # 留一条成功回执给横幅（2 秒后自动消失）
+                self._switch_done_at = time.time()
+                self._switch_done_name = model_display(mid) or mid
+            self._sync_effort()
+            if self.tab == "models":
+                self._models_draw()
+            # 切换后引擎有时把"已卸载的那个"留在 loading，主动拉一次模型列表收敛状态
+            threading.Thread(target=self._models_settle, daemon=True).start()
+
+    def _models_settle(self):
+        """切换后补拉一次 /v1/models，把过渡态刷成终态。"""
+        for delay in (1.0, 2.5):
+            time.sleep(delay)
+            try:
+                d = self.up.get_json("/v1/models", timeout=15)
+                lst = d.get("data") or d.get("models") or []
+                if not lst:
+                    continue
+                vals = [(x.get("status") or {}).get("value") for x in lst]
+                settled = all(v in ("loaded", "unloaded", "asleep") for v in vals)
+                self.M = dict(self.M or {})
+                self.M["models"] = lst
+                self.models_at_txt = time.time()
+                if settled:
+                    break
+            except Exception:
+                pass
+        if self.tab == "models":
+            self._models_sig = None
+            self._models_draw()
+
+    def model_add_manual(self):
+        mid = self.models_in.entry.get().strip()
+        if not mid or mid in self.custom_models:
+            return
+        self.custom_models.append(mid)
+        self.settings["models"] = list(self.custom_models)
+        self._save({"models": list(self.custom_models)})
+        self.models_in.entry.delete(0, "end")
+        self._models_sig = None
+        self._models_draw()
+
+    def model_remove_manual(self, mid):
+        if mid in self.custom_models:
+            self.custom_models.remove(mid)
+            self.settings["models"] = list(self.custom_models)
+            self._save({"models": list(self.custom_models)})
+            self._models_sig = None
+            self._models_draw()
+
+    def models_refresh(self):
+        """主动拉一次 /v1/models（state 流没推模型列表时用）。"""
+        def work():
+            try:
+                d = self.up.get_json("/v1/models", timeout=15)
+                lst = d.get("models") or d.get("data") or []
+                if lst:
+                    self.M = dict(self.M or {})
+                    self.M["models"] = lst
+                    self.models_at_txt = time.time()
+            except Exception as e:
+                self.lq.put(("lines", [{"t": time.time(), "src": "gui", "lvl": "warn",
+                                        "msg": f"/v1/models failed: {e}"}]))
+        threading.Thread(target=work, daemon=True).start()
+        self.root.after(400, self._models_after_refresh)
+
+    def _models_after_refresh(self):
+        t = getattr(self, "models_at_txt", None)
+        if t and hasattr(self, "models_at"):
+            self.models_at.configure(text=tr("models.updated", t=hms(t)))
+        self._models_sig = None
+        self._models_draw()
+
+    def _sync_effort(self):
+        """按当前模型支持的推理档位重建对话页的推理强度选项。"""
+        if not hasattr(self, "effort_seg"):
+            return
+        m = next((x for x in ((self.M or {}).get("models") or [])
+                  if (x.get("status") or {}).get("value") == "loaded"), None)
+        eff = ((m or {}).get("reasoning") or {}).get("supported_efforts") or []
+        opts = [(e, e) for e in eff] or [(e, e) for e in
+                                         ("none", "low", "medium", "high", "xhigh", "max")]
+        keys = [k for k, _ in opts]
+        if [k for k, _ in self.effort_seg.options] == keys:
+            return
+        parent = self.effort_seg.master
+        self.effort_seg.destroy()
+        val = self.v_effort.get()
+        if val not in keys:
+            val = "medium" if "medium" in keys else keys[0]
+        self.v_effort.set(val)
+        self.effort_seg = Seg(parent, opts, value=val, cmd=lambda k: self.v_effort.set(k),
+                              h=28, padx=10, font=F(12))
+        self.effort_seg.pack(side="left", padx=(P(G.S2), 0))
+
+    # ---------- 模型库 ----------
+    def _page_lib(self):
+        outer = self.pages["lib"]
+        # 这一页内容总量（表 + 详情 + 按钮行 + 拉取区）会超过窗口高度，
+        # 所以套一层可滚动容器；否则底部拉取区永远被表格挤出可视区。
+        f = self._scroll_host(outer, "lib")
+        # ---- 顶部：本机体检摘要 + 刷新
+        top = tk.Frame(f, bg=C.BG)
+        top.pack(fill="x", pady=(0, P(G.S3)))
+        self.lib_hw = tk.Label(top, text=tr("lib.hwLine", v="–", r="–", n=0),
+                               bg=C.BG, fg=C.TEXT2, font=F(13), anchor="w")
+        self.lib_hw.pack(side="left")
+        self.lib_stat = tk.Label(top, text="", bg=C.BG, fg=C.TEXT3, font=F(12), anchor="e")
+        self.lib_stat.pack(side="right")
+        self.btn(top, tr("lib.refresh"), self.lib_refresh, "secondary").pack(
+            side="right", padx=(0, P(G.S2)))
+
+        # ---- 列表 + 右侧详情：左右分栏
+        # 原来表格只占左边约 560px，右边 400 多像素是一片纯白，用户直接问
+        # "你实在想不到有用的东西来放了吗"。那里的空间正好放选中模型的详情
+        # （别名/架构/上下文/体积/适配结论），把原本挤在表格下方、把页面撑长的那段
+        # 一并搬过去 —— 表格下方只留命令与动作按钮。
+        split = tk.Frame(f, bg=C.BG)
+        split.pack(fill="x")
+        left_w, right_w = 620, 300
+        split.grid_columnconfigure(0, minsize=P(left_w), weight=1)
+        split.grid_columnconfigure(1, minsize=P(right_w), weight=0)
+
+        wrap = RCard(split, pad=8)
+        # sticky="n"，不是 "nsew"：左右两栏内容高度本来就不一样（表格 11 行、
+        # 详情面板七八个字段），nsew 会让两栏互相拉齐到较高者的高度，
+        # 矮的那栏就把差额摊成自己的空白 —— 实测表格被拉到 499px，
+        # 多出的 125px 全在最后一行下面，看着像没加载完。
+        # 顶对齐后各栏按自己的内容高度画，短的那栏下方直接是页面背景。
+        wrap.grid(row=0, column=0, sticky="n", padx=(0, P(G.S3)))
+        cols = ("model", "local", "size", "fit", "speed")
+        self.lib_tv = ttk.Treeview(wrap.inner, columns=cols, show="headings", height=11,
+                                   selectmode="browse")
+        # 列宽：模型列弹性填充剩余空间，其余固定。不要用 <Configure> 回调去重算——
+        # 那个回调在控件尚未完成布局时会拿到错误宽度，把表格压塌。
+        # 「预计解码」给 96 而不是 82：内容是 "~45-65 t/s" 这种十来个字符，
+        # 82 时实测被切成了 "~45-65 t/"，末尾的 s 掉到格子外面 ——
+        # 一个单位被切掉半边比整列省略号更难看，也更难猜。
+        # 「适配」给 74：中文表头"适配"两个字加上对勾图标正好到边。
+        for c, k, w, anchor, stretch in (("model", "lib.col.model", 226, "w", True),
+                                         ("local", "lib.col.local", 94, "center", False),
+                                         ("size", "lib.col.size", 96, "e", False),
+                                         ("fit", "lib.col.fit", 74, "center", False),
+                                         ("speed", "lib.col.speed", 98, "center", False)):
+            self.lib_tv.heading(c, text=tr(k), anchor=anchor)
+            self.lib_tv.column(c, width=P(w), anchor=anchor, stretch=stretch)
+        sb = ttk.Scrollbar(wrap.inner, orient="vertical", command=self.lib_tv.yview)
+        self.lib_tv.configure(yscrollcommand=sb.set)
+        # 表格高度由 height（行数）决定，不要 fill="both"。
+        # 实测：请求高度 374px（11 行×30 + 表头 44），但父容器（wrap.inner 的
+        # grid + RCard 的 Canvas）比它高，fill="both" 就把表格硬拉到 499px ——
+        # 多出的 125px 是表格自己的空白底色，看起来像"内容没加载完"。
+        # 只 fill="x" 时表格保持请求高度，但 grid 默认会把它居中，
+        # 于是白边从下面跑到上面 —— 所以还要 anchor="n" 钉在上沿。
+        self.lib_tv.pack(side="left", fill="x", anchor="n")
+        sb.pack(side="right", fill="y")
+        self.lib_tv.bind("<<TreeviewSelect>>", self._lib_select)
+        # Treeview 会吃掉滚轮事件，这页本身已是滚动容器，转发给外层画布更符合预期
+        self.lib_tv.bind("<MouseWheel>",
+                         lambda e: (getattr(self, "cv_lib", None).yview_scroll(
+                             -int(e.delta / 40), "units"), "break")[1])
+        # Treeview 的 tag 只能整行着色，无法只染一个单元格。
+        # 所以不用前景色区分档位（整行变绿反而让人以为整行都是"可运行"），
+        # 改为：只有"不可行"用红字警示（这是需要用户停下看的），其余保持正文色。
+        self.lib_tv.tag_configure(FIT_NO, foreground="#C4271C")     # systemRed 加深
+        # 已安装只做极浅底色区分，不用 FILL（比卡片深，会压掉前景色的可读性）
+        self.lib_tv.tag_configure("installed", background="#F7F7FA")
+
+        # ---- 右侧详情面板（同样顶对齐，理由见左栏 wrap.grid 处的注释）
+        self.lib_panel = RCard(split)
+        self.lib_panel.grid(row=0, column=1, sticky="n")
+        pi = self.lib_panel.inner
+        self.lib_p_name = tk.Label(pi, text=tr("lib.pickHint"), bg=C.CARD, fg=C.TEXT3,
+                                   font=F(15, "bold"), anchor="w", justify="left",
+                                   wraplength=P(right_w - 60))
+        self.lib_p_name.pack(fill="x")
+        self.lib_p_sub = tk.Label(pi, text="", bg=C.CARD, fg=C.TEXT3, font=F(12),
+                                  anchor="w", justify="left", wraplength=P(right_w - 60))
+        self.lib_p_sub.pack(fill="x", pady=(P(2), 0))
+        tk.Frame(pi, bg=C.SEP, height=1).pack(fill="x", pady=(P(G.S2), P(G.S2)))
+        self.lib_p_rows = {}
+        for key in ("alias", "arch", "ctx", "size", "fit"):
+            cell = tk.Frame(pi, bg=C.CARD)
+            cell.pack(fill="x", pady=(0, P(G.S2)))
+            tk.Label(cell, text=tr("lib.p." + key), bg=C.CARD, fg=C.TEXT3,
+                     font=F(12), anchor="w").pack(anchor="w")
+            v = tk.Label(cell, text="–", bg=C.CARD, fg=C.TEXT, font=F(13),
+                         anchor="w", justify="left", wraplength=P(right_w - 60))
+            v.pack(anchor="w", fill="x")
+            self.lib_p_rows[key] = v
+        self.lib_p_metric = tk.Label(pi, text="", bg=C.CARD, fg=C.TEXT2, font=F(12),
+                                     anchor="w", justify="left", wraplength=P(right_w - 60))
+        self.lib_p_metric.pack(fill="x", pady=(P(G.S1), 0))
+        self.lib_p_note = tk.Label(pi, text="", bg=C.CARD, fg=C.TEXT3, font=F(12),
+                                   anchor="w", justify="left", wraplength=P(right_w - 60))
+        self.lib_p_note.pack(fill="x")
+
+        # ---- 选中详情（表格下方，只留一句结论，其余在右侧面板）
+        self.lib_detail = tk.Label(f, text="", bg=C.BG, fg=C.TEXT2, font=F(12),
+                                   anchor="w", justify="left", wraplength=P(900))
+        self.lib_detail.pack(fill="x", pady=(P(G.S2), 0))
+
+        bar = tk.Frame(f, bg=C.BG)
+        bar.pack(fill="x", pady=(P(G.S2), 0))
+        self.lib_bar = bar
+        # 命令文本在上、按钮在下：窗口较窄时若排成一行，按钮会被挤出右边界，
+        # 且命令本身很长（basalt pull --repo ...），挨着按钮也读不全。
+        self.lib_cmd = tk.Label(bar, text="", bg=C.BG, fg=C.TEXT2, font=F(12, mono=True),
+                                anchor="w", justify="left", wraplength=P(900))
+        self.lib_cmd.pack(fill="x")
+        # 按钮行不占位：没选中/没命令时整行 pack_forget，避免表格下面挂一条空带
+        bl = tk.Frame(bar, bg=C.BG)
+        bl.pack(fill="x", pady=(P(G.S1), 0))
+        self.lib_brow = bl
+        # 三个按钮是同一组并列操作（复制命令 / 在服务器下载 / 查看文档），
+        # 视觉权重必须一致。原来分别是 secondary / primary / plain ——
+        # 三种样式并排，读者会以为只有蓝色那个"是该点的"，而另外两个
+        # 一个像普通按钮、一个像纯文字链接，语义完全乱掉。
+        # 统一成 secondary：这一页的主操作是上面的「刷新」与列表本身，
+        # 底部这行只是选中某个模型后可以做的事，不该抢焦点。
+        self.lib_b_copy = self.btn(bl, tr("lib.copy"), self.lib_copy, "secondary")
+        self.lib_b_copy.pack(side="left")
+        self.lib_b_run = self.btn(bl, tr("lib.run"), self.lib_run, "secondary")
+        self.lib_b_run.pack(side="left", padx=(P(G.S2), 0))
+        self.lib_b_doc = self.btn(bl, tr("lib.openDoc"), self.lib_open_doc, "secondary")
+        self.lib_b_doc.pack(side="left", padx=(P(G.S2), 0))
+
+        # ---- 精确拉取：只做"我知道要下哪个"，不做列表浏览
+        pull = RCard(f)
+        pull.pack(fill="x", pady=(P(G.S3), 0))
+        prow = tk.Frame(pull.inner, bg=C.CARD)
+        prow.pack(fill="x")
+        tk.Label(prow, text=tr("lib.pull"), bg=C.CARD, fg=C.TEXT,
+                 font=F(15, "bold")).pack(side="left")
+        self.lib_pull_in = self.field(prow, placeholder=tr("lib.pullHint"))
+        self.lib_pull_in.pack(side="left", fill="x", expand=True, padx=(P(G.S3), P(G.S2)))
+        self.lib_pull_in.entry.bind("<Return>", lambda _e: self.lib_pull())
+        self.lib_pull_b = self.btn(prow, tr("lib.pullBtn"), self.lib_pull, "primary")
+        self.lib_pull_b.pack(side="left")
+        self.lib_pull_st = tk.Label(pull.inner, text="", bg=C.CARD, fg=C.TEXT3,
+                                    font=F(12), anchor="w")
+        self.lib_pull_st.pack(fill="x", pady=(P(G.S1), 0))
+
+        self._lib_fill()
+        self.lib_scan_local()
+
+    def _lib_host_res(self):
+        """从最近一次状态里取显存与内存总量（GiB）。没有就返回 None。"""
+        hw = (self.M or {}).get("hardware") or {}
+        gpus = hw.get("gpus") or []
+        vram = sum((g.get("mem_total") or 0) for g in gpus) / 1073741824.0
+        ram = (hw.get("ram_total") or 0) / 1073741824.0
+        return (round(vram, 1) or None), (round(ram, 1) or None)
+
+    def lib_scan_local(self):
+        """本机体检：扫描 models_dir 下的 .basalt，记录体积与是否在引擎配置里。"""
+        def work():
+            rows = []
+            d = self.models_dir
+            try:
+                if d and os.path.isdir(d):
+                    for name in sorted(os.listdir(d)):
+                        if not name.lower().endswith(".basalt"):
+                            continue
+                        p = os.path.join(d, name)
+                        try:
+                            stt = os.stat(p)
+                        except OSError:
+                            continue
+                        rows.append({"file": name, "path": p, "size": stt.st_size,
+                                     "alias": model_alias(name)})
+            except Exception as e:
+                self.lq.put(("lines", [{"t": time.time(), "src": "gui", "lvl": "warn",
+                                        "msg": f"scan models failed: {e}"}]))
+            self.lbq.put(("local", rows))
+        threading.Thread(target=work, daemon=True).start()
+
+    def _lib_merge(self):
+        """把本机已装模型与引擎文档清单合并成一张表。
+
+        文档里有的按文档名；本机有但文档没提的（自己下的、改名的）也要出现在表里，
+        否则用户看不到自己装了什么东西 —— 这是"体检"的意义。
+        """
+        vram, ram = self._lib_host_res()
+        local = {model_display(r["file"]): r for r in self.lib_local}
+        # 引擎配置里声明过的 alias 集合，用来判断"已装"还是"装了没登记"
+        cfg_aliases = set()
+        for m in ((getattr(self, "eng_cfg", None) or {}).get("models") or []):
+            cfg_aliases.add(str(m.get("alias") or ""))
+
+        out, seen = [], set()
+        for r in self.lib_rows:
+            name = model_display(r.get("model", ""))
+            seen.add(name)
+            loc = local.get(name)
+            size = parse_size_gib(loc["size"]) if loc else self._lib_doc_size(r)
+            # 未安装的体积是估算值，必须标出来，不能让人当成实测
+            est = bool(size) and not loc
+            verdict, ratio, _ = fit_verdict(size, vram, ram)
+            out.append({"model": name, "local": bool(loc),
+                        "alias": (loc or {}).get("alias") or model_alias(name),
+                        "size": size, "est": est, "fit": verdict, "ratio": ratio,
+                        "arch": r.get("arch", ""), "ctx": r.get("ctx", ""),
+                        "cmd": r.get("cmd", ""), "doc": r.get("doc", "")})
+        # 本机有、文档没有的，补进表里
+        for name, loc in local.items():
+            if name in seen:
+                continue
+            size = parse_size_gib(loc["size"])
+            verdict, ratio, _ = fit_verdict(size, vram, ram)
+            out.append({"model": name, "local": True, "alias": loc["alias"],
+                        "size": size, "fit": verdict, "ratio": ratio,
+                        "arch": "", "ctx": "", "cmd": "", "doc": ""})
+        # 已安装的排前面，其次按能否运行
+        order = {(True, FIT_OK): 0, (True, FIT_TIGHT): 1, (True, FIT_SLOW): 2,
+                 (True, FIT_NO): 3,
+                 (False, FIT_OK): 4, (False, FIT_TIGHT): 5, (False, FIT_SLOW): 6,
+                 (False, FIT_NO): 7}
+        out.sort(key=lambda x: (order.get((x["local"], x["fit"]), 6), x["model"]))
+        self.lib_merged = out
+        if hasattr(self, "lib_hw"):
+            self.lib_hw.configure(text=tr("lib.hwLine", v=vram or "–", r=ram or "–",
+                                          n=len(self.lib_local)))
+
+    def _lib_doc_size(self, r):
+        """从文档清单里取体积（GB）。取不到就按架构名做量级估计。
+
+        文档表格的 Context 列常带 "32.0 GB" 之类的体积；没有时退回按参数量估：
+        参数（B）× 每参字节数。NVFP4 约 0.55 B/param（含嵌入与专家开销）。
+        """
+        txt = " ".join(str(r.get(k, "")) for k in ("ctx", "arch", "cmd"))
+        m = re.search(r"(\d+(?:\.\d+)?)\s*GB", txt, re.I)
+        if m:
+            return float(m.group(1))
+        # 从模型名里读参数量：Qwen3.8-27B → 27；Qwen4-35B-A3B → 35（MoE 按总参算）
+        mm = re.search(r"(\d+(?:\.\d+)?)\s*B(?:-|$|\s)", str(r.get("model", "")), re.I)
+        if mm:
+            params = float(mm.group(1))
+            return round(params * 0.62, 1)      # NVFP4 混合精度经验系数
+        return None
+
+    def lib_refresh(self):
+        if self.lib_fetching:
+            return
+        self.lib_fetching = True
+        self.lib_scan_local()
+        threading.Thread(target=self._lib_fetch, daemon=True).start()
+
+    def _lib_fetch(self):
+        """从引擎文档的 models/index.md 与各模型页抓 HF 下载命令。"""
+        rows = []
+        try:
+            idx = self.up.get_json("/api/docs/read?path=models/index.md", timeout=25).get("content") or ""
+            lines = [l.strip() for l in idx.splitlines()]
+            header = None
+            arch_row, ctx_row, pack_row = {}, {}, {}
+            for l in lines:
+                if not l.startswith("|"):
+                    continue
+                cells = [c.strip().strip("`") for c in l.strip("|").split("|")]
+                if cells and cells[0] == "Architecture id":
+                    arch_row = {i: c.strip() for i, c in enumerate(cells) if i > 0}
+                    if header is None:
+                        header = cells
+                elif cells and cells[0] == "Context":
+                    ctx_row = {i: c.strip() for i, c in enumerate(cells) if i > 0}
+                    if header is None:
+                        header = cells
+                elif cells and cells[0] == "Packs":
+                    pack_row = {i: c.strip() for i, c in enumerate(cells) if i > 0}
+                    if header is None:
+                        header = cells
+                elif header is None and not cells[0].lower().startswith(("---", ":")):
+                    header = cells
+            if header:
+                names = header[1:]
+                for i, name in enumerate(names, 1):
+                    if not name or name.startswith("---"):
+                        continue
+                    key = name.lower().replace(" ", "-").replace(".", "")
+                    page = "models/" + key + ".md"
+                    cmd = ""
+                    try:
+                        c = self.up.get_json("/api/docs/read?path=" + urllib.parse.quote(page),
+                                             timeout=20).get("content") or ""
+                        m = re.search(r"(hf download [^\n`]+)", c)
+                        if m:
+                            cmd = m.group(1).strip()
+                    except Exception:
+                        pass
+                    if not cmd:
+                        # 索引里的 Packs 单元格有默认包名与 HF 仓库，拼出一条规范下载命令
+                        pack = pack_row.get(i, "")
+                        mm = re.search(r"`([^`]+)`", pack)
+                        hf = re.search(r"huggingface\.co/([A-Za-z0-9_.\-]+/[A-Za-z0-9_.\-]+)", pack)
+                        if mm and hf:
+                            pack_name = mm.group(1).strip()
+                            if not pack_name.lower().endswith(".basalt"):
+                                pack_name += ".basalt"
+                            cmd = f"hf download {hf.group(1)} {pack_name} --local-dir models"
+                    rows.append({"model": name, "arch": arch_row.get(i, ""),
+                                 "ctx": ctx_row.get(i, "").split(";")[0][:28],
+                                 "cmd": cmd, "doc": page})
+        except Exception as e:
+            rows = [{"model": tr("lib.failed", e=str(e)), "arch": "", "ctx": "",
+                     "cmd": "", "doc": "", "_err": True}]
+        self.lbq.put(("rows", rows))
+
+    def _lib_done(self, rows):
+        self.lib_fetching = False
+        self.lib_rows = rows
+        self.lib_at = time.time()
+        self._lib_fill()
+
+    def _lib_fill(self):
+        if not hasattr(self, "lib_tv"):
+            return
+        self._lib_merge()
+        for i in self.lib_tv.get_children():
+            self.lib_tv.delete(i)
+        fit_txt = {FIT_OK: tr("lib.fit.ok"), FIT_TIGHT: tr("lib.fit.tight"),
+                   FIT_SLOW: tr("lib.fit.slow"), FIT_NO: tr("lib.fit.no")}
+        # 速度区间要按内存余量下调； ram 在 _lib_merge 里是局部变量，这里取一次
+        _vram_host, _ram_host = self._lib_host_res()
+        for i, r in enumerate(self.lib_merged):
+            tags = []
+            # 只有"不可行"挂红字；其余档位靠文字说明，不整行染色
+            if r.get("fit") == FIT_NO:
+                tags.append(FIT_NO)
+            if r.get("local"):
+                tags.append("installed")
+            # 速度同理：已装模型是实测推算，未装模型只是按参数量估的。
+            # 两种精度放同一列却不区分，用户会把估算当实测来比较。
+            speed = (fit_speed_hint(r.get("ratio"), None,
+                                    (_ram_host - _RAM_FLOOR) if _ram_host else None,
+                                    r.get("size")) if r.get("size") else "")
+            speed_txt = (("~" if (speed and not r.get("local")) else "")
+                         + f"{speed} t/s") if speed else "–"
+            # 体积列只有两种值：本机实测、或按参数量估的。估的一律带 ~，
+            # 免得同一列里"2-"（缺数）与"~21.7 GB"（猜的）混在一起分不清。
+            # 单位写 GiB：文件里是 34,384,266,513 字节，按 1024³ 除得 32.0，
+            # 按 1000³ 除得 34.4 —— 只写 "GB" 会让人以为数字算错了。
+            # 缺数写"未知"而不是破折号：同一行里「适配」已经写的是"未知"，
+            # 两列一个写杠一个写字，读起来像两种不同性质的缺失。
+            sz = tr("lib.unknown")
+            if r.get("size"):
+                sz = ("~" if r.get("est") else "") + f"{r['size']:.1f} GiB"
+            self.lib_tv.insert("", "end", iid=str(i), tags=tuple(tags), values=(
+                r["model"],
+                tr("lib.local.yes") if r.get("local") else tr("lib.local.no"),
+                sz,
+                fit_txt.get(r.get("fit"), tr("lib.fit.unknown")),
+                speed_txt))
+        self.lib_stat.configure(text=tr("lib.updated", t=hms(self.lib_at)) if self.lib_at else "")
+        # 表格高度按行数收：写死 height=11 时只有 9 个模型就空出两行白，
+        # 卡片底下像被截断了一块。上下限控制在 3…14 行，太少显得空、
+        # 太多会把下面的命令与按钮挤出可视区。
+        try:
+            _n = max(3, min(14, len(self.lib_merged)))
+            if int(self.lib_tv.cget("height")) != _n:
+                self.lib_tv.configure(height=_n)
+        except Exception:
+            pass
+        # 默认选中第一行。之前不选，右侧面板就整片显示"—"，用户看到的
+        # 是"一大片空白"—— 明明有内容，只是没被触发。
+        if self.lib_merged and not self.lib_tv.selection():
+            try:
+                self.lib_tv.selection_set("0")
+                self.lib_tv.focus("0")
+            except Exception:
+                pass
+        self._lib_select()
+
+    def _lib_select(self, _e=None):
+        sel = self.lib_tv.selection()
+        merged = getattr(self, "lib_merged", [])
+        r = merged[int(sel[0])] if sel and int(sel[0]) < len(merged) else {}
+        self.lib_cur = r
+        self._lib_panel(r)
+        # 命令在下方单行显示（表格里不放，省宽度）
+        self.lib_cmd.configure(text=r.get("cmd") or (tr("lib.none") if r else ""))
+        # 表格下方只留一句"这对你意味着什么"；明细都在右侧面板里
+        parts = []
+        if r.get("fit"):
+            parts.append(f"{tr('lib.' + r['fit'])} — {tr('lib.' + r['fit'] + '.why')}")
+        if r.get("est"):
+            parts.append(tr("lib.sizeEst"))
+        # 只在有内容时占位：空标签压在表格下面会留一条无解释的空白
+        if parts:
+            self.lib_detail.configure(text=" \u00b7 ".join(parts))
+            self.lib_detail.pack(fill="x", pady=(P(G.S2), 0), before=self.lib_bar)
+        else:
+            self.lib_detail.pack_forget()
+        has_cmd = bool(r.get("cmd"))
+        for w, on in ((self.lib_b_copy, has_cmd), (self.lib_b_run, has_cmd),
+                      (self.lib_b_doc, bool(r.get("doc")))):
+            try:
+                w.set_enabled(on)
+            except Exception:
+                pass
+        # 按钮行整行收起：没有可执行动作时，三个灰按钮只是噪音
+        if has_cmd or r.get("doc"):
+            if not self.lib_brow.winfo_manager():
+                self.lib_brow.pack(fill="x", pady=(P(G.S1), 0))
+        else:
+            self.lib_brow.pack_forget()
+
+    def _lib_panel(self, r):
+        """右侧详情面板：把选中模型的可核事实摊开。
+
+        这些字段本来就都在 self.lib_merged 里（别名、架构、上下文、体积、适配比例），
+        只是原来挤在表格下方一行里、把页面撑长。放右侧既填了那片空白，
+        也让"表格是什么"和"选中项是什么"一左一右各就各位。
+        """
+        if not r:
+            # 空状态不摆一排"—"。把本机实测能力填进去：
+            # 这是本页面唯一能给出的、与"选哪个模型"直接相关的硬数据。
+            self.lib_p_name.configure(text=tr("lib.pickHint"), fg=C.TEXT3)
+            self.lib_p_sub.configure(text=tr("lib.pickSub"))
+            vram, ram = self._lib_host_res()
+            rows = self.lib_p_rows
+            rows["alias"].configure(text=tr("lib.p.hostVram", v=f"{vram:.1f} GiB" if vram else "–"))
+            rows["arch"].configure(text=tr("lib.p.hostRam", v=f"{ram:.1f} GiB" if ram else "–"))
+            n_local = sum(1 for x in (getattr(self, "lib_merged", []) or []) if x.get("local"))
+            rows["ctx"].configure(text=tr("lib.p.hostModels", n=n_local))
+            ok = sum(1 for x in (getattr(self, "lib_merged", []) or []) if x.get("fit") == FIT_OK)
+            rows["size"].configure(text=tr("lib.p.hostFits", n=ok))
+            rows["fit"].configure(text="–")
+            self.lib_p_metric.configure(text=tr("lib.p.hostHint"))
+            self.lib_p_note.configure(text="")
+            return
+        self.lib_p_name.configure(text=r.get("model") or "–", fg=C.TEXT)
+        self.lib_p_sub.configure(
+            text=tr("lib.p.installed") if r.get("local") else tr("lib.p.notInstalled"))
+        rows = self.lib_p_rows
+        rows["alias"].configure(text=r.get("alias") or "–")
+        rows["arch"].configure(text=r.get("arch") or "–")
+        # 这一行的 ctx 是从上游模型文档的表格里原样抄的（如「default 8,192」），
+        # 说的是**该模型文档给的默认值**，不等于本机配置里实际跑的值
+        # （顶栏可能写着 ctx 262144）。不说明会被当成同一个数。
+        _ctx = r.get("ctx") or "–"
+        if _ctx != "–":
+            _ctx = tr("lib.ctxFromDoc", v=_ctx)
+        rows["ctx"].configure(text=_ctx)
+        sz = "–"
+        if r.get("size"):
+            sz = ("~" if r.get("est") else "") + f"{r['size']:.1f} GiB"
+        rows["size"].configure(text=sz)
+        rows["fit"].configure(
+            text={FIT_OK: tr("lib.fit.ok"), FIT_TIGHT: tr("lib.fit.tight"),
+                  FIT_SLOW: tr("lib.fit.slow"), FIT_NO: tr("lib.fit.no")}.get(
+                      r.get("fit"), tr("lib.fit.unknown")))
+        # 适配一行给具体数字：显存能占多少比例、预计多少 tok/s
+        vram, ram = self._lib_host_res()
+        if r.get("fit"):
+            pct = round((r.get("ratio") or 0) * 100)
+            self.lib_p_metric.configure(
+                text=tr("lib.fit.detail", v=vram or "–", r=ram or "–", p=pct,
+                        s=fit_speed_hint(r.get("ratio"), None,
+                                         (ram - _RAM_FLOOR) if ram else None,
+                                         r.get("size"))))
+        else:
+            self.lib_p_metric.configure(text="")
+        note = []
+        if r.get("est"):
+            note.append(tr("lib.sizeEst"))
+        self.lib_p_note.configure(text=" \u00b7 ".join(note))
+
+    def lib_copy(self):
+        cmd = (getattr(self, "lib_cur", {}) or {}).get("cmd") or ""
+        if cmd:
+            self._copy(cmd)
+
+    def lib_run(self):
+        cmd = (getattr(self, "lib_cur", {}) or {}).get("cmd") or ""
+        if not cmd:
+            return
+        # 下载前把适配结论摆出来：装了跑不动，不如先知道
+        cur = getattr(self, "lib_cur", {}) or {}
+        ask = tr("lib.runAsk", cmd=cmd)
+        _why = {FIT_NO: "lib.fit.no.why", FIT_TIGHT: "lib.fit.tight.why",
+                FIT_SLOW: "lib.fit.slow.why"}.get(cur.get("fit"))
+        if _why:
+            ask = tr("lib.delAskVerdict", v=tr(_why)) + "\n\n" + ask
+        if not mb.askyesno(tr("lib.run"), ask):
+            return
+        self._eng_log(tr("lib.runAsk", cmd=cmd))
+        self.lib_pull_st.configure(text=tr("lib.started"), fg=C.TEXT3)
+
+        def go():
+            try:
+                r = subprocess.run(cmd, shell=True, capture_output=True, text=True,
+                                   errors="replace",
+                                   cwd=getattr(self, "eng_engine_dir", None) or None)
+                for line in (r.stdout or "").splitlines()[-200:]:
+                    self._eng_log(line)
+                if r.returncode:
+                    self._eng_log(f"hf download exit {r.returncode}", "warn")
+                    self.lbq.put(("pullmsg", tr("lib.pullFail", e=f"exit {r.returncode}")))
+                else:
+                    self.lbq.put(("pullmsg", tr("lib.started")))
+            except Exception as e:
+                self._eng_log(f"hf download failed: {e}", "error")
+                self.lbq.put(("pullmsg", tr("lib.pullFail", e=str(e))))
+        threading.Thread(target=go, daemon=True).start()
+
+    # ---------- ModelScope 精确拉取 ----------
+    def lib_pull(self):
+        """按仓库名精确拉取：先列文件确认 .basalt 与体积，再走 ModelScope 接口下载。
+
+        不做"市场列表浏览"——basalt 生态里可下载的模型只有零星几个，
+        列表会长期是空的；用户已经知道要下哪个仓库，精确拉取才是真路径。
+        """
+        repo = self.lib_pull_in.entry.get().strip().strip("/")
+        if not repo or "/" not in repo:
+            self.lib_pull_st.configure(text=tr("lib.pullHint"), fg=C.ORANGE_T)
+            return
+        if getattr(self, "lib_pulling", False):
+            return
+        self.lib_pulling = True
+        self.lib_pull_b.set_enabled(False)
+        self.lib_pull_st.configure(text=tr("lib.scanning"), fg=C.TEXT3)
+        threading.Thread(target=self._lib_pull_work, args=(repo,), daemon=True).start()
+
+    def _ms_list_files(self, repo):
+        """列出 ModelScope 仓库里的文件与体积。走官方 REST，不带代理。"""
+        url = (f"https://www.modelscope.cn/api/v1/models/{repo}/repo/files"
+               f"?Revision=master&Recursive=true")
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        with opener.open(urllib.request.Request(url), timeout=30) as r:
+            d = json.loads(r.read().decode("utf-8", "replace"))
+        files = []
+        for it in ((d.get("Data") or {}).get("Files") or []):
+            name = it.get("Path") or it.get("Name") or ""
+            size = it.get("Size") or 0
+            if name.lower().endswith(".basalt"):
+                files.append({"name": name, "size": size})
+        return files
+
+    def _lib_pull_work(self, repo):
+        try:
+            files = self._ms_list_files(repo)
+            if not files:
+                self.lbq.put(("pullmsg", tr("lib.pullNoFile")))
+                return
+            target = files[0]
+            size = parse_size_gib(target["size"])
+            vram, ram = self._lib_host_res()
+            verdict, ratio, _ = fit_verdict(size, vram, ram)
+            self.lbq.put(("pullask", (repo, target, verdict, ratio)))
+        except Exception as e:
+            self.lbq.put(("pullmsg", tr("lib.pullFail", e=str(e))))
+        finally:
+            self.lbq.put(("pullreset", None))
+
+    def _lib_pull_confirm(self, repo, target, verdict, ratio):
+        """在 UI 线程弹确认：体积、适配结论、目标目录一次说清。"""
+        dest = self.models_dir or "models"
+        ask = tr("lib.pullAsk", repo=repo, dir=dest)
+        _why = {FIT_NO: "lib.fit.no.why", FIT_TIGHT: "lib.fit.tight.why",
+                FIT_SLOW: "lib.fit.slow.why"}.get(verdict)
+        if _why:
+            ask += "\n\n" + ("⚠ " if verdict == FIT_NO else "") + tr(_why)
+        ask += f"\n\n{target['name']}  ·  {parse_size_gib(target['size'])} GiB"
+        if not mb.askyesno(tr("lib.pull"), ask):
+            self.lib_pull_st.configure(text="", fg=C.TEXT3)
+            return
+        self.lib_pull_st.configure(text=tr("lib.pullRunning", p=0), fg=C.TEXT3)
+        threading.Thread(target=self._lib_pull_download,
+                         args=(repo, target, dest), daemon=True).start()
+
+    def _lib_pull_download(self, repo, target, dest):
+        """Range 断点续传下载。ModelScope 只认 HTTP Range 头，不认 &Range= 查询参数。"""
+        name = os.path.basename(target["name"])
+        d = dest if os.path.isabs(dest) else os.path.join(
+            getattr(self, "eng_engine_dir", None) or ".", dest)
+        os.makedirs(d, exist_ok=True)
+        out = os.path.join(d, name)
+        total = target["size"]
+        url = (f"https://www.modelscope.cn/api/v1/models/{repo}/repo"
+               f"?Revision=master&FilePath={urllib.parse.quote(target['name'])}")
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        have = os.path.getsize(out) if os.path.exists(out) else 0
+        if have >= total > 0:
+            self.lbq.put(("pullmsg", tr("lib.pullDone", n=name)))
+            self.lq.put(("local", None))
+            return
+        try:
+            while True:
+                req = urllib.request.Request(url)
+                # 必须用请求头，查询参数形式会被忽略并从头全量下载
+                if have:
+                    req.add_header("Range", f"bytes={have}-")
+                with opener.open(req, timeout=60) as r:
+                    mode = "ab" if have and r.status == 206 else "wb"
+                    if mode == "wb":
+                        have = 0
+                    with open(out, mode) as fh:
+                        while True:
+                            chunk = r.read(1 << 20)
+                            if not chunk:
+                                break
+                            fh.write(chunk)
+                            have += len(chunk)
+                            if total:
+                                pct = int(have * 100 / total)
+                                self.lbq.put(("pullpct", pct))
+                if total and have >= total:
+                    break
+                # 服务端没给 Content-Length 时，一次读完即视为完成
+                if not total:
+                    break
+            self.lbq.put(("pullmsg", tr("lib.pullDone", n=name)))
+            self.lbq.put(("scanlocal", None))
+        except Exception as e:
+            self.lbq.put(("pullmsg", tr("lib.pullFail", e=str(e))))
+
+    def _lib_pull_ui(self, kind, data):
+        """lbq 里与拉取相关的消息统一在这里落到界面。"""
+        if kind == "pullmsg":
+            self.lib_pull_st.configure(text=str(data), fg=C.TEXT2)
+            self.lib_pulling = False
+            try:
+                self.lib_pull_b.set_enabled(True)
+            except Exception:
+                pass
+        elif kind == "pullpct":
+            self.lib_pull_st.configure(text=tr("lib.pullRunning", p=data), fg=C.TEXT3)
+        elif kind == "pullask":
+            repo, target, verdict, ratio = data
+            self.lib_pull_confirm(repo, target, verdict, ratio)
+        elif kind == "pullreset":
+            self.lib_pulling = False
+            try:
+                self.lib_pull_b.set_enabled(True)
+            except Exception:
+                pass
+        elif kind == "scanlocal":
+            self.lib_scan_local()
+        elif kind == "local":
+            self.lib_local = data or []
+            if hasattr(self, "lib_tv"):
+                self._lib_fill()
+
+    def lib_open_doc(self):
+        doc = (getattr(self, "lib_cur", {}) or {}).get("doc") or ""
+        if not doc:
+            return
+        self.show("docs")
+        if hasattr(self, "docs_in"):
+            self.docs_in.entry.delete(0, "end")
+            self.docs_in.entry.insert(0, doc)
+        try:
+            self.docs_search()
+        except Exception:
+            pass
+
+    # ---------- 服务页 ----------
+    def _svc_loop(self):
+        """轮询 /v1/status 与 /health：服务状态、并发、上下文、加载进度。"""
+        fails = 0
+        while not self.stop.is_set():
+            # 引擎明确没在跑时不要发请求。对着一个没监听的 127.0.0.1:8080
+            # 连接，Windows 上实测每次要 1.5 s 才失败；三个接口一轮就是 4.5 s，
+            # 而这几个等待都发生在持有 GIL 的 socket 调用附近，主线程的 after
+            # 会被一起拖住 —— 表现就是"刚打开窗口点不动，等几秒才恢复"。
+            if not self._eng_should_poll():
+                self.svc_idle = True
+                self.stop.wait(1.5)
+                continue
+            self.svc_idle = False
+            for kind, path in (("status", "/v1/status"), ("health", "/health"),
+                               ("props", "/props")):
+                try:
+                    self.sq.put((kind, self.up.get_json(path, timeout=12)))
+                    fails = 0
+                except Exception as e:
+                    self.sq.put((kind, {"__error__": str(e)}))
+                    fails += 1
+            hl = self.S_health or {}
+            busy = (bool(hl.get("loading")) or self.eng_busy()
+                    or (self.engine_state == "running" and not self.engine_ready_s))
+            # 连续失败就退避，别把网络故障变成 CPU/GIL 占用
+            if fails >= 3:
+                self.stop.wait(min(15.0, 2.0 * fails))
+            else:
+                self.stop.wait(1.0 if busy else 3.0)
+
+    def _eng_should_poll(self):
+        """该不该向引擎发请求。
+
+        这道闸只用来挡**已知关着**的本机引擎：Windows 上连一个没在监听的
+        本地端口，SYN 要等 1.5 s 才返回"拒绝"，这些调用会把 after 队列拖住。
+        它**不能**用来判断"远端地址值不值得连" —— 客户端模式（引擎在别的
+        机器上）根本没有 engine_proc、engine_state 永远是 idle，早期版本
+        在这里直接 return False，于是所有轮询线程一起沉睡，界面上就是
+        "地址填了、保存了、然后永远连不上"，明明对方引擎是好的。
+        """
+        if self._engine_mine():
+            return True
+        up = (self.up.base or "").lower()
+        if not _is_loopback(up):
+            return True          # 远端/局域网：直接试
+        # 本机地址：只有确实点过停止、或进程已退出之后才停手
+        if self.engine_state in ("idle", "failed", "stopped"):
+            return bool(getattr(self, "_ever_connected", False))
+        return True
+
+    def _page_svc(self):
+        f = self.pages["svc"]
+        cv = tk.Canvas(f, bg=C.BG, highlightthickness=0, width=1, height=1)
+        sb = ttk.Scrollbar(f, orient="vertical", command=cv.yview)
+        cv.configure(yscrollcommand=sb.set)
+        cv.pack(side="left", fill="both", expand=True)
+        sb.pack(side="right", fill="y")
+        inner = tk.Frame(cv, bg=C.BG)
+        win = cv.create_window((0, 0), window=inner, anchor="nw")
+        inner.bind("<Configure>", lambda e: cv.configure(scrollregion=cv.bbox("all")))
+        cv.bind("<Configure>", lambda e: cv.itemconfigure(win, width=e.width))
+        cv.bind("<MouseWheel>", lambda e: cv.yview_scroll(-int(e.delta / 40), "units"))
+
+        def section(title, sub=None):
+            box = RCard(inner)
+            box.pack(fill="x", pady=(0, P(G.S3)))
+            head = tk.Frame(box.inner, bg=C.CARD)
+            head.pack(fill="x", pady=(0, P(G.S2)))
+            tk.Label(head, text=title, bg=C.CARD, fg=C.TEXT, font=F(17, "bold"),
+                     anchor="w").pack(side="left")
+            if sub:
+                tk.Label(head, text=sub, bg=C.CARD, fg=C.TEXT3, font=F(12),
+                         anchor="w").pack(side="left", padx=(P(G.S2), 0))
+            tk.Frame(box.inner, bg=C.SEP, height=1).pack(fill="x", pady=(0, P(G.S3)))
+            return box.inner
+
+        def kv_grid(parent, cols=2):
+            grid = tk.Frame(parent, bg=C.CARD)
+            grid.pack(fill="x")
+            for c in range(cols):
+                grid.grid_columnconfigure(c, weight=1, uniform="kv")
+            return grid
+
+        def kv(parent, r, c, key):
+            cell = tk.Frame(parent, bg=C.CARD)
+            cell.grid(row=r, column=c, sticky="ew", padx=(0, P(G.S3)), pady=(0, P(G.S2)))
+            tk.Label(cell, text=key, bg=C.CARD, fg=C.TEXT2, font=F(12), anchor="w").pack(anchor="w")
+            # 值一律左对齐并允许换行：像"协议"这种 `/v1/chat/completions …`
+            # 的长串如果不给 wraplength，Tk 会按整串的请求宽度把这一列撑宽，
+            # 结果溢出卡片右边界被切掉（sticky="w" 时列宽仍会被子控件撑开）。
+            val = tk.Label(cell, text="–", bg=C.CARD, fg=C.TEXT, font=F(14),
+                           anchor="w", justify="left")
+            val.pack(anchor="w", fill="x")
+            return val
+
+        # 1) 服务状态
+        s1 = section(tr("svc.status"))
+        row = tk.Frame(s1, bg=C.CARD)
+        row.pack(fill="x")
+        self.svc_chip_box = tk.Frame(row, bg=C.CARD)
+        self.svc_chip_box.pack(side="left")
+        self.svc_head = tk.Label(row, text="–", bg=C.CARD, fg=C.TEXT, font=F(20, "bold"), anchor="w")
+        self.svc_head.pack(side="left", padx=(P(G.S2), 0))
+        self.svc_up = tk.Label(row, text="", bg=C.CARD, fg=C.TEXT2, font=F(13), anchor="w")
+        self.svc_up.pack(side="left", padx=(P(G.S3), 0))
+        # 进度行只在**有内容时**才 pack。
+        # 这一行平时是空的（服务就绪、没有加载进度），但仍占着 pady 与行高，
+        # 于是「服务状态」这张只有一行字的卡片底部空出约 55px ——
+        # 看着像内容没加载完。与基准页两张卡片之间那处空档同一个成因。
+        self.svc_prog = tk.Label(s1, text="", bg=C.CARD, fg=C.TEXT2, font=F(13), anchor="w")
+        self.svc_prog_packed = False
+
+        # 2) 运行时
+        s2 = section(tr("svc.runtime"))
+        g2 = kv_grid(s2, 3)
+        self.svc_kv = {
+            "conc": kv(g2, 0, 0, tr("svc.k.conc")),
+            "ctx": kv(g2, 0, 1, tr("svc.k.ctx")),
+            "elastic": kv(g2, 0, 2, tr("svc.k.elastic")),
+            "vision": kv(g2, 1, 0, tr("svc.k.vision")),
+            "struct": kv(g2, 1, 1, tr("svc.k.struct")),
+            "dialects": kv(g2, 1, 2, tr("svc.k.dialects")),
+            "cache": kv(g2, 2, 0, tr("svc.k.cache")),
+            "last": kv(g2, 2, 1, tr("svc.k.last")),
+            "draft": kv(g2, 2, 2, tr("svc.k.draft")),
+        }
+        # 三列等宽的格子，每格的可用宽度 = (卡片内宽 - 两处列间距) / 3。
+        # 值 Label 的 wraplength 跟着这个宽度走，长串换行而不是撑宽列。
+        # 注意：改 wraplength 会让 Label 重新计算请求尺寸，进而再触发一次
+        # <Configure>。必须记住上次的宽度，只有真变了才动手，否则死循环、
+        # 窗口永远出不来。
+        _svc_wrap_last = {"w": -1}
+
+        def _svc_wrap(_e=None):
+            try:
+                w = max(g2.winfo_width(), 240)
+            except Exception:
+                return
+            if w == _svc_wrap_last["w"]:
+                return
+            _svc_wrap_last["w"] = w
+            per = max(int((w - 2 * P(G.S3)) / 3) - 4, 90)
+            for lb in self.svc_kv.values():
+                lb.configure(wraplength=per)
+        g2.bind("<Configure>", _svc_wrap)
+
+        # 3) 今日 API
+        s3 = section(tr("svc.today"))
+        g3 = kv_grid(s3, 3)
+        self.svc_today = {
+            "requests": kv(g3, 0, 0, tr("svc.requests")),
+            "success": kv(g3, 0, 1, tr("svc.success")),
+            "failed": kv(g3, 0, 2, tr("svc.failed")),
+            "in": kv(g3, 1, 0, tr("svc.tokensIn")),
+            "out": kv(g3, 1, 1, tr("svc.tokensOut")),
+            "speed": kv(g3, 1, 2, tr("svc.avgSpeed")),
+        }
+        self.svc_today_note = tk.Label(s3, text="", bg=C.CARD, fg=C.TEXT3, font=F(12), anchor="w")
+        self.svc_today_note.pack(fill="x", pady=(P(G.S2), 0))
+
+        # 4) 接入指南
+        s4 = section(tr("svc.connect"))
+        self.svc_urls = {}
+        for name, path in (("OpenAI", "/v1"), ("Anthropic", "/v1/messages"),
+                           ("Responses", "/v1/responses")):
+            r = tk.Frame(s4, bg=C.CARD)
+            r.pack(fill="x", pady=(0, P(G.S2)))
+            tk.Label(r, text=name, bg=C.CARD, fg=C.TEXT2, font=F(13), width=11,
+                     anchor="w").pack(side="left")
+            val = tk.Label(r, text="", bg=C.CARD, fg=C.TEXT, font=F(13, mono=True), anchor="w")
+            val.pack(side="left", fill="x", expand=True)
+            self.btn(r, tr("svc.copy"),
+                     lambda p=path: self._copy(self.up.base + p), "plain").pack(side="right")
+            self.svc_urls[name] = val
+        keyrow = tk.Frame(s4, bg=C.CARD)
+        keyrow.pack(fill="x", pady=(P(G.S2), 0))
+        tk.Label(keyrow, text="API key", bg=C.CARD, fg=C.TEXT2, font=F(13), width=11,
+                 anchor="w").pack(side="left")
+        self.svc_key = tk.Label(keyrow, text="–", bg=C.CARD, fg=C.TEXT, font=F(13), anchor="w")
+        self.svc_key.pack(side="left")
+        self.svc_curl = tk.Label(s4, text="", bg=C.CARD, fg=C.TEXT3, font=F(12, mono=True),
+                                 anchor="w", justify="left", wraplength=P(820))
+        self.svc_curl.pack(fill="x", pady=(P(G.S2), 0))
+
+        # 5) 引擎进程
+        s5 = section(tr("svc.engine"))
+        self.svc_eng = tk.Label(s5, text="", bg=C.CARD, fg=C.TEXT2, font=F(13), anchor="w",
+                                justify="left", wraplength=P(820))
+        self.svc_eng.pack(fill="x")
+        erow = tk.Frame(s5, bg=C.CARD)
+        erow.pack(fill="x", pady=(P(G.S2), 0))
+        if self.engine_cmd:
+            self.btn(erow, tr("btn.engineStart"), self.engine_start, "secondary").pack(side="left")
+            self.btn(erow, tr("btn.engineStop"), self.engine_stop, "danger").pack(
+                side="left", padx=(P(G.S2), 0))
+        self._svc_refresh()
+
+    def _copy(self, text):
+        try:
+            self.root.clipboard_clear()
+            self.root.clipboard_append(text)
+            self.stline.configure(text=tr("svc.copied") + " · " + text)
+        except Exception:
+            pass
+
+    def _svc_has_any(self):
+        """启动器是否记录过任何请求（不限今天）。用来区分"今天还没有请求"
+        与"一次都还没发过请求"，两者的下一步完全不同。"""
+        return bool(self.mon)
+
+    def _svc_today_stats(self):
+        """从 monitor 记录聚合今日（本地零点起）统计。"""
+        lt = time.localtime()
+        midnight = time.mktime((lt.tm_year, lt.tm_mon, lt.tm_mday, 0, 0, 0, 0, 0, -1))
+        rows = [r for r in (self.mon or []) if (r.get("started_at") or 0) >= midnight]
+        if not rows:
+            return None
+        ok = [r for r in rows if not r.get("error")
+              and (r.get("http_status") or 200) < 400
+              and r.get("state") in ("completed", "done", "finished")]
+        bad = [r for r in rows if r.get("error") or (r.get("http_status") or 0) >= 400]
+        tin = sum(((r.get("usage") or {}).get("prompt_tokens") or 0) for r in rows)
+        tout = sum(((r.get("usage") or {}).get("completion_tokens") or 0) for r in rows)
+        speeds = [((r.get("timings") or {}).get("predicted_per_second") or 0) for r in ok]
+        speeds = [s for s in speeds if s > 0]
+        ttfts = sorted((r.get("first_token_s") or 0) for r in ok if r.get("first_token_s"))
+        p50 = ttfts[len(ttfts) // 2] if ttfts else 0
+        return {
+            "n": len(rows), "ok": len(ok), "bad": len(bad),
+            "rate": (len(ok) / len(rows) * 100) if rows else 0,
+            "in": tin, "out": tout,
+            "speed": (sum(speeds) / len(speeds)) if speeds else 0,
+            "ttft": p50,
+        }
+
+    def _svc_refresh(self):
+        if not hasattr(self, "svc_head"):
+            return
+        st, hl = self.S_status or {}, self.S_health or {}
+        live = ((self.M or {}).get("live") or {})
+        # /health 与启动器缓存都可能滞后（实测卸载后仍报 loaded=true）。
+        # 全 App 关于"权重在不在"只有一个判定：_weights_in()。
+        loaded = self._weights_in()
+        loading = st.get("loading", hl.get("loading"))
+        asleep = st.get("asleep")
+        pct = hl.get("percent")
+
+        # 状态胶囊
+        for w in self.svc_chip_box.winfo_children():
+            w.destroy()
+        if loading:
+            col, word = C.ORANGE_T, tr("top.loading")
+        elif asleep:
+            col, word = C.PURPLE_T, tr("svc.asleep")
+        elif loaded:
+            col, word = C.GREEN_T, tr("svc.ready")
+        else:
+            col, word = C.GRAY, tr("svc.unloaded")
+        Chip(self.svc_chip_box, word, col).pack(side="left")
+
+        model = model_display(st.get("model") or hl.get("model")) or tr("top.nomodel")
+        self.svc_head.configure(text=f"{model}  ·  {st.get('engine') or '–'}")
+        up_s = st.get("uptime_s")
+        self.svc_up.configure(text=tr("svc.uptime", t=dur(up_s)) if up_s else "")
+
+        # 进度：加载百分比，或读取提示词的实时进度。
+        # 空字符串时把这一行拆掉（pack_forget），不要留一条空高度 ——
+        # 详见 _page_svc 里 svc_prog_packed 的说明。
+        _prog_txt = ""
+        if loading and pct is not None:
+            _prog_txt = tr("svc.loading", p=round(pct))
+        elif live.get("state") == "reading" or live.get("phase") == "prefill":
+            pt = live.get("prompt_tokens") or 0
+            ctx = st.get("cache_max_tokens") or hl.get("max_context") or 0
+            pct2 = (pt / ctx * 100) if ctx else 0
+            _prog_txt = (f"{tr('svc.reading')}  {kt(pt)}"
+                         + (f" / {kt(ctx)}  ({pct2:.0f}%)" if ctx else ""))
+        elif live.get("state") == "generating":
+            _prog_txt = (f"{tr('top.generating')}  {num(live.get('tok_s'), 1)} tok/s  ·  "
+                         f"{kt(live.get('generated') or 0)} tok  ·  {num(live.get('elapsed_s'), 1)} s")
+        self.svc_prog.configure(text=_prog_txt)
+        if _prog_txt and not self.svc_prog_packed:
+            self.svc_prog.pack(fill="x", pady=(P(G.S2), 0))
+            self.svc_prog_packed = True
+        elif not _prog_txt and self.svc_prog_packed:
+            self.svc_prog.pack_forget()
+            self.svc_prog_packed = False
+
+        con = st.get("concurrency") or {}
+        # serving 缺失时原本会印出 "0 / –" —— 一个带破折号的分母。
+        # 分母未知就只报"在跑几个"，不硬凑成分数形式。
+        _srv = con.get("serving")
+        self.svc_kv["conc"].configure(
+            text=((f"{con.get('running', 0)} / {_srv}" if _srv
+                   else tr("svc.concOnly", n=con.get("running", 0)))
+                  + f"  ·  {tr('svc.queued')} {con.get('queued', 0)}"
+                  + f"  ·  {tr('svc.preempted')} {con.get('preempted', 0)}"))
+        # "运行时"这一组的语义是"此刻引擎在怎么跑"，所以必须先有引擎在跑。
+        # 之前直接取 /health 的 context/last_timings —— 那两个字段在卸载后
+        # 依旧是配置值（256k、3250 tok/s），于是页面上同时出现
+        # 「未加载模型」和「读 3250 tok/s」，读起来像在撒谎。
+        ND = tr("svc.notLoaded")
+        ctx = st.get("context") or {}
+        # 「上下文」这一项原来写 native / max_positions，而引擎这两个字段
+        # 都是 262144 —— 那是**容量**，不是"现在用了多少"。屏幕上读成
+        # 「256k（max 256k）」，等于什么信息都没给。
+        # 现在报 per-slot 的 ctx_used 合计 / 每槽容量。
+        # 注意 ctx_used 的语义：它是**KV 缓存里还占着的上下文长度**，
+        # 空闲槽位不清零（实测 idle 状态下仍是 111446）。所以这个数
+        # 读作"缓存占用"而不是"正在处理多少 token"，标签也照此写。
+        _slots = (self.M or {}).get("slots") or []
+        _used = sum((s.get("ctx_used") or 0) for s in _slots) if _slots else None
+        if _used is None:
+            _used = ((self.M or {}).get("live") or {}).get("prompt_tokens")
+        # 分母必须能兜住"引擎没上报容量"：之前直接取 st["context"]["native"]，
+        # 引擎这一版没有 st.context 时它等于 0，页面就印出 "109k / 0" ——
+        # 一个分母为零的分数，读起来像程序算错了。
+        # 取不到容量时只报占用、不写分数（"109k（容量未上报）"）。
+        _cap = ctx.get("native") or st.get("cache_max_tokens") or hl.get("max_context") or 0
+        if not loaded:
+            _ctx_txt = ND
+        elif _used and _cap:
+            _ctx_txt = f"{kt(_used)} / {kt(_cap)} · {round(_used / _cap * 100)}%"
+        elif _used:
+            _ctx_txt = tr("svc.ctxNoCap", n=kt(_used))
+        elif _cap:
+            _ctx_txt = f"— / {kt(_cap)}"
+        else:
+            _ctx_txt = "–"
+        self.svc_kv["ctx"].configure(text=_ctx_txt)
+        # 这两项同理：字段缺失时报 "–"，不报 0 —— 0 是一个具体的数值，
+        # 会让人以为"上限被设成了 0"，而实际只是引擎没给这一项。
+        _el = ctx.get("elastic_kv_ceiling")
+        self.svc_kv["elastic"].configure(
+            text=(kt(_el) if (loaded and _el) else ("–" if loaded else ND)))
+        vis = st.get("vision") or {}
+        self.svc_kv["vision"].configure(
+            text=(tr("svc.enabled") if vis.get("enabled") else tr("svc.disabled")) +
+                 (tr("svc.availParen", v=tr("svc.available"))
+                  if vis.get("available") else ""))
+        so = st.get("structured_output") or {}
+        self.svc_kv["struct"].configure(
+            text=f"{so.get('method') or '–'}" +
+                 (f"  ·  {tr('svc.constrained')}" if so.get("constrained_decoding") else ""))
+        self.svc_kv["dialects"].configure(text="  ".join(st.get("dialects") or []) or "–")
+        _cm = st.get("cache_max_tokens")
+        self.svc_kv["cache"].configure(
+            text=(kt(_cm) if (loaded and _cm) else ("–" if loaded else ND)))
+        lt = st.get("last_timings") or {}
+        self.svc_kv["last"].configure(
+            text=(f"{tr('svc.read')} {num(lt.get('prompt_per_second'), 0)} tok/s  ·  "
+                  f"{tr('svc.write')} {num(lt.get('predicted_per_second'), 1)} tok/s")
+            if loaded else ND)
+        dn, da = lt.get("draft_n") or 0, lt.get("draft_n_accepted") or 0
+        self.svc_kv["draft"].configure(
+            text=(f"{round(da / dn * 100)}%  ({da}/{dn})" if (loaded and dn) else ("–" if loaded else ND)))
+
+        # 今日统计
+        t = self._svc_today_stats()
+        if t:
+            self.svc_today["requests"].configure(text=str(t["n"]))
+            self.svc_today["success"].configure(text=f"{t['rate']:.0f}%")
+            self.svc_today["failed"].configure(text=str(t["bad"]))
+            self.svc_today["in"].configure(text=kt(t["in"]))
+            self.svc_today["out"].configure(text=kt(t["out"]))
+            self.svc_today["speed"].configure(text=f"{t['speed']:.1f} tok/s")
+            # 这六格是**今日累计**，与"模型现在能不能用"无关：卸载后它们照常显示
+            # 之前跑出来的 47.9 tok/s，紧邻的「运行时」却是一排「未加载」。
+            # 加一句说明把两块的语义分开，否则读成"卸了还在跑"。
+            self.svc_today_note.configure(
+                text=f"{tr('svc.ttft')}  {t['ttft']:.2f} s" +
+                     ("" if loaded else "   ·   " + tr("svc.todayHist")))
+        else:
+            # 六个格子全是 "–" 会让人以为是坏了。说清楚是"暂无请求记录"，
+            # 并给出下一步该干什么 —— 空状态必须带出路。
+            for k in self.svc_today:
+                self.svc_today[k].configure(text="–")
+            # 空状态的引导语必须跟着**真实状态**走：未加载时说"引擎已就绪"
+            # 会让用户直接去对话页发消息，然后收到 503。
+            if not loaded:
+                self.svc_today_note.configure(text=tr("svc.noDataUnloaded"))
+            else:
+                self.svc_today_note.configure(
+                    text=tr("svc.noDataHint") if not self._svc_has_any() else tr("svc.noData"))
+
+        # 接入指南
+        for name, path in (("OpenAI", "/v1"), ("Anthropic", "/v1/messages"),
+                           ("Responses", "/v1/responses")):
+            self.svc_urls[name].configure(text=self.up.base + path)
+        has_key = bool(self.settings.get("api_key")) or bool(hl.get("api_key"))
+        self.svc_key.configure(text=tr("svc.apiKeySet") if has_key else tr("svc.apiKeyUnset"))
+        self.svc_curl.configure(
+            text=f"{tr('svc.example')}:  curl {self.up.base}/v1/chat/completions "
+                 f"-H 'Content-Type: application/json' -d '{{\"model\":\"{model}\",\"messages\":[{{\"role\":\"user\",\"content\":\"hi\"}}]}}'")
+
+        # 引擎进程
+        if self.engine_cmd:
+            state = tr("svc.st." + (self.engine_state if self.engine_state in
+                                    ("idle", "starting", "running", "stopping", "failed")
+                                    else "idle"))
+            self.svc_eng.configure(text=f"{self.engine_cmd}\n{tr('svc.stateSep', v=state)}"
+                                        + (f"  ·  PID {self.engine_proc.pid}" if self.engine_alive() else ""))
+        else:
+            self.svc_eng.configure(text=tr("svc.noCmd") + "\n" + tr("svc.localOnly"))
+
+    # ---------- 引擎页（仅本机/服务器模式） ----------
+    @staticmethod
+    def _strip_json_comments(text):
+        """basalt_config.json 允许 // 注释，json.loads 不认，先剥掉。"""
+        out, i, n = [], 0, len(text)
+        in_str = False
+        while i < n:
+            c = text[i]
+            if in_str:
+                out.append(c)
+                if c == "\\" and i + 1 < n:
+                    out.append(text[i + 1])
+                    i += 2
+                    continue
+                if c == '"':
+                    in_str = False
+                i += 1
+                continue
+            if c == '"':
+                in_str = True
+                out.append(c)
+                i += 1
+                continue
+            if c == "/" and i + 1 < n and text[i + 1] == "/":
+                while i < n and text[i] != "\n":
+                    i += 1
+                continue
+            out.append(c)
+            i += 1
+        return "".join(out)
+
+    @staticmethod
+    def _newest_engine_bin(root):
+        """在 root 下找 basalt-v<ver>-*/bin/basalt.exe，取版本号最大的那个。
+
+        同一台机器升级后旧版本目录通常不会删，随便挑一个会让引擎跑成旧版。
+        """
+        try:
+            vers = [d for d in os.listdir(root)
+                    if d.lower().startswith("basalt-v")
+                    and os.path.isdir(os.path.join(root, d))]
+        except Exception:
+            return ""
+        vers.sort(key=lambda s: [int(x) if x.isdigit() else 0
+                                 for x in re.findall(r"\d+", s)], reverse=True)
+        for d in vers:
+            p = os.path.join(root, d, "bin", "basalt.exe")
+            if os.path.isfile(p):
+                return p
+        return ""
+
+    def eng_engine_root(self):
+        """引擎根目录（含 docs/、serve/、bin/、.venv/ 的那一层）。找不到返回 ""。
+
+        引擎页可能一次都没打开过，eng_engine_dir 还是空的 —— 此时用 eng_detect()
+        现场探一遍（只是几次 isdir，很便宜），否则文档页会永远读不到目录、
+        一直停在"正在读取文档目录…"。
+        """
+        for cand in (getattr(self, "eng_engine_dir", "") or "",
+                     self.engine_cwd or ""):
+            if cand and os.path.isdir(os.path.join(cand, "docs")):
+                return cand
+        try:
+            _, d, _ = self.eng_detect()
+        except Exception:
+            return ""
+        if d and os.path.isdir(os.path.join(d, "docs")):
+            self.eng_engine_dir = d      # 记下来，下次不再探
+            return d
+        return ""
+
+    def eng_detect(self):
+        """找配置文件与引擎可执行文件。返回 (cfg_path, engine_dir, exe_path)。"""
+        cands = []
+        for base in (self.engine_cwd, os.path.dirname(self.engine_config) if self.engine_config else "",
+                     APP_HOME, os.getcwd()):
+            if base and base not in cands:
+                cands.append(base)
+        cfg = self.engine_config if self.engine_config and os.path.isfile(self.engine_config) else None
+        if not cfg:
+            for base in cands:
+                for name in ("basalt_config.json", "config.json"):
+                    p = os.path.join(base, name)
+                    if os.path.isfile(p):
+                        cfg = p
+                        break
+                if cfg:
+                    break
+        cfg_dir = os.path.dirname(cfg) if cfg else (self.engine_cwd or APP_HOME)
+        # 引擎二进制有三种常见落位，必须按顺序全试：
+        #   1. 配置同目录的 bin\basalt.exe（配置就放在引擎根里）
+        #   2. 配置同目录的 basalt-v<ver>-windows-x64\bin\basalt.exe
+        #      ——开发机上就是这种：配置在引擎根目录，二进制在 basalt-v0.7.x-windows-x64\
+        #      旧代码只试第 1、3 种，所以 eng_exe 恒为 None，自动推导的启动命令
+        #      也就恒不存在，只能靠 engine_cmd 指向的 bat，而那个 bat 是坏的。
+        #   3. 配置同目录直接放 basalt.exe
+        exe = ""
+        for p in (os.path.join(cfg_dir, "bin", "basalt.exe"),
+                  self._newest_engine_bin(cfg_dir),
+                  os.path.join(cfg_dir, "basalt.exe"),
+                  os.path.join(cfg_dir, "bin", "basalt")):
+            if p and os.path.isfile(p):
+                exe = p
+                break
+        # engine_dir 语义是「引擎根目录」（含 bin\ 与 .venv\ 的那层），
+        # 不是配置所在目录。venv python 与模型相对路径都靠它推。
+        engine_dir = os.path.dirname(os.path.dirname(exe)) if exe else cfg_dir
+        return cfg, engine_dir, exe
+
+    def eng_load(self):
+        """读配置文件到 self.eng_cfg。"""
+        cfg, engine_dir, exe = self.eng_detect()
+        self.eng_cfg_path = cfg
+        self.eng_engine_dir = engine_dir
+        self.eng_exe = exe
+        self.eng_cfg_err = ""
+        if not cfg:
+            self.eng_cfg = None
+            self.eng_cfg_err = tr("eng.cfgMissing")
+            return
+        try:
+            with open(cfg, encoding="utf-8") as f:
+                raw = f.read()
+            self.eng_cfg = json.loads(self._strip_json_comments(raw))
+            if not isinstance(self.eng_cfg, dict):
+                raise ValueError("not an object")
+        except Exception as e:
+            self.eng_cfg = None
+            self.eng_cfg_err = f"{tr('eng.cfgBad')}: {e}"
+
+    def eng_save(self):
+        """原子写入配置文件，并留一份 .bak。"""
+        if not self.eng_cfg_path or self.eng_cfg is None:
+            return False
+        try:
+            if os.path.isfile(self.eng_cfg_path):
+                with open(self.eng_cfg_path, "rb") as f:
+                    with open(self.eng_cfg_path + ".bak", "wb") as g:
+                        g.write(f.read())
+            tmp = self.eng_cfg_path + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(self.eng_cfg, f, ensure_ascii=False, indent=2)
+            os.replace(tmp, self.eng_cfg_path)
+            self._eng_log(tr("eng.cfgSaved", p=self.eng_cfg_path))
+            return True
+        except Exception as e:
+            self._eng_log(tr("eng.cfgSaveErr", e=str(e)), "error")
+            return False
+
+    def eng_scan_models(self):
+        """扫描配置文件目录与 models/ 下的 .basalt 文件。"""
+        files = []
+        base = self.eng_engine_dir or ""
+        if not base:
+            self.eng_files = []
+            return
+        dirs = [base, os.path.join(base, "models")]
+        if self.models_dir:
+            dirs.insert(0, self.models_dir)
+        seen = set()
+        for d in dirs:
+            if not os.path.isdir(d):
+                continue
+            try:
+                for name in os.listdir(d):
+                    if not name.lower().endswith(".basalt"):
+                        continue
+                    p = os.path.join(d, name)
+                    if p in seen or not os.path.isfile(p):
+                        continue
+                    seen.add(p)
+                    files.append({"path": p, "name": name,
+                                  "size": os.path.getsize(p),
+                                  "rel": os.path.relpath(p, base).replace("\\", "/")})
+            except Exception:
+                pass
+        self.eng_files = sorted(files, key=lambda x: x["name"].lower())
+
+    # 只有这些名字才允许被「停止引擎」结束。占端口的可能是任意系统服务
+    # （例如 svchost.exe），误杀会让整台服务器出问题。
+    _ENGINE_PROC_NAMES = ("basalt", "basalt-server", "basalt-server.exe")
+
+    @classmethod
+    def _looks_like_engine(cls, name):
+        n = (name or "").strip().strip('"').lower()
+        if not n:
+            return False
+        base = os.path.splitext(os.path.basename(n))[0]
+        return any(base == k.lower() or base.startswith(k.lower() + "-")
+                   for k in cls._ENGINE_PROC_NAMES)
+
+    def _listen_pid_by_port(self, port):
+        """用 iphlpapi 的 GetExtendedTcpTable 直接查监听 PID，不调外部命令。
+
+        为什么不用 netstat：PyInstaller 的 windowed 包里，子进程的 stdout
+        管道偶尔拿不到内容（同一份代码在源码运行时正常、打包后就解析不到），
+        表现成"引擎明明在跑却说没检测到"。直接问 Windows 要 TCP 表最稳，
+        不依赖控制台、不依赖代码页、也不受 subprocess 环境影响。
+        """
+        try:
+            import socket as _s
+            AF_INET, AF_INET6 = 2, 23
+            TCP_TABLE_OWNER_PID_LISTENER = 3
+            rows = {}
+            for af in (AF_INET, AF_INET6):
+                size = ctypes.c_ulong(0)
+                # 先拿所需缓冲区大小
+                ctypes.windll.iphlpapi.GetExtendedTcpTable(
+                    None, ctypes.byref(size), False, af,
+                    TCP_TABLE_OWNER_PID_LISTENER, 0)
+                if size.value == 0:
+                    continue
+                buf = ctypes.create_string_buffer(size.value)
+                ret = ctypes.windll.iphlpapi.GetExtendedTcpTable(
+                    buf, ctypes.byref(size), False, af,
+                    TCP_TABLE_OWNER_PID_LISTENER, 0)
+                if ret != 0:
+                    continue
+                n = ctypes.cast(buf, ctypes.POINTER(ctypes.c_ulong))[0]
+                # 每个 MIB_TCPROW_OWNER_PID 是 6 个 DWORD（24 字节），
+                # IPv6 版本是 7 个 DWORD（28 字节）
+                stride = 24 if af == AF_INET else 28
+                base = ctypes.addressof(buf) + 4
+                for i in range(n):
+                    off = base + i * stride
+                    if af == AF_INET:
+                        # dwLocalAddr(4) dwLocalPort(4) dwRemoteAddr(4)
+                        # dwRemotePort(4) dwState(4) dwOwningPid(4)
+                        lport = ctypes.cast(off + 8, ctypes.POINTER(ctypes.c_ulong))[0]
+                        pid = ctypes.cast(off + 20, ctypes.POINTER(ctypes.c_ulong))[0]
+                    else:
+                        # dwLocalAddr(16) dwLocalScopeId(4) dwLocalPort(4) ...
+                        lport = ctypes.cast(off + 20, ctypes.POINTER(ctypes.c_ulong))[0]
+                        pid = ctypes.cast(off + 24, ctypes.POINTER(ctypes.c_ulong))[0]
+                    # 端口是网络字节序，取低 16 位后反字节序
+                    p = _s.ntohs(lport & 0xFFFF)
+                    if p == port and pid:
+                        rows[pid] = p
+            return next(iter(rows), None)
+        except Exception:
+            return None
+
+    def _proc_name_by_pid(self, pid):
+        """按 PID 取进程名（tasklist 失败时的兜底，用 Win32 API 直查）。"""
+        try:
+            PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+            h = ctypes.windll.kernel32.OpenProcess(
+                PROCESS_QUERY_LIMITED_INFORMATION, False, int(pid))
+            if not h:
+                return ""
+            try:
+                buf = ctypes.create_unicode_buffer(1024)
+                size = ctypes.c_ulong(1024)
+                if ctypes.windll.kernel32.QueryFullProcessImageNameW(
+                        h, 0, buf, ctypes.byref(size)):
+                    return os.path.basename(buf.value)
+            finally:
+                ctypes.windll.kernel32.CloseHandle(h)
+        except Exception:
+            pass
+        return ""
+
+    def eng_port_pid(self, fresh=False):
+        """按监听端口找进程（Windows 用 netstat）。
+
+        返回 dict 含 pid / name / port / is_engine。端口必须精确匹配，
+        不用子串（":1" 会误匹配 ":18080"）。非引擎进程也会返回，但
+        is_engine=False，界面只提示、不会结束它。
+
+        fresh=True：跳过缓存。界面刷新必须用，否则「停止引擎 → 立刻
+        重新探测」会读到停止前的旧结果，看起来像引擎还在。
+        """
+        if sys.platform != "win32":
+            return None
+        try:
+            port = urllib.parse.urlparse(self.up.base).port or 8080
+        except Exception:
+            port = 8080
+        now = time.time()
+        cached = getattr(self, "_port_pid_cache", None)
+        if not fresh and cached and cached[0] == port and now - cached[1] < 2.0:
+            return cached[2]
+        needle = f":{port}"
+
+        # 首选：直接问 Windows 要监听 PID（不依赖 netstat 子进程）
+        api_pid = self._listen_pid_by_port(port)
+        if api_pid:
+            name = ""
+            try:
+                r = subprocess.run(["tasklist", "/FI", f"PID eq {api_pid}", "/FO", "CSV", "/NH"],
+                                   capture_output=True, timeout=8,
+                                   creationflags=(0x08000000 if sys.platform == "win32" else 0))
+                raw = r.stdout
+                txt = raw.decode("gbk", "replace") if isinstance(raw, bytes) else (raw or "")
+                name = txt.strip().split(",")[0].strip('"')
+            except Exception:
+                pass
+            if not name:
+                name = self._proc_name_by_pid(api_pid)
+            result = {"pid": api_pid, "name": name, "port": port,
+                      "is_engine": self._port_confirms_engine(port, name)}
+            self._port_pid_cache = (port, now, result)
+            return result
+
+        try:
+            # 兜底：netstat。显式给 encoding，避免 windowed 包下默认编码退化。
+            raw = subprocess.run(["netstat", "-ano"], capture_output=True, timeout=10,
+                                 creationflags=(0x08000000 if sys.platform == "win32" else 0)).stdout
+            out = raw.decode("gbk", "replace") if isinstance(raw, bytes) else (raw or "")
+        except Exception:
+            self._port_pid_cache = (port, now, None)
+            return None
+        # 探活是否给足超时：只有在后台线程里才等得起 3 秒。
+        # 界面线程上探活必须极短，否则切页面会卡（网络慢时尤其明显）。
+        sync_probe = threading.current_thread() is not threading.main_thread()
+        for line in out.splitlines():
+            parts = line.split()
+            up = line.upper()
+            if len(parts) < 5:
+                continue
+            # netstat -ano: Proto / Local Address / Foreign Address / State / PID
+            local = parts[1]
+            if not local.endswith(needle):
+                continue
+            if not parts[-1].isdigit():
+                continue
+            # 判断"在监听"：优先看 LISTENING 字样；若状态列被本地化/编码弄坏，
+            # 退而看对端地址是否为通配 0.0.0.0:0 / [::]:0 —— 只有监听态没有
+            # 对端，ESTABLISHED 一定带着具体对端端口。
+            foreign = parts[2]
+            is_listen = ("LISTENING" in up
+                         or foreign in ("0.0.0.0:0", "[::]:0", "*:*"))
+            if not is_listen:
+                continue
+            pid = int(parts[-1])
+            name = ""
+            try:
+                r = subprocess.run(["tasklist", "/FI", f"PID eq {pid}", "/FO", "CSV", "/NH"],
+                                   capture_output=True, timeout=8,
+                                   creationflags=(0x08000000 if sys.platform == "win32" else 0))
+                raw = r.stdout
+                txt = raw.decode("gbk", "replace") if isinstance(raw, bytes) else (raw or "")
+                name = txt.strip().split(",")[0].strip('"')
+            except Exception:
+                pass
+            result = {"pid": pid, "name": name, "port": port,
+                      "is_engine": self._port_confirms_engine(port, name, sync=sync_probe)}
+            self._port_pid_cache = (port, now, result)
+            return result
+        self._port_pid_cache = (port, now, None)
+        return None
+
+    def _port_confirms_engine(self, port, name, sync=True):
+        """端口归属判定：进程名像引擎，或该端口确实在讲 basalt 的协议。
+
+        为什么不能只看进程名：本机部署里 8080 实际由 .venv 的 python.exe 持有
+        （basalt.exe 只是宿主进程，推理跑在 python 子进程里），只认 basalt*
+        会让界面在引擎正常服务时显示"没有检测到引擎进程"。
+
+        为什么也不能只看 python：把通用解释器一律当引擎，点「停止」就会杀掉
+        用户自己的其他 Python 程序。所以 python 必须再过一道端口探活 ——
+        只有该端口回出 basalt 的健康检查，才认定它是引擎。
+
+        sync=False：探活用较短超时。界面切换页面时会调这个方法，不能为了
+        判进程名把整个界面卡住 3 秒；但也不能太短——首次连接要建 TCP、
+        读 URL，0.6 秒在机器忙（加载模型时 CPU 全占）会直接超时，
+        结果就是"引擎明明在跑却说没检测到"。
+        """
+        if self._looks_like_engine(name):
+            return True
+        base = os.path.splitext(os.path.basename((name or "").strip('"')))[0].lower()
+        if base not in ("python", "python3", "pythonw"):
+            return False
+        try:
+            d = self.up.get_json("/health", timeout=(3 if sync else 1.5))
+        except urllib.error.HTTPError as e:
+            # 401/403：端口后面确实有个要鉴权的 HTTP 服务（引擎开了 --api-key
+            # 而这里 key 没配/配错时就是这样）。这也算"是引擎"，否则会误报
+            # "没有检测到引擎进程"，让用户去点「启动」撞端口。
+            return e.code in (401, 403)
+        except Exception:
+            return False
+        # basalt 的 /health 回 {"status": ...}；别的 python 服务即使占了 8080
+        # 也极难恰好回出这个结构
+        return isinstance(d, dict) and ("status" in d or "service" in d)
+
+    def _eng_log(self, msg, lvl="info"):
+        self.lq.put(("lines", [{"t": time.time(), "src": "proc", "lvl": lvl, "msg": msg}]))
+
+    def _engine_root_pid(self, pid, max_up=5):
+        """从监听 8080 的进程往上爬，返回最外层的引擎根进程 PID。
+
+        判断"还是引擎"用名字：basalt*.exe 与 python*.exe（venv 里的解释器）。
+        爬到一个不是引擎的进程（比如 explorer.exe、启动器自己）就停，
+        避免误把别人的父进程拖进 taskkill 的树里。
+        """
+        if sys.platform != "win32" or not pid:
+            return pid
+        try:
+            out = subprocess.run(
+                ["powershell", "-NoProfile", "-Command",
+                 "Get-CimInstance Win32_Process | "
+                 "Select-Object ProcessId,ParentProcessId,Name | "
+                 "ConvertTo-Csv -NoTypeInformation"],
+                capture_output=True, text=True, errors="replace", timeout=15).stdout
+        except Exception:
+            return pid
+        parent, name = {}, {}
+        for line in (out or "").splitlines()[1:]:
+            cols = [c.strip('"') for c in line.split(",")]
+            if len(cols) < 3 or not cols[0].isdigit():
+                continue
+            try:
+                name[int(cols[0])] = cols[2].lower()
+                parent[int(cols[0])] = int(cols[1]) if cols[1].isdigit() else 0
+            except ValueError:
+                continue
+
+        def is_engine_pid(p):
+            n = name.get(p, "")
+            b = os.path.splitext(n)[0]
+            return b.startswith("basalt") or b in ("python", "python3", "pythonw")
+
+        root = pid
+        cur = pid
+        for _ in range(max_up):
+            up = parent.get(cur, 0)
+            if not up or not is_engine_pid(up):
+                break
+            root, cur = up, up
+        return root
+
+    def eng_kill_port_pid(self):
+        info = self.eng_port_pid()
+        if not info:
+            return False
+        if not info.get("is_engine"):
+            # 端口被别的进程占用时绝不 taskkill（可能是 svchost / 系统服务）
+            self._eng_log(tr("eng.refuseKill", pid=info["pid"],
+                             name=info["name"] or "?", port=info["port"]), "warn")
+            return False
+        self._eng_log(tr("eng.killPid", pid=info["pid"], name=info["name"] or "?"))
+        try:
+            if sys.platform == "win32":
+                # taskkill /T 只往下杀子进程。basalt 的进程链是
+                #   basalt.exe → python(-m serve.server) → python(监听 8080) → basalt.exe
+                # 监听者通常是倒数第二个，它 parent 的上面还有两层。
+                # 只杀监听者会留下父进程，父进程仍持有显卡上下文与日志管道，
+                # 下次启动容易出现"端口已释放但显存被占"的怪状。
+                # 所以先向上找到祖先链，把最外层 basalt 进程连同子树一起收掉。
+                root = self._engine_root_pid(info["pid"])
+                subprocess.run(["taskkill", "/PID", str(root), "/T", "/F"],
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                if root != info["pid"]:
+                    subprocess.run(["taskkill", "/PID", str(info["pid"]), "/T", "/F"],
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            else:
+                os.kill(info["pid"], 15)
+        except Exception as e:
+            self._eng_log(tr("eng.stopFailed", err=str(e)), "error")
+            return False
+        return True
+
+    def _run_cmd_sync(self, cmd, what):
+        if not cmd:
+            return True
+        self._eng_log(f"{what}: {cmd}")
+        try:
+            if sys.platform == "win32":
+                r = subprocess.run(cmd, shell=True, capture_output=True, text=True, errors="replace")
+            else:
+                import shlex
+                r = subprocess.run(shlex.split(cmd), capture_output=True, text=True, errors="replace")
+            if (r.stdout or "").strip():
+                self._eng_log((r.stdout or "").strip()[:1500])
+            return r.returncode == 0
+        except Exception as e:
+            self._eng_log(f"{what} failed: {e}", "error")
+            return False
+
+    def eng_stop_all(self):
+        """停守护 → 停引擎 → 确保端口真的空出来。
+
+        端口不空就起新进程，新进程 bind 不上 8080，会立刻退出，
+        表现成"引擎重启失败"，而日志看起来一切正常。
+        """
+        if self.watchdog_stop_cmd:
+            self._run_cmd_sync(self.watchdog_stop_cmd, tr("eng.watchdogStop"))
+            time.sleep(0.8)
+        self._port_pid_cache = None
+        if self.engine_stop_cmd:
+            self._run_cmd_sync(self.engine_stop_cmd, tr("eng.stop"))
+        elif self.engine_alive():
+            self.engine_stop()
+        else:
+            self.eng_kill_port_pid()
+        # 等端口释放：每轮都清缓存，否则 2 秒缓存会让这个循环白跑
+        for _ in range(60):
+            self._port_pid_cache = None
+            if not self.eng_port_pid() and not self.engine_alive():
+                return True
+            time.sleep(0.5)
+        # 还没让出来：按端口持有者强杀（eng_kill_port_pid 内部会再判一次归属，
+        # 不是引擎就不会动它，避免误杀别人的服务）
+        self._port_pid_cache = None
+        if self.eng_port_pid():
+            self.eng_kill_port_pid()
+            for _ in range(20):
+                self._port_pid_cache = None
+                if not self.eng_port_pid():
+                    return True
+                time.sleep(0.5)
+        return not self.eng_port_pid()
+
+    def eng_start_all(self):
+        """起引擎（必要时先起守护）。"""
+        argv, cwd, err = self.engine_argv()
+        if not argv:
+            self._eng_log(err or tr("eng.noStartCmd"), "error")
+            return False
+        self.engine_start()
+        if self.watchdog_start_cmd:
+            time.sleep(2.0)
+            self._run_cmd_sync(self.watchdog_start_cmd, tr("eng.watchdogStart"))
+        return True
+
+    def eng_restart(self):
+        threading.Thread(target=self._eng_restart, daemon=True).start()
+
+    def _eng_restart(self):
+        self._eng_log(tr("eng.restarting"))
+        self.eng_stop_all()
+        time.sleep(1.0)
+        self.eng_start_all()
+
+    # ---------- 引擎页界面 ----------
+    def _page_eng(self):
+        f = self.pages["eng"]
+        cv = tk.Canvas(f, bg=C.BG, highlightthickness=0, width=1, height=1)
+        sb = ttk.Scrollbar(f, orient="vertical", command=cv.yview)
+        cv.configure(yscrollcommand=sb.set)
+        cv.pack(side="left", fill="both", expand=True)
+        sb.pack(side="right", fill="y")
+        inner = tk.Frame(cv, bg=C.BG)
+        win = cv.create_window((0, 0), window=inner, anchor="nw")
+        inner.bind("<Configure>", lambda e: cv.configure(scrollregion=cv.bbox("all")))
+        cv.bind("<Configure>", lambda e: cv.itemconfigure(win, width=e.width))
+        cv.bind("<MouseWheel>", lambda e: cv.yview_scroll(-int(e.delta / 40), "units"))
+        self.eng_inner = inner
+
+        def section(title, sub=None):
+            """卡片骨架。返回 (内容容器, 头部容器)。
+
+            头部容器单独返回，是为了把「刷新」「重新读取」这类**次要但常用**的
+            动作放到标题行右端 —— 之前刷新被 pack(side="right") 甩到底部操作行
+            的最右边，与「启动/停止/重启」隔着整行空白，视觉上像飘在那儿；
+            而 macOS 惯例是把这类工具动作收在标题行，与正文操作分层。
+            """
+            box = RCard(inner)
+            box.pack(fill="x", pady=(0, P(G.S3)))
+            head = tk.Frame(box.inner, bg=C.CARD)
+            head.pack(fill="x", pady=(0, P(G.S2)))
+            tk.Label(head, text=title, bg=C.CARD, fg=C.TEXT, font=F(17, "bold"),
+                     anchor="w").pack(side="left")
+            if sub:
+                tk.Label(head, text=sub, bg=C.CARD, fg=C.TEXT3, font=F(12),
+                         anchor="w").pack(side="left", padx=(P(G.S2), 0))
+            tk.Frame(box.inner, bg=C.SEP, height=1).pack(fill="x", pady=(0, P(G.S3)))
+            return box.inner, head
+
+        def sec(title, sub=None):
+            """只要内容容器时的简写。"""
+            return section(title, sub)[0]
+
+        # 0) 引擎版本提示条。默认不占位：查完确实是新版才 pack 进来，
+        #    已是最新或查询失败时整条不存在，避免每次打开都看到一句"无更新"。
+        self.eng_update_bar = tk.Frame(inner, bg=mix("#FFFFFF", C.ORANGE, 0.12))
+        self.eng_update_lbl = tk.Label(
+            self.eng_update_bar, text="", bg=mix("#FFFFFF", C.ORANGE, 0.12),
+            fg=mix(C.ORANGE, C.TEXT, 0.45), font=F(13), anchor="w", justify="left",
+            wraplength=P(760))
+        self.eng_update_lbl.pack(side="left", fill="x", expand=True,
+                                 padx=(P(G.PAGE), P(G.S2)), pady=P(G.S2))
+        self.eng_update_btn = Btn(self.eng_update_bar, tr("eng.updateGo"),
+                                  self._open_engine_release, kind="plain", h=26)
+        self.eng_update_btn.pack(side="right", padx=(0, P(G.PAGE)))
+        self.eng_update_shown = False
+
+        # 1) 进程
+        s1, h1 = section(tr("eng.proc"))
+        self.eng_proc_lbl = tk.Label(s1, text="", bg=C.CARD, fg=C.TEXT2, font=F(13), anchor="w",
+                                     justify="left", wraplength=P(860))
+        self.eng_proc_lbl.pack(fill="x")
+        # 完整启动命令：11 号等宽、TEXT3 灰。它不是给人"读"的，是给人"核对"的
+        # （--config 指到哪、--python 用的哪个解释器），所以缩到最小字号、压成灰色，
+        # 与上面那句人话正文形成明确的主次。
+        self.eng_cmd_lbl = tk.Label(s1, text="", bg=C.CARD, fg=C.TEXT3, font=F(11, mono=True),
+                                    anchor="w", justify="left", wraplength=P(860))
+        self.eng_cmd_lbl.pack(fill="x", pady=(P(G.S1), 0))
+        r1 = tk.Frame(s1, bg=C.CARD)
+        r1.pack(fill="x", pady=(P(G.S2), 0))
+        self.b_eng_start = self.btn(r1, tr("eng.start"), self.eng_start_all, "primary")
+        self.b_eng_start.pack(side="left")
+        self.b_eng_stop = self.btn(r1, tr("eng.stop"), lambda: threading.Thread(
+            target=self.eng_stop_all, daemon=True).start(), "danger")
+        self.b_eng_stop.pack(side="left", padx=(P(G.S2), 0))
+        self.b_eng_restart = self.btn(r1, tr("eng.restart"), self.eng_restart, "secondary")
+        self.b_eng_restart.pack(side="left", padx=(P(G.S2), 0))
+        # 装引擎 / 选模型这条路径要能随时再来一次：换机器、换模型、重装系统都用得上
+        self.btn(r1, tr("eng.setup"), self.open_setup, "plain").pack(side="left",
+                                                                    padx=(P(G.S2), 0))
+        self.btn(h1, tr("eng.refresh"), self.eng_refresh, "plain").pack(side="right")
+
+        # 2) 配置文件
+        s2, h2 = section(tr("eng.cfg"), tr("eng.cfgSub"))
+        r2 = tk.Frame(s2, bg=C.CARD)
+        r2.pack(fill="x", pady=(0, P(G.S2)))
+        self.eng_cfg_lbl = tk.Label(r2, text="", bg=C.CARD, fg=C.TEXT2, font=F(13), anchor="w")
+        self.eng_cfg_lbl.pack(side="left", fill="x", expand=True)
+        self.btn(r2, tr("eng.browse"), self.eng_browse, "secondary").pack(side="right")
+        self.btn(r2, tr("eng.reload"), self.eng_reload, "plain").pack(side="right",
+                                                                      padx=(0, P(G.S2)))
+        self.eng_models_box = tk.Frame(s2, bg=C.CARD)
+        self.eng_models_box.pack(fill="x", pady=(P(G.S2), 0))
+        self.eng_server_box = tk.Frame(s2, bg=C.CARD)
+        self.eng_server_box.pack(fill="x", pady=(P(G.S2), 0))
+        r3 = tk.Frame(s2, bg=C.CARD)
+        r3.pack(fill="x", pady=(P(G.S3), 0))
+        self.btn(r3, tr("eng.addModel"), self.eng_add_model, "secondary").pack(side="left")
+        self.btn(r3, tr("eng.save"), self.eng_save_click, "primary").pack(side="right")
+        self.btn(r3, tr("eng.saveRestart"), self.eng_save_restart_click, "danger").pack(
+            side="right", padx=(0, P(G.S2)))
+
+        # 3) 模型文件
+        s3 = sec(tr("eng.files"))
+        self.eng_files_box = tk.Frame(s3, bg=C.CARD)
+        self.eng_files_box.pack(fill="x")
+
+        self.eng_load()
+        self.eng_scan_models()
+        self.eng_refresh()
+
+    def eng_browse(self):
+        from tkinter import filedialog
+        p = filedialog.askopenfilename(
+            title=tr("eng.browse"),
+            filetypes=[(tr("dlg.cfgFile"), "*.json"), (tr("dlg.allFiles"), "*.*")])
+        if not p:
+            return
+        self.engine_config = p
+        self._save({"engine_config": p})
+        self.eng_reload()
+
+    def eng_reload(self):
+        self.eng_load()
+        self.eng_scan_models()
+        self.eng_refresh()
+
+    def eng_refresh(self):
+        if not hasattr(self, "eng_proc_lbl"):
+            return
+        self._eng_refresh_status()
+        # 配置
+        if self.eng_cfg_path:
+            self.eng_cfg_lbl.configure(text=self.eng_cfg_path)
+        else:
+            self.eng_cfg_lbl.configure(text=self.eng_cfg_err or tr("eng.cfgMissing"))
+        self._eng_build_models()
+        self._eng_build_server()
+        self._eng_build_files()
+
+    def _eng_refresh_status(self):
+        """只刷「引擎进程」卡片里的几行文字，不动配置表格。
+
+        单独抽出来是因为它需要定时调用（引擎在别处被拉起/加载完成时，
+        这一页要自己跟上），而表格重建会打断用户正在编辑的输入框。
+        """
+        if not hasattr(self, "eng_proc_lbl"):
+            return
+        # 这里**不能**同步 fresh 探测：eng_port_pid(fresh=True) 会起一个
+        # tasklist 子进程（超时 8 秒）并同步等它返回，而本函数是在主线程里
+        # 由切页触发的 —— 实测"一点引擎页就卡一下"正是这里。
+        # 改成两步：先用缓存值把界面立刻画出来，再丢到后台线程真探测，
+        # 探测完走 _ui() 回主线程重画。用户看到的是"先出内容、随后数字刷新"，
+        # 而不是"点了没反应"。
+        #
+        # 注意 fresh=False 在**缓存为空**时仍会走完整的 netstat/tasklist 路径，
+        # 所以首次进页面时它也阻塞（实测 65 ms，占了 eng 页首绘的绝大部分）。
+        # 首次只读缓存、没有就先按未知画，真实探测交给下面的后台线程。
+        info = self._port_pid_snapshot()
+        self._eng_paint_status(info)
+        if getattr(self, "_eng_probe_busy", False):
+            return
+        self._eng_probe_busy = True
+
+        def work():
+            try:
+                got = self.eng_port_pid(fresh=True)
+            except Exception:
+                got = None
+            def done():
+                self._eng_probe_busy = False
+                self.eng_port_pid_info = got
+                self._eng_paint_status(got)
+            self._ui(done)
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _port_pid_snapshot(self):
+        """只读端口 PID 缓存，绝不发起探测。
+
+        切页是主线程动作，Netstat/tasklist 一次几十毫秒、超时还能到 8 秒，
+        不能在这条路径上跑。缓存没有就返回 None，界面先按"未知"画，
+        真实结果由后台线程回来后重画。
+        """
+        c = getattr(self, "_port_pid_cache", None)
+        return c[2] if c else None
+
+    def _port_cache_for_page(self):
+        """页面首次进入时即使缓存过期也先用旧值顶上（总比空白强）。"""
+        return True
+
+    def _eng_paint_status(self, info):
+        """把「引擎进程」卡片里的几行文字按 info 重画。只碰文字，不碰表格。"""
+        if not hasattr(self, "eng_proc_lbl"):
+            return
+        lines = []
+        if self.engine_alive():
+            lines.append(f"{tr('eng.startedByUs')}  PID {self.engine_proc.pid}")
+        elif info and info.get("is_engine"):
+            lines.append(f"{tr('eng.foundOnPort', port=info['port'])}  PID {info['pid']}  "
+                         f"{info['name'] or ''}")
+        elif info:
+            # 端口上确实有进程，只是没确认它是引擎（探活没回/回的形状不对）。
+            # 不能说"没有检测到引擎进程"——那会让用户在引擎明明活着时
+            # 去点「启动」，结果是端口冲突。
+            #
+            # 这里**不能**在主线程发 /health：这函数由切页和定时器调用，
+            # 引擎加载权重期间一次请求能挂满 2 秒超时，实测就是"停在引擎页
+            # 一直卡"。is_engine 已由 eng_port_pid 在后台线程判定过，直接用它。
+            if info.get("is_engine"):
+                lines.append(tr("eng.foundOnPort", port=info["port"]) +
+                             f"  PID {info['pid']}  {info['name'] or ''}")
+            else:
+                lines.append(tr("eng.otherOnPort", port=info["port"], pid=info["pid"],
+                                name=info["name"] or "?"))
+        else:
+            # 进程由我们拉起但还在加载权重（端口尚未监听）：要说清楚是"在启动"，
+            # 不能说"没有检测到引擎进程"——那和顶栏的启动秒表直接矛盾。
+            if self.engine_state in ("starting", "running"):
+                sec = int(time.time() - (self.engine_started_at or time.time()))
+                pid = 0
+                try:
+                    if self.engine_proc is not None and self.engine_proc.poll() is None:
+                        pid = self.engine_proc.pid
+                except Exception:
+                    pid = 0
+                port = 8080
+                try:
+                    port = (self.eng_cfg or {}).get("server", {}).get("port") or 8080
+                except Exception:
+                    pass
+                lines.append(tr("eng.loadBoot", pid=pid, port=port, sec=sec) if pid
+                             else tr("eng.loadBootNoPid", port=port, sec=sec))
+            else:
+                lines.append(tr("eng.notRunning"))
+        # 启动命令：显示真正会执行的那条（而不是 "auto" 这种让人无从核对的字样）。
+        # 用户最常问的两句就是「引擎到底能不能起来」和「起来的是哪个模型」，
+        # 这两条必须在引擎页第一屏读出来，不能让他去翻日志猜。
+        #
+        # 但整条命令带着 --python、--api-key，用 13 号正文折成 3 行，
+        # 首屏一半被路径占掉，真正该看的"起没起""是哪个模型"反被压低。
+        # 拆两层：上面一句说人话（程序名 + 配置文件），下面用 11 号等宽灰字
+        # 给完整命令供核对 —— 需要的人看得见，不需要的人自然略过。
+        argv, _cwd, err = self.engine_argv()
+        self.eng_cmd_full = ""
+        if argv:
+            full = " ".join(f'"{a}"' if " " in a else a for a in argv)
+            full = re.sub(r"(--api-key\s+)\S+", r"\1******", full)
+            self.eng_cmd_full = full
+            brief = " ".join(f'"{a}"' if " " in a else a for a in argv[:4])
+            brief = re.sub(r"(--api-key\s+)\S+", r"\1******", brief)
+            lines.append(f"{tr('eng.startCmd')}: {brief}"
+                         + (" …" if len(argv) > 4 else ""))
+        else:
+            lines.append(f"{tr('eng.startCmd')}: {err or tr('eng.noStartCmd')}")
+        # 当前实际加载的模型：读后台轮询线程已经拿到的快照，不在 UI 线程发请求。
+        #
+        # 这一行原来是 self.up.get_json("/v1/models", timeout=3)，实测代价极大：
+        # 引擎在加载权重时 CPU 全占，一次请求能挂满 3 秒超时；而 _watchdog 每 2 秒
+        # 又会调一次本方法 —— 结果是"停在引擎页就一直卡"，点进这一页也要等 4.5~6.6 秒
+        # （cProfile: 6.6s 里 5.99s 在 urllib.request.open）。
+        # 模型列表本来就是 _poll 线程每 1.5 秒刷一次写进 self.M 的，这里直接读它，
+        # 既不丢信息，也不阻塞界面。
+        lst = ((self.M or {}).get("models") or [])
+        lod = next((x for x in lst if (x.get("status") or {}).get("value") == "loaded"), None)
+        # 加载中都算"这一段还要不要继续"的唯一依据。原来这里只看 lod：
+        # 只要还没有 loaded 的模型，就一律写 "（没有模型处于 loaded 状态）"。
+        # 实测这 20 秒里健康接口给出的东西完全不同（见 /health 采样）：
+        #   0–3.0s  HTTPError（端口没通）      → 由上面 else 分支的 loadBoot 说
+        #   3.0–9.1s loading=true, pct=None    → 权重在读盘，引擎不报进度
+        #   9.1–12.1s pct=15→99                 → 真实进度
+        #   12.8–20.0s pct=99 但 loading 仍 true → 收尾，还没 ready
+        # 把这四种都渲染成同一句话，等于"点完启动后界面 16 秒一动不动"，
+        # 用户只能怀疑是不是没点上。这里按段各给一句，并且每段都带秒表。
+        hl = self.S_health or {}
+        loading = bool(hl.get("loading")) or bool(
+            next((x for x in lst
+                  if (x.get("status") or {}).get("value") in ("loading", "starting")), None))
+        # 状态机已经判定 ready 时，别再按 hl 的旧值说"正在收尾"。
+        # 实测 ready 落地的下一秒 hl 里还留着 loading=true（轮询没跟上），
+        # 卡片就写出了"引擎在收尾、其实已经能用"的矛盾。engine_ready_s 是
+        # _engine_watch 亲自探到 /v1/models 里出现 loaded 才置位的，最可信。
+        if self.engine_ready_s and lod is None and self.engine_state == "ready":
+            loading = False
+        pct = hl.get("percent")
+        if lod:
+            ctx = lod.get("context_length") or (lod.get("meta") or {}).get("n_ctx") or 0
+            lines.append(tr("eng.nowLoaded",
+                            m=model_display(lod.get("id")) or lod.get("id"),
+                            ctx=f"{int(ctx):,}" if ctx else "?"))
+            if self.engine_ready_s:
+                lines.append(tr("eng.readyIn", sec=int(self.engine_ready_s)))
+        elif self.engine_state == "ready" and self.engine_ready_s:
+            # ready 已落地、但 M 里那条模型的 status 还没刷新过来（下一轮 1.5 秒）。
+            # 这一段最容易写出自相矛盾的话："没有模型处于 loaded 状态" —— 明明能用。
+            # 只说就绪和耗时，模型名下一帧补上。
+            lines.append(tr("eng.readyIn", sec=int(self.engine_ready_s)))
+        elif loading:
+            sec = int(time.time() - (self.engine_started_at or time.time())) \
+                if self.engine_started_at else 0
+            if pct is not None and 0 <= pct < 99:
+                lines.append(tr("eng.loadPct", p=round(pct), sec=sec))
+            elif pct is not None:
+                lines.append(tr("eng.loadTail", sec=sec))
+            else:
+                lines.append(tr("eng.loadScan", sec=sec))
+            lines.append(tr("eng.loadPctSub"))
+        elif self.M:
+            # 快照拿到了但里面没有 loaded 的模型：这是真实状态（全部未加载），
+            # 可以说。快照本身还没有（引擎刚起来）时不要下结论，留空让别处去说。
+            lines.append(tr("eng.nowLoadedNone"))
+        if self.watchdog_stop_cmd:
+            # 只说"守护脚本: 路径"看不出这行是干嘛的，也看不出它现在是否在工作。
+            # 写清楚：这是"外部自动拉起引擎的脚本"，以及"本机没启用"。
+            lines.append(f"{tr('eng.watchdog')}: {tr('eng.watchdogHint', p=self.watchdog_stop_cmd)}")
+        self.eng_proc_lbl.configure(text="\n".join(x for x in lines if x))
+        if hasattr(self, "eng_cmd_lbl"):
+            self.eng_cmd_lbl.configure(text=getattr(self, "eng_cmd_full", "") or "")
+
+    # 模型条目表格的列定义：(配置键, 表头, 逻辑像素宽度)，按顺序分两行排。
+    # 第一行是"身份"（别名 + 文件），第二行是"参数"。挤一行放不下：
+    # alias 最长得容下 qwen4-35b-a3b-abliterated、model 最长得容下
+    # models/Qwen4-35B-A3B-abliterated-NVFP4.basalt，两者就占了 580px，
+    # 再并上 4 个参数列必然出界；而出界后 alias 后半截被裁，
+    # 两行看起来一模一样，用户会以为配置重复了。
+    #
+    # 宽度必须按**实际最长内容**量，不能凭感觉给。上一版 alias 给 196、
+    # model 给 330，实测两者都被切：屏幕上显示成
+    #   qwen4-35b-a3b-abliteral        （少了个 d）
+    #   models/Qwen4-35B-A3B-abliterated-NVFF  （NVFP4 被切）
+    # 用户会以为配置里写的就是这个错名字。
+    # 下面这组数是 **tkfont.measure 实测**的 13 号字宽（本机 96 DPI）：
+    #   qwen4-35b-a3b-abliterated                    209 px
+    #   models/Qwen4-35B-A3B-abliterated-NVFP4.basalt 383 px
+    #   "max-running"（表头比数值宽，按表头算）       99 px
+    #   "max-context"                                 96 px
+    # 再各加 8~12 px 给 Entry 光标与内边距，就是下面的列宽。
+    # 表头也不许窄于文字本身，否则会被裁成 "max-runni"，看着像错别字。
+    ENG_MODEL_COLS = (
+        ("alias",       "eng.alias", 220),
+        # 「别名」下面那个字段是模型权重文件路径，不是参数名，
+        # 表头用中文与「别名」成对；max-running / kv / vision 是引擎参数名，保留原文。
+        ("model",       "eng.modelFile", 396),
+        ("max-running", "max-running", 108),
+        ("max-context", "max-context", 106),
+        ("kv",          "kv",        64),
+        ("vision",      "vision",    78),
+    )
+    # 可以吃掉富余宽度的列（窗口变宽时优先给这两列，它们才有长内容）
+    ENG_MODEL_FLEX = ("model",)
+    # 第一行放这两列，其余落到第二行
+    ENG_MODEL_ROW1 = ("alias", "model")
+    ENG_DEL_COL_W = 34          # 删除按钮预留列宽（逻辑像素）
+
+    def _eng_build_models(self):
+        for w in self.eng_models_box.winfo_children():
+            w.destroy()
+        cfg = self.eng_cfg or {}
+        models = cfg.get("models") or []
+        cols = self.ENG_MODEL_COLS
+
+        def cell(parent, px, text=None, w_=None, h=20):
+            c = tk.Frame(parent, bg=C.CARD, width=P(px), height=P(h))
+            c.pack(side="left", padx=(0, P(6)))
+            c.pack_propagate(False)
+            if text is not None:
+                tk.Label(c, text=text, bg=C.CARD, fg=C.TEXT3, font=F(12),
+                         anchor="w").pack(side="left")
+            return c
+
+        # 表头紧贴各自的数据行，而不是两组都堆在最上面。
+        # 原来两组表头连着渲染在表格顶部，视觉上会被读成同一行
+        # （"别名  max-running max-context kv vision"），而 model 标签飘在
+        # 右上角，看起来像列头与输入框完全错位。
+        # 表头行与数据行共用同一套 grid 列，列宽由 COLW 统一指定 —— 见
+        # 第二段参数区的注释，pack 各自排布会让两者错开十几像素。
+        def hdr_row(keys, parent=None):
+            hdr = tk.Frame(parent or self.eng_models_box, bg=C.CARD)
+            if parent is None:
+                hdr.pack(fill="x", pady=(0, P(4)))
+            for j, (key, label_key, px) in enumerate(c for c in cols if c[0] in keys):
+                hdr.grid_columnconfigure(j, minsize=P(px), weight=0)
+                text = tr(label_key) if label_key.startswith("eng.") else label_key
+                tk.Label(hdr, text=text, bg=C.CARD, fg=C.TEXT3, font=F(12),
+                         anchor="w").grid(row=0, column=j, sticky="w", padx=(0, P(6)))
+            return hdr
+
+        self.eng_model_rows = []
+        for i, m in enumerate(models):
+            entries = {}
+            if i:
+                # 除第一条外，先拉一段空白再把上一组切开（配合上面的发丝线）
+                tk.Frame(self.eng_models_box, bg=C.CARD, height=P(12)).pack(fill="x")
+            # ---- 第一段：别名 + 文件（身份信息），右侧挂删除按钮
+            hdr1 = hdr_row(self.ENG_MODEL_ROW1)
+            # 删除列的表头留空，但占位，保证与数据行对齐（同样走 grid，
+            # 一个容器里不能既 grid 又 pack）
+            tk.Frame(hdr1, bg=C.CARD, width=P(self.ENG_DEL_COL_W),
+                     height=P(20)).grid(row=0, column=len(self.ENG_MODEL_ROW1))
+
+            r1 = tk.Frame(self.eng_models_box, bg=C.CARD)
+            r1.pack(fill="x", pady=(0, P(2)))
+            for j, (key, _lk, px) in enumerate(c for c in cols
+                                               if c[0] in self.ENG_MODEL_ROW1):
+                r1.grid_columnconfigure(j, minsize=P(px), weight=0)
+                box = self.field(r1, width=px, pad=4)
+                box.grid(row=0, column=j, sticky="w", padx=(0, P(6)))
+                v = m.get(key)
+                if v is not None:
+                    box.entry.insert(0, str(v))
+                entries[key] = box.entry
+            del_cell = tk.Frame(r1, bg=C.CARD, width=P(self.ENG_DEL_COL_W), height=P(30))
+            del_cell.grid(row=0, column=len(self.ENG_MODEL_ROW1))
+            del_cell.pack_propagate(False)
+            self.btn(del_cell, "×", lambda idx=i: self.eng_del_model(idx),
+                     "plain").pack(side="left")
+            # ---- 第二段：运行参数（可空，留空即用引擎默认）
+            # 左侧缩进 + 竖向细线，让参数明确属于上面那条模型，
+            # 否则上下两组输入框看起来是四条并列的条目。
+            r2wrap = tk.Frame(self.eng_models_box, bg=C.CARD)
+            r2wrap.pack(fill="x", pady=(0, P(4)))
+            tk.Frame(r2wrap, bg=C.SEP, width=2, height=P(30)).pack(side="left",
+                                                                  padx=(P(6), P(9)))
+            r2col = tk.Frame(r2wrap, bg=C.CARD)
+            r2col.pack(side="left", fill="x")
+            # 参数表头每条模型都给。原来只在 i==0 渲染一次，结果是第二条模型的
+            # 四个参数框没有列名，用户根本看不出"3 / 262144 / int8 / dynamic"
+            # 分别是什么 —— 少一行表头省下的空间，远不值得这份歧义。
+            #
+            # 表头与输入行**必须共用同一套列**：原来两者各自用 pack 独立排布，
+            # 表头 Label 的自然宽度和 Entry 的固定宽度不同，pack 按各自内容
+            # 分配位置，于是「max-context」表头在 x≈327、它的输入框在 x≈340，
+            # 每组都错开十几像素，四个子列看起来横七竖八。
+            # 改用 grid：列宽由 COLW 统一指定，表头与输入框必然同列。
+            _pkeys = [c for c in cols if c[0] not in self.ENG_MODEL_ROW1]
+            hdr2 = tk.Frame(r2col, bg=C.CARD)
+            hdr2.pack(fill="x", pady=(0, P(3)))
+            r2 = tk.Frame(r2col, bg=C.CARD)
+            r2.pack(side="left", fill="x")
+            for j, (key, label_key, px) in enumerate(_pkeys):
+                hdr2.grid_columnconfigure(j, minsize=P(px), weight=0)
+                r2.grid_columnconfigure(j, minsize=P(px), weight=0)
+                lbl = tk.Label(hdr2, text=(tr(label_key) if label_key.startswith("eng.")
+                                           else label_key),
+                               bg=C.CARD, fg=C.TEXT3, font=F(12), anchor="w")
+                lbl.grid(row=0, column=j, sticky="w", padx=(0, P(6)))
+                box = self.field(r2, width=px, pad=4)
+                box.grid(row=0, column=j, sticky="w", padx=(0, P(6)))
+                v = m.get(key)
+                if v is not None:
+                    box.entry.insert(0, str(v))
+                entries[key] = box.entry
+            # 两条之间加发丝线。8px 不够：上一版实测第一条的参数框与第二条的
+            # 「别名」标签只隔十几个像素，两组糊成一片，看起来像四个并列条目。
+            # 改成上下各留 12 + 中部 8，把两条明确切开。
+            tk.Frame(self.eng_models_box, bg=C.SEP, height=1).pack(
+                fill="x", pady=(P(4), 0))
+            self.eng_model_rows.append(entries)
+
+    def _eng_build_server(self):
+        for w in self.eng_server_box.winfo_children():
+            w.destroy()
+        cfg = self.eng_cfg or {}
+        srv = cfg.get("server") or {}
+        eng = cfg.get("engine") or {}
+        self.eng_srv_entries = {}
+
+        # 五个字段原来挤在一行：字段间距只有 S2，"监听地址"和"端口"两个框
+        # 贴成一块（0 和 8 挨着像同一格被切开），后面三个空框的标签更是
+        # 和输入框列对不上。按语义拆成两行、每行用一个对齐网格：
+        #   第一行 = 服务绑定（地址、端口）
+        #   第二行 = 资源策略（空闲休眠、会话缓存、模型缓存）
+        def group(title, items):
+            wrap = tk.Frame(self.eng_server_box, bg=C.CARD)
+            wrap.pack(fill="x", pady=(0, P(G.S3)))
+            tk.Label(wrap, text=title, bg=C.CARD, fg=C.TEXT3, font=F(12),
+                     anchor="w").pack(anchor="w", pady=(0, P(6)))
+            grid = tk.Frame(wrap, bg=C.CARD)
+            grid.pack(fill="x")
+            for c, (label, px) in enumerate(items):
+                # 列宽用 minsize 定死，不用 weight：weight 会把剩下的空间
+                # 按比例摊给各列，标签和输入框的左边就飘了。
+                cw = P(px * 7.6)
+                grid.grid_columnconfigure(c, minsize=cw + P(G.S4))
+                cell = tk.Frame(grid, bg=C.CARD)
+                cell.grid(row=0, column=c, sticky="w")
+                tk.Label(cell, text=label, bg=C.CARD, fg=C.TEXT2, font=F(12),
+                         anchor="w").pack(anchor="w", pady=(0, P(4)))
+                # 必须走 field(width=...)：它给 RCard 设固定尺寸并关掉几何传播，
+                # 单独 configure(width=) 对包着 Entry 的 Frame 不生效，
+                # 输入框会塌成一个小方块。
+                box = self.field(cell, width=px * 7.6, pad=8)
+                box.pack(anchor="w")
+            return grid
+
+        def put(grid, c, label, src, key, px):
+            cell = grid.grid_slaves(row=0, column=c)[0]
+            box = cell.winfo_children()[-1]
+            v = src.get(key)
+            if v is not None:
+                box.entry.insert(0, str(v))
+            self.eng_srv_entries[(key, label)] = (src, key, box.entry)
+
+        g1 = group(tr("eng.grpBind"), [(tr("eng.host"), 16), (tr("eng.port"), 8)])
+        put(g1, 0, tr("eng.host"), srv, "host", 16)
+        put(g1, 1, tr("eng.port"), srv, "port", 8)
+
+        g2 = group(tr("eng.grpRes"), [("idle-sleep", 12), ("conversation-cache-mib", 20),
+                                      ("model-cache-mib", 16)])
+        put(g2, 0, "idle-sleep", eng, "idle-sleep", 12)
+        put(g2, 1, "conversation-cache-mib", eng, "conversation-cache-mib", 20)
+        put(g2, 2, "model-cache-mib", srv, "model-cache-mib", 16)
+
+    def _eng_build_files(self):
+        for w in self.eng_files_box.winfo_children():
+            w.destroy()
+        cfg = self.eng_cfg or {}
+        in_cfg = {str(m.get("model") or "") for m in (cfg.get("models") or [])}
+        loaded = None
+        for m in ((self.M or {}).get("models") or []):
+            if (m.get("status") or {}).get("value") == "loaded":
+                loaded = m.get("id")
+        if not self.eng_files:
+            tk.Label(self.eng_files_box, text=tr("eng.noFiles"), bg=C.CARD, fg=C.TEXT3,
+                     font=F(13), anchor="w").pack(fill="x")
+            return
+        for fobj in self.eng_files:
+            row = tk.Frame(self.eng_files_box, bg=C.CARD)
+            row.pack(fill="x", pady=(0, P(6)))
+            used = fobj["rel"] in in_cfg or fobj["name"] in in_cfg
+            tk.Label(row, text=fobj["rel"], bg=C.CARD, fg=C.TEXT, font=F(13, mono=True),
+                     anchor="w").pack(side="left")
+            tk.Label(row, text=gib(fobj["size"]), bg=C.CARD, fg=C.TEXT2, font=F(12),
+                     anchor="w").pack(side="left", padx=(P(G.S2), 0))
+            if used:
+                Chip(row, tr("eng.inCfg"), C.GREEN).pack(side="left", padx=(P(G.S2), 0))
+            if loaded and (fobj["name"] == loaded or loaded in fobj["name"]):
+                Chip(row, tr("eng.loaded"), C.BLUE).pack(side="left", padx=(P(G.S2), 0))
+            self.btn(row, tr("eng.use"), lambda r=fobj["rel"]: self.eng_use_file(r),
+                     "plain").pack(side="right")
+            self.btn(row, tr("eng.delete"), lambda p=fobj["path"], n=fobj["name"]:
+                     self.eng_del_file(p, n), "danger").pack(side="right", padx=(0, P(G.S2)))
+
+    # ---------- 引擎页动作 ----------
+    def _eng_collect(self):
+        """把界面上的输入写回 self.eng_cfg。"""
+        if self.eng_cfg is None:
+            return False
+        models = self.eng_cfg.get("models") or []
+        for i, entries in enumerate(getattr(self, "eng_model_rows", [])):
+            if i >= len(models):
+                continue
+            for key, e in entries.items():
+                val = e.get().strip()
+                if val == "":
+                    models[i].pop(key, None)
+                elif key in ("max-running", "max-context"):
+                    try:
+                        models[i][key] = int(val)
+                    except ValueError:
+                        models[i][key] = val
+                else:
+                    models[i][key] = val
+        for (key, _label), (src, k, e) in getattr(self, "eng_srv_entries", {}).items():
+            val = e.get().strip()
+            if val == "":
+                src.pop(k, None)
+            elif k == "port":
+                try:
+                    src[k] = int(val)
+                except ValueError:
+                    src[k] = val
+            else:
+                src[k] = val
+        return True
+
+    def eng_add_model(self):
+        if self.eng_cfg is None:
+            return
+        self._eng_collect()
+        self.eng_cfg.setdefault("models", []).append({"alias": "new-model", "model": ""})
+        self._eng_build_models()
+
+    def eng_del_model(self, idx):
+        if self.eng_cfg is None:
+            return
+        self._eng_collect()
+        models = self.eng_cfg.get("models") or []
+        if 0 <= idx < len(models):
+            models.pop(idx)
+        self._eng_build_models()
+
+    def eng_use_file(self, rel):
+        """把扫描到的模型文件加进配置（没有条目就新建）。"""
+        if self.eng_cfg is None:
+            return
+        self._eng_collect()
+        models = self.eng_cfg.setdefault("models", [])
+        if any(str(m.get("model")) == rel for m in models):
+            return
+        models.append({"alias": os.path.splitext(os.path.basename(rel))[0], "model": rel})
+        self._eng_build_models()
+
+    def eng_del_file(self, path, name):
+        if not mb.askyesno(tr("eng.delete"), tr("eng.deleteAsk", n=name)):
+            return
+        try:
+            os.remove(path)
+            self._eng_log(tr("eng.deleted", n=name))
+        except Exception as e:
+            self._eng_log(tr("eng.deleteErr", e=str(e)), "error")
+        self.eng_scan_models()
+        self._eng_build_files()
+
+    def _eng_changed(self):
+        """粗略判断配置是否有改动（用于重启确认）。"""
+        return True
+
+    def eng_save_click(self):
+        if not self._eng_collect():
+            return
+        if self.eng_save():
+            self.eng_refresh()
+
+    def eng_save_restart_click(self):
+        if not self._eng_collect():
+            return
+        busy = ((self.M or {}).get("live") or {}).get("state") in ("reading", "generating")
+        msg = tr("eng.restartAsk") + ("\n\n" + tr("eng.busyWarn") if busy else "")
+        if not mb.askyesno(tr("eng.saveRestart"), msg):
+            return
+        if not self.eng_save():
+            return
+        self.eng_restart()
+
+    # ---------- 请求页 ----------
+    def _page_req(self):
+        f = self.pages["req"]
+        top = tk.Frame(f, bg=C.BG)
+        top.pack(fill="x", pady=(0, P(G.S3)))
+        self.req_seg = Seg(top, [("rec", tr("req.records")), ("met", tr("req.metrics"))],
+                           value=self.req_view, cmd=self.set_req_view, h=30)
+        self.req_seg.pack(side="left")
+
+        self.req_tools = tk.Frame(top, bg=C.BG)
+        self.req_tools.pack(side="left", padx=(P(G.S3), 0))
+        self.mon_seg = Seg(self.req_tools, [("all", tr("req.all")), ("active", tr("req.active")),
+                                            ("errors", tr("req.errors"))],
+                           value=self.mon_filter, cmd=self.set_mon_filter, h=30)
+        self.mon_seg.pack(side="left")
+        self.req_search = self.field(self.req_tools, placeholder=tr("req.search"), width=230)
+        self.req_search.pack(side="left", padx=(P(G.S2), 0))
+        self.req_search.entry.bind("<KeyRelease>", lambda e: self._mon_draw_list())
+        # 「清除记录」原来用 danger 红按钮单独吊在右上角：它和左边的筛选/搜索
+        # 是两套语义，隔着整行空白，视觉上像页面的"危险角"。按 HIG，破坏性操作
+        # 应当**靠近它所作用的对象**并保持**低视觉权重**，确认后再变红。
+        # 这里改为次要按钮，紧跟在搜索框后面，用一条竖线与筛选组分开。
+        tk.Frame(self.req_tools, bg=C.SEP2, width=1).pack(side="left", fill="y",
+                                                         padx=P(G.S3), pady=P(5))
+        self.btn(self.req_tools, tr("req.clear"), self.mon_clear, "plain").pack(side="left")
+
+        # 记录视图
+        self.req_rec = tk.Frame(f, bg=C.BG)
+        body = tk.Frame(self.req_rec, bg=C.BG)
+        body.pack(fill="both", expand=True)
+
+        left = RCard(body)
+        # 左侧列表卡片只占自身宽度，高度必须由 body 撑满：
+        # 原来 expand=False，卡片高度就只按"表头+16 行"算出来，
+        # 窗口再大也只到 470px，下面整片空着 —— 表格反而是最该跟着窗口长的东西。
+        # 光 fill="y" 不够：纵向伸不伸由**父容器的空间分配**决定，右侧卡片
+        # 带 expand=True 会把剩余高度全吃掉，左侧仍停在自然高度。
+        #
+        # 宽度用 place 按比例给，**不用 pack(expand=True)**。
+        # pack 的 expand 是"把剩余空间平均分给所有 expand 的兄弟"，
+        # 但它先要满足每个兄弟的**自然宽度**：左边表格 9 列合计 730px、
+        # 它就先拿走 730，右栏只剩 990-730-pack 间距 ≈ 200px。
+        # 实测右栏 195px 宽，一句中文五六个字就折，模型名照样被劈开。
+        # 现在左 60% / 右 40%（990 宽下约 594 / 396）。
+        # 表格列合计 730，差的 130px 靠横向滚动条补 ——
+        # 表格允许横向滚动是它的正常形态，把九列各削两个字反而全都读不成。
+        # 右栏给 396：实测 396 宽下正文每行约 22 个汉字，读得动；
+        # 再窄（314 时）一句话要折三行，右侧面板就没法看了。
+        left.place(x=0, y=0, relwidth=0.60, relheight=1.0)
+        cols = ("t", "path", "state", "prompt", "cached", "out", "rate", "ttft", "dur")
+        heads = (tr("req.th.time"), tr("req.th.path"), tr("req.th.state"), tr("req.th.prompt"),
+                 tr("req.th.cached"), tr("req.th.out"), tr("req.th.rate"), tr("req.th.ttft"),
+                 tr("req.th.dur"))
+        # 表格与两条滚动条都建在 left.inner 里（父控件必须一次定死：
+        # tk 控件的 master 建完就改不了，`pack(in_=...)` 只能换**管理器**
+        # 不能换父控件 —— 一旦把子控件 pack 到别的 Frame 里，
+        # Tk 会弃用原来的几何信息，整个控件不再绘制，
+        # 表现为"左栏一片空白，连表头都没有"，而 winfo_width 仍返回旧值。
+        _twrap = tk.Frame(left.inner, bg=C.CARD)
+        self.mon_tv = ttk.Treeview(_twrap, columns=cols, show="headings", height=16)
+        # 列宽按**实测像素**给，不是估的。12 号微软雅黑下实测：
+        #   04:07:05 → 62   chat/completions → 133   已完成 → 48
+        #   表头「提示」等两字 → 32   113.4 → 40   4.11s → 38
+        # Treeview 每列有 8px 左右的内缩，所以列宽 = max(表头宽, 内容宽) + 16。
+        #
+        # 六列曾按"内容只有两三个字符"压到 46，结果**表头被裁**：
+        # 「提示」显示成「提」、「缓存」显示成「缓」—— 表头是固定文本、
+        # 内容才是变长的，列宽该由表头兜底。
+        # 合计 674px：左栏 594px 装不下，配横向滚动条（已在下面接好）。
+        widths = (76, 148, 64, 54, 54, 54, 56, 54, 52)
+        for c, h, w_ in zip(cols, heads, widths):
+            self.mon_tv.heading(c, text=h, anchor="w")
+            self.mon_tv.column(c, width=P(w_), anchor="w", stretch=False)
+        self._stripe(self.mon_tv)
+        sb = ttk.Scrollbar(_twrap, orient="vertical", command=self.mon_tv.yview)
+        # 列宽合计 730 > 左栏可用宽度，必须配横向滚动条，否则末两列
+        # （首字/时长）永远看不到。Treeview 没有 xview 联动就会
+        # 悄悄把超宽内容裁掉，且不会有任何提示。
+        hsb = ttk.Scrollbar(_twrap, orient="horizontal", command=self.mon_tv.xview)
+        self.mon_tv.configure(yscrollcommand=sb.set, xscrollcommand=hsb.set)
+        # 横向条先 pack 到 bottom：后 pack 的只能拿剩下的空间，
+        # 它若最后 pack 就会被表格挤没。这一行是固定高度，先占住底边。
+        hsb.pack(side="bottom", fill="x")
+        sb.pack(side="right", fill="y")
+        self.mon_tv.pack(side="left", fill="both", expand=True)
+        self.mon_tv.bind("<<TreeviewSelect>>", self._mon_select)
+        # 记录数脚注先 pack，且带 side="bottom"：
+        # 后 pack 的 widget 只能分到先 pack 的剩下的空间，所以它必须
+        # 先占住底部那条，表格再 fill="both" 占中间 —— 顺序反过来
+        # 脚注会被挤出卡片。
+        self.mon_foot = tk.Label(left.inner, text="", bg=C.CARD, fg=C.TEXT3, font=F(12),
+                                 anchor="w")
+        self.mon_foot.pack(side="bottom", fill="x", pady=(P(G.S2), 0))
+        # 上游把统计字段全给成 null 时，表里会有五个破折号并排 ——
+        # 读者分不清是"没数据"还是"界面坏了"。这行说明默认不显示，
+        # 只有整张表**每一条**都没统计时才出现。
+        self.mon_note = tk.Label(left.inner, text=tr("req.noStats"), bg=C.CARD,
+                                 fg=C.TEXT3, font=F(12), anchor="w", justify="left",
+                                 wraplength=P(560))
+        self.mon_note_shown = False
+        _twrap.pack(side="top", fill="both", expand=True)
+        # 空状态：表头下面是一大片空白时，用户不知道是"坏了"还是"还没请求"。
+        # 叠一层居中提示，有数据就藏起来。
+        self.mon_empty = tk.Frame(left.inner, bg=C.CARD)
+        tk.Label(self.mon_empty, text=tr("req.emptyTitle"), bg=C.CARD, fg=C.TEXT2,
+                 font=F(15, "bold")).pack()
+        tk.Label(self.mon_empty, text=tr("req.emptyHint"), bg=C.CARD, fg=C.TEXT3,
+                 font=F(12), justify="center").pack(pady=(P(6), 0))
+        self.mon_empty_shown = False
+
+        right = RCard(body)
+        # 与 left.place 同一套比例：从 60% 起，接到右边缘。
+        right.place(x=P(G.S3), y=0, relx=0.60, relwidth=0.40, relheight=1.0)
+        vbar = tk.Frame(right.inner, bg=C.CARD)
+        vbar.pack(fill="x", pady=(0, P(G.S1)))
+        self.mon_vseg = Seg(vbar, [("read", tr("req.read")), ("tools", tr("req.tools")),
+                                   ("input", tr("req.request")), ("response", tr("req.response"))],
+                            value=self.mon_view, cmd=self.set_mon_view, h=28, padx=10,
+                            font=F(12))
+        self.mon_vseg.pack(side="left")
+        self.mon_text = tk.Text(right.inner, bg=C.CARD, fg=C.TEXT, font=F(13), relief="flat",
+                                # width=1 是必须的，不是随手写的。
+                                # tk.Text 默认 width=80 字符，会向父容器申报
+                                # 80×字宽 ≈ 730px 的**自然宽度**；RCard.inner
+                                # 用 grid + sticky="nsew"，会把子控件的自然宽度
+                                # 一路往上传，于是右栏 RCard 的 reqwidth 涨到 792。
+                                # 而 body 里两张卡都 pack(expand=True) 平分宽度，
+                                # 左栏按自己的需求宽 751 先拿走，右栏只剩 227 ——
+                                # 实测 panel 只有 195px 宽，长句每行五六个字就折，
+                                # 模型名照样被劈开，横向滚动条也一直挂着。
+                                # width=1 让申报宽度贴近 0，右栏就能和左栏平分。
+                                width=1, height=10, padx=P(4), pady=P(4), wrap="word",
+                                state="disabled", spacing3=P(4))
+        sb2 = ttk.Scrollbar(right.inner, orient="vertical", command=self.mon_text.yview)
+        # 报文里出现超宽长串时（见下面 "nw" tag 的说明），折不了的部分
+        # 只能靠横向滚动看到。横向条平时藏起来，真有内容超出才出现 ——
+        # 一进这一页就先摆一根横条，读者会以为"右边还有东西"。
+        hb2 = ttk.Scrollbar(right.inner, orient="horizontal", command=self.mon_text.xview)
+        self.mon_text.pack(side="left", fill="both", expand=True)
+        sb2.pack(side="right", fill="y")
+        self.mon_hb = hb2
+        self.mon_hb_shown = False
+
+        def _mon_sb(first, last):
+            """纵向条：内容满屏时藏掉，别让人以为下面还有。"""
+            sb2.set(first, last)
+            try:
+                full = float(first) <= 0.0 and float(last) >= 1.0
+            except (TypeError, ValueError):
+                full = False
+            if full:
+                sb2.pack_forget()
+            elif not sb2.winfo_ismapped():
+                sb2.pack(side="right", fill="y")
+
+        def _mon_xsb(first, last):
+            """横向条：只有真的有行超出宽度时才出现。"""
+            try:
+                over = float(first) > 0.0 or float(last) < 1.0
+            except (TypeError, ValueError):
+                over = False
+            if over and not self.mon_hb_shown:
+                hb2.pack(side="bottom", fill="x")
+                self.mon_hb_shown = True
+            elif not over and self.mon_hb_shown:
+                hb2.pack_forget()
+                self.mon_hb_shown = False
+
+        self.mon_text.configure(yscrollcommand=_mon_sb, xscrollcommand=_mon_xsb)
+        # 模型名、路径、Base64 图片块这类不加空格的长串，在 word 模式下
+        # 若比整行还宽，Tk 会从中间切断（实测提示词 JSON 里
+        # `"model": "qwen4-35b-a3b-abliterated"` 被拆成
+        # `qwen4-35b-a3b-abl` + 换行 + `iterated`）。
+        # 这一页显示的是**原始报文**，缩进与换行都是数据本身的一部分，
+        # 不能用"重新排版"去修 —— 那样报文就与真实内容不一致了。
+        # 所以给长串单独配一个不折行的 tag（超宽时横向滚动），
+        # 其余正文仍按 word 折。
+        self.mon_text.tag_configure("nw", wrap="none")
+        self.mon_text.tag_configure("h", foreground=C.TEXT2, font=F(12, "bold"))
+        self.mon_text.tag_configure("role", foreground=C.BLUE, font=F(13, "bold"))
+        self.mon_text.tag_configure("think", foreground=C.TEXT2, font=F(12))
+        self.mon_text.tag_configure("tool", foreground=C.TEAL_T, font=F(12, mono=True))
+        self.mon_text.tag_configure("err", foreground=C.RED)
+        self.mon_text.tag_configure("dim", foreground=C.TEXT3, font=F(12))
+
+        # 指标视图（来自 state 流）
+        self.req_met = RCard(f)
+        cols = ("t", "path", "slot", "dur", "pt", "reuse", "out", "dec", "ttft", "hit", "acc", "fin")
+        heads = (tr("req.th.time"), tr("req.th.path"), tr("req.th.slot"), tr("req.th.dur"),
+                 tr("req.th.prompt"), tr("req.th.reuse"), tr("req.th.out"), tr("req.th.dec"),
+                 tr("req.th.ttft"), tr("req.th.hit"), tr("req.th.draft"), tr("req.th.fin"))
+        self.tv = ttk.Treeview(self.req_met.inner, columns=cols, show="headings", height=18)
+        for c, h in zip(cols, heads):
+            self.tv.heading(c, text=h, anchor="w")
+            self.tv.column(c, width=P(74), anchor="w", stretch=False)
+        self.tv.column("path", width=P(120))
+        self.tv.column("t", width=P(78))
+        self._stripe(self.tv)
+        sb3 = ttk.Scrollbar(self.req_met.inner, orient="vertical", command=self.tv.yview)
+        self.tv.configure(yscrollcommand=sb3.set)
+        self.tv.pack(side="left", fill="both", expand=True)
+        sb3.pack(side="right", fill="y")
+        self.set_req_view(self.req_view)
+        self._mon_draw_detail()
+
+    def _stripe(self, tv):
+        tv.tag_configure("odd", background="#F7F7FA")
+        tv.tag_configure("even", background=C.CARD)
+
+    def set_req_view(self, key):
+        self.req_view = key
+        self.req_seg.set_value(key)
+        if key == "rec":
+            self.req_met.pack_forget()
+            self.req_rec.pack(fill="both", expand=True)
+            self.req_tools.pack(side="left", padx=(P(G.S3), 0))
+        else:
+            self.req_rec.pack_forget()
+            self.req_met.pack(fill="both", expand=True)
+            self.req_tools.pack_forget()
+            self.draw_req_metrics()
+
+    def set_mon_filter(self, key):
+        self.mon_filter = key
+        self.mon_seg.set_value(key)
+        self._mon_draw_list()
+
+    def set_mon_view(self, key):
+        self.mon_view = key
+        self.mon_vseg.set_value(key)
+        self._mon_draw_detail()
+
+    def mon_clear(self):
+        if not mb.askyesno(tr("req.clear"), tr("req.clearAsk")):
+            return
+        threading.Thread(target=self._safe_post, args=("api/monitor/clear",), daemon=True).start()
+        self.mon = []
+        self.mon_sig = None
+        self.mon_sel = None
+        self.mon_detail = None
+        self._mon_draw_list()
+        self._mon_draw_detail()
+
+    def _mon_loop(self):
+        while not self.stop.is_set():
+            if (self.tab == "req" and self.req_view == "rec") or self.tab == "svc":
+                try:
+                    self.mq.put(self.up.get_json("/api/monitor", timeout=20))
+                except Exception as e:
+                    self.mq.put({"error": str(e)})
+            self.stop.wait(2.5)
+
+    def _mon_select(self, _e=None):
+        sel = self.mon_tv.selection()
+        if not sel:
+            return
+        rid = sel[0]
+        if rid == self.mon_sel:
+            return
+        self.mon_sel = rid
+        self.mon_detail = None
+        self.mon_detail_at = 0
+        self._mon_draw_detail()
+        threading.Thread(target=self._mon_fetch, args=(rid,), daemon=True).start()
+
+    def _mon_fetch(self, rid):
+        if self.mon_fetching:
+            return
+        self.mon_fetching = True
+        try:
+            self.dq.put(("ok", rid, self.up.get_json("/api/monitor?id=" + urllib.parse.quote(rid),
+                                                     timeout=25)))
+        except Exception as e:
+            self.dq.put(("err", rid, str(e)))
+        finally:
+            self.mon_fetching = False
+
+    def _mon_rows(self):
+        q = self.req_search.entry.get().strip().lower()
+        placeholder = tr("req.search").lower()
+        if q == placeholder:
+            q = ""
+        out = []
+        for r in self.mon:
+            hay = f"{r.get('id')} {r.get('path')} {r.get('model')}".lower()
+            if q and q not in hay:
+                continue
+            if self.mon_filter == "active" and r.get("state") not in ("running", "queued", "reading"):
+                continue
+            if self.mon_filter == "errors" and r.get("state") != "error":
+                continue
+            out.append(r)
+        return out
+
+    def _mon_sync_empty(self, rows):
+        """按行数显示/隐藏空状态覆盖层。只在状态变化时动几何，避免抖动。"""
+        if not hasattr(self, "mon_empty"):
+            return
+        empty = not rows
+        if empty == getattr(self, "mon_empty_shown", False):
+            return
+        self.mon_empty_shown = empty
+        if empty:
+            self.mon_empty.place(relx=0.5, rely=0.55, anchor="center")
+            self.mon_empty.lift()
+        else:
+            self.mon_empty.place_forget()
+
+    def _mon_no_stats(self, rows):
+        """整张表里是不是**每一条**都拿不到任何统计数字。
+
+        引擎实测（/api/monitor 返回 17 条全部 state=completed）会把
+        duration_s / prompt_tokens / generated / first_token_s 全给成 None。
+        此时九列里有六列并排印着五个破折号，看上去像"这一页坏了"或者
+        "启动器没解析出来"，实际是上游没上报。
+        判据要**看全体**：只要有一条带数字，破折号就是正常的缺值表达，
+        不该把它换成一句全局提示（那会盖掉真实的逐行差异）。
+        """
+        if not rows:
+            return False
+        for r in rows:
+            u = r.get("usage") or {}
+            t = r.get("timings") or {}
+            if any(isinstance(x, (int, float)) for x in (
+                    u.get("prompt_tokens"), u.get("input_tokens"),
+                    u.get("completion_tokens"), u.get("output_tokens"),
+                    t.get("predicted_per_second"), r.get("first_token_s"),
+                    r.get("wallclock_s"))):
+                return False
+        return True
+
+    def _mon_sync_note(self, on):
+        """「上游未上报统计」这行说明，只在真的全缺时出现。"""
+        if not hasattr(self, "mon_note"):
+            return
+        if on and not self.mon_note_shown:
+            self.mon_note.pack(fill="x", pady=(0, P(G.S2)))
+            self.mon_note_shown = True
+        elif not on and self.mon_note_shown:
+            self.mon_note.pack_forget()
+            self.mon_note_shown = False
+
+    def _mon_draw_list(self):
+        if not hasattr(self, "mon_tv"):
+            return
+        rows = self._mon_rows()
+        self._mon_sync_empty(rows)
+        self._mon_sync_note(self._mon_no_stats(rows))
+        sig = json.dumps([(r.get("id"), r.get("state"), r.get("finished_at")) for r in rows])
+        if sig == self.mon_sig:
+            return
+        self.mon_sig = sig
+        keep = self.mon_tv.selection()
+        for i in self.mon_tv.get_children():
+            self.mon_tv.delete(i)
+        for i, r in enumerate(rows):
+            u = r.get("usage") or {}
+            t = r.get("timings") or {}
+            # 统计字段有三个来源，优先级从高到低：
+            #   1. usage.*        —— 引擎回给客户端的用量（最权威）
+            #   2. timings.*      —— 引擎自己的计时（**常常比 usage 更全**）
+            #   3. wallclock_s / first_token_s —— 请求壳上的墙钟
+            # 实测引擎：`usage` 只对**真正走完生成**的请求填充，
+            # 其余（比如被用户中途取消的）给 `{}`，但 `timings` 里
+            # prompt_n / predicted_n / predicted_per_second 照样齐全 ——
+            # 于是只看 usage 的话这些行整片破折号，明明有数却不显示。
+            prompt = (u.get("prompt_tokens") or u.get("input_tokens")
+                      or t.get("prompt_n"))
+            cached = (t.get("cache_n")
+                      or (u.get("prompt_tokens_details") or {}).get("cached_tokens"))
+            out_tok = (u.get("completion_tokens") or u.get("output_tokens")
+                       or t.get("predicted_n"))
+            rate = t.get("predicted_per_second")
+            ttft = r.get("first_token_s")
+            wall = r.get("wallclock_s")
+            # 状态列：引擎把「没走完生成」的请求也报成 completed。
+            # 判据是 **usage 与 timings 两个都给不出 token 数** + 时长极短。
+            # 只看 usage 会误伤：实测那 16 条 usage 虽然是 {}，但 timings
+            # 里 prompt_n=11404 / predicted_n=3885 / 速率 113.4 全都齐 ——
+            # 那是**同一个请求重复记账**（同一起止时间反复入库），数字本身
+            # 是真实的，只是时长被记成 0.01 s。那种情况保持「已完成」。
+            # 只有两个来源都空，才是真的没产出任何 token。
+            wall = r.get("wallclock_s")
+            _has_tok = bool(u) or bool(t.get("predicted_n") or t.get("prompt_n"))
+            state_txt = _mon_state_txt(r.get("state"))
+            if (r.get("state") == "completed" and not _has_tok
+                    and isinstance(wall, (int, float)) and wall < 0.5):
+                state_txt = tr("req.st.aborted")
+            self.mon_tv.insert("", "end", iid=str(r.get("id")),
+                               tags=("odd" if i % 2 else "even",), values=(
+                hms(r.get("started_at", 0)),
+                (r.get("path") or "").replace("/v1/", ""),
+                # 状态必须本地化：引擎报的是 completed / running 这类英文枚举，
+                # 直接印出来在中文界面里就是一个陌生的英文单词（还被列宽截成
+                # "complete"，连词都不是了）。
+                state_txt,
+                kt(prompt),
+                # 缓存 0 也要显示 0，不能显示破折号：这一条确实命中了 0 个
+                # 缓存 token，那是个**确定的数**，不是"没有数据"。
+                # 破折号只留给真的取不到（prompt 缺失）的情形。
+                (kt(cached) if isinstance(cached, (int, float)) and prompt else "–"),
+                kt(out_tok),
+                num(rate, 1) if isinstance(rate, (int, float)) else "–",
+                f"{num(ttft, 2)}s" if isinstance(ttft, (int, float)) else "–",
+                f"{num(wall, 1)}s" if isinstance(wall, (int, float)) else "–",
+            ))
+        if keep and self.mon_tv.exists(keep[0]):
+            self.mon_tv.selection_set(keep[0])
+        elif not self.mon_sel and rows:
+            # 首次进入自动选中第一条，方便直接阅读
+            first = str(rows[0].get("id"))
+            self.mon_tv.selection_set(first)
+            self.root.after(0, self._mon_select)
+        self.mon_foot.configure(text=tr("req.foot", n=len(self.mon), cap=self.mon_cap))
+
+    def _mon_draw_detail(self):
+        if not hasattr(self, "mon_text"):
+            return
+        d = self.mon_detail
+        t = self.mon_text
+        t.configure(state="normal")
+        t.delete("1.0", "end")
+        if not d:
+            t.insert("end", tr("req.none") if not self.mon else tr("req.pick"), "dim")
+            t.configure(state="disabled")
+            return
+        if d.get("_err"):
+            t.insert("end", tr("tools.failed", e=d["_err"]), "err")
+            t.configure(state="disabled")
+            return
+        view = self.mon_view
+        if view == "read":
+            self._mon_read_view(t, d)
+        elif view == "tools":
+            self._mon_tools_view(t, d)
+        elif view == "input":
+            t.insert("end", tr("req.request") + "\n", "h")
+            body = d.get("input") or ""
+            self._mon_insert_long(t, body)
+            if d.get("input_truncated"):
+                t.insert("end", "\n" + tr("req.trunc"), "dim")
+        else:
+            t.insert("end", tr("req.response") + "\n", "h")
+            if d.get("stream") and not d.get("response"):
+                t.insert("end", tr("req.streamed"), "dim")
+            else:
+                self._mon_insert_long(t, d.get("response") or "")
+                if d.get("response_truncated"):
+                    t.insert("end", "\n" + tr("req.trunc"), "dim")
+        t.configure(state="disabled")
+
+    _MON_LONGTOK = re.compile(r"\S{18,}")
+
+    def _mon_insert_long(self, t, body):
+        """插入原始报文，把其中的长 token（模型名、路径、Base64）打上
+        不折行的 "nw" tag。
+
+        为什么要单独处理模型名这类**并不算特别长**的串：
+        报文是带缩进的 JSON，`"model": "qwen4-35b-a3b-abliterated"` 这一行
+        在缩进之后只剩约 30 个半角字符的可用宽度，而模型名本身有 26 个。
+        word 模式下 Tk 找不到可折的空格，就从中间切 —— 实测被切成
+        `qwen4-35b-a3b-abl` + `iterated`，第二行还带着原缩进，
+        读起来像 JSON 结构坏了。
+        阈值取 18 而不是 28：上面这串模型名只有 26 个字符，
+        用 28 会漏掉它（这一条就是实测漏网的那次）。18 个字符的普通英文
+        单词极少见，不会把正常散文误标成不折行。
+        """
+        if body is None:
+            return
+        pos = 0
+        for m in self._MON_LONGTOK.finditer(body):
+            if m.start() > pos:
+                t.insert("end", body[pos:m.start()])
+            t.insert("end", m.group(0), "nw")
+            pos = m.end()
+        if pos < len(body):
+            t.insert("end", body[pos:])
+
+    def _mon_read_view(self, t, d):
+        raw = d.get("input") or ""
+        body = None
+        try:
+            body = json.loads(raw)
+        except Exception:
+            body = None
+        if isinstance(body, dict):
+            # 报文本身是完整 JSON 时，逐条列出每条消息，比摊开一整块
+            # 带缩进和转义换行的原始字符串好读得多。
+            #
+            # 原来的条件是 body.get("messages") 必须是 list —— 但引擎实测
+            # 收的就是 `{"model": ..., "messages": [...]}`，能解析；真正
+            # 让它掉进原始报文分支的是**报文被截断**（input_truncated=True，
+            # 输入被切到 128 KB，JSON 尾巴没了）而解析失败。
+            # 截断时 d["input"] 仍是头 128 KB 的合法前缀，json.loads 抛异常，
+            # 于是把整块原文连缩进带 \n 转义铺出来 —— 模型名就会被
+            # word 折行从中间劈开，长行也难读。
+            self._mon_render_messages(t, body, raw, d)
+            return
+        t.insert("end", tr("req.prompt") + "\n", "h")
+        self._mon_insert_long(t, raw + "\n\n")
+        if d.get("input_truncated"):
+            t.insert("end", tr("req.cutShort") + "\n\n", "dim")
+        if d.get("input_truncated"):
+            t.insert("end", tr("req.trunc") + "\n\n", "dim")
+        if d.get("reasoning"):
+            t.insert("end", tr("req.thinking") + "\n", "h")
+            t.insert("end", d["reasoning"] + "\n\n", "think")
+        if d.get("output"):
+            t.insert("end", tr("req.answer") + "\n", "h")
+            t.insert("end", d["output"] + "\n", "")
+        if d.get("error"):
+            t.insert("end", "\n" + str(d["error"]), "err")
+        if d.get("tool_calls"):
+            t.insert("end", "\n" + tr("req.tools") + "\n", "h")
+            t.insert("end", json.dumps(d["tool_calls"], ensure_ascii=False, indent=1), "tool")
+
+    def _mon_render_messages(self, t, body, raw, d):
+        """把解析成功的报文按「role → 内容」逐条铺开。"""
+        msgs = body.get("messages")
+        if isinstance(msgs, list) and msgs:
+            # 参数（模型名、温度等）放在最前面，一行一个，用弱化色 ——
+            # 它们是这份请求的"抬头"，不是对话内容，不该与消息混在一起。
+            #
+            # `tools` 要单独处理：它的值是一整个函数定义数组（实测这条
+            # 请求的 tools 有 4 个函数、合计数千字符），原样铺开会在
+            # 提示词之前先糊一大段 JSON，把真正的对话正文挤到屏幕外，
+            # 读者以为"这个面板显示的是 JSON 不是消息"。
+            # 这是「工具」那一栏的职责，这里只报个数并指向那一栏。
+            tools = body.get("tools")
+            for k, v in body.items():
+                if k in ("messages", "tools"):
+                    continue
+                vs = v if isinstance(v, str) else json.dumps(v, ensure_ascii=False)
+                t.insert("end", f"{k}\n", "dim")
+                self._mon_insert_long(t, "  " + vs + "\n")
+            if isinstance(tools, list) and tools:
+                t.insert("end", tr("req.toolsN", n=len(tools)) + "\n", "dim")
+            t.insert("end", "\n")
+            for m in msgs:
+                if not isinstance(m, dict):
+                    continue
+                role = m.get("role") or "?"
+                content = m.get("content")
+                if isinstance(content, list):
+                    parts = []
+                    for c in content:
+                        if isinstance(c, dict):
+                            parts.append(str(c.get("text") or c.get("type") or ""))
+                    content = " ".join(p for p in parts if p)
+                t.insert("end", f"{role}\n", "role")
+                self._mon_insert_long(t, (str(content) if content is not None else "") + "\n\n")
+        else:
+            # 解析成功但不是对话格式（比如 /v1/completions 的 prompt 字段），
+            # 原样铺开也比丢掉好。
+            t.insert("end", tr("req.prompt") + "\n", "h")
+            self._mon_insert_long(t, raw + "\n\n")
+        if d.get("input_truncated"):
+            t.insert("end", tr("req.trunc") + "\n\n", "dim")
+        if d.get("reasoning"):
+            t.insert("end", tr("req.thinking") + "\n", "h")
+            self._mon_insert_long(t, d["reasoning"] + "\n\n")
+        if d.get("output"):
+            t.insert("end", tr("req.answer") + "\n", "h")
+            self._mon_insert_long(t, d["output"] + "\n")
+        if d.get("error"):
+            t.insert("end", "\n" + str(d["error"]), "err")
+        if d.get("tool_calls"):
+            t.insert("end", "\n" + tr("req.tools") + "\n", "h")
+            t.insert("end", json.dumps(d["tool_calls"], ensure_ascii=False, indent=1), "tool")
+
+    def _mon_tools_view(self, t, d):
+        tools = d.get("tools") or []
+        if not tools:
+            t.insert("end", tr("req.noTools"), "dim")
+        for tool in tools:
+            fn = tool.get("function") or tool
+            t.insert("end", str(fn.get("name")) + "\n", "role")
+            t.insert("end", str(fn.get("description") or "") + "\n\n", "dim")
+        calls = d.get("tool_calls") or []
+        if not calls:
+            t.insert("end", tr("req.noToolCalls"), "dim")
+        else:
+            t.insert("end", "\n", "")
+            t.insert("end", json.dumps(calls, ensure_ascii=False, indent=1), "tool")
+
+    def draw_req_metrics(self):
+        M = self.M or {}
+        reqs = req_list(M)
+        for i in self.tv.get_children():
+            self.tv.delete(i)
+        for i, r in enumerate(reqs):
+            pt = r.get("prompt_tokens") or 0
+            do = r.get("drafts_offered") or 0
+            self.tv.insert("", "end", tags=("odd" if i % 2 else "even",), values=(
+                hms(r.get("time", 0)),
+                (r.get("path") or "").replace("/v1/", ""),
+                r.get("slot", "–"),
+                f"{num(r.get('duration_s'), 1)}s",
+                kt(pt),
+                f"{round((r.get('reused') or 0)/pt*100)}%" if pt else "–",
+                kt(r.get("output_tokens")),
+                num(r.get("decode_tok_s"), 1),
+                f"{num(r.get('ttft_s'), 2)}s" if r.get("ttft_s") is not None else "–",
+                f"{round(r['hit_rate']*100)}%" if isinstance(r.get("hit_rate"), (int, float)) else "–",
+                f"{round((r.get('drafts_accepted') or 0)/do*100)}%" if do else "–",
+                r.get("finish") or "",
+            ))
+
+    # ---------- 日志页 ----------
+    def _page_logs(self):
+        f = self.pages["logs"]
+        top = tk.Frame(f, bg=C.BG)
+        top.pack(fill="x", pady=(0, P(8)))
+        self.logstat = tk.Label(top, text=tr("logs.connecting"), bg=C.BG, fg=C.TEXT2, font=F(13))
+        self.logstat.pack(side="left")
+        self.log_seg = Seg(top, [("all", tr("logs.all")), ("warn", tr("logs.warn")),
+                                 ("eng", tr("logs.eng")), ("srv", tr("logs.srv")),
+                                 ("proc", tr("logs.proc"))],
+                           value=self.log_filter, cmd=self.set_log_filter, h=30)
+        self.log_seg.pack(side="left", padx=(P(G.S3), 0))
+        self.btn(top, tr("logs.clear"), lambda: (self.logs.clear(), self.draw_logs())).pack(side="right")
+        # 长行显示方式：折行 / 单行。
+        #
+        # 引擎的单行日志能到 300+ 字符，视口一次只放得下 119 字符（实测
+        # xview=(0.0, 0.717)）。原来只有 wrap="none" + 横向滚动条，而滚动条
+        # 拇指一开始就占满 71.7%，看着像"已经到底了"，用户根本想不到还能往右拖，
+        # 于是看到的永远是断在半个单词上的日志（`…in the start's pa`）。
+        # 折行是读日志的默认需求；单行的价值是"按列对齐"（比如逐块打印的
+        # 分配表），所以留成可切换，而不是二选一。
+        self.log_wrap = tk.BooleanVar(value=True)
+        self.b_log_wrap = self.btn(top, tr("logs.wrapOn"), self._toggle_log_wrap, "plain")
+        self.b_log_wrap.pack(side="right", padx=(0, P(G.S2)))
+
+        wrap = RCard(f)
+        wrap.pack(fill="both", expand=True)
+        # pady 给够一行的高度：Text 视口是整块矩形，最后一行如果正好压在
+        # 下边界上会被切掉半截（日志页实测如此）。12pt 等宽字一行约 17px，
+        # 底部留 20px 保证最后一行永远完整。
+        # 日志行普遍很长（引擎的单行日志能到 300+ 字符）。wrap="none" 下
+        # 没有横向滚动条就会把尾巴直接裁掉，用户看到的是一句断在半个单词上的
+        # 日志，等于不可读。这里配横竖两根滚动条：默认按原样单行显示（保留缩进
+        # 对齐，方便按列读），要看全就往右拖。
+        logwrap = tk.Frame(wrap.inner, bg=C.CARD)
+        logwrap.pack(side="left", fill="both", expand=True, pady=(0, P(20)))
+        self.logtext = tk.Text(logwrap, bg=C.CARD, fg=C.TEXT, font=F(12, mono=True),
+                               height=10, relief="flat", padx=P(4), pady=P(4), wrap="none",
+                               state="disabled", spacing1=1, spacing3=1)
+        sb = ttk.Scrollbar(logwrap, orient="vertical", command=self.logtext.yview)
+        sbx = ttk.Scrollbar(logwrap, orient="horizontal", command=self.logtext.xview)
+        self.log_sbx = sbx
+        self.logtext.configure(yscrollcommand=sb.set, xscrollcommand=sbx.set)
+        sb.pack(side="right", fill="y")
+        self.logtext.pack(side="top", fill="both", expand=True)
+        sbx.pack(side="bottom", fill="x")
+        self.logtext.tag_configure("t", foreground=C.TEXT3)
+        self.logtext.tag_configure("src", foreground=C.INDIGO)
+        self.logtext.tag_configure("msg", foreground=C.TEXT)
+        self.logtext.tag_configure("warn", foreground=C.ORANGE_T)
+        # ×N 重复计数用的弱化色。不配这个 tag 的话 insert(..., "dim") 会
+        # 抛 TclError（未知 tag 名在 Text 上不会自动创建）。
+        self.logtext.tag_configure("dim", foreground=C.TEXT3)
+        self.logtext.tag_configure("ok", foreground=C.GREEN_T)
+        self.logtext.tag_configure("error", foreground=C.RED)
+        # 所有控件都建好之后按默认（折行）配一次，避免首帧按 wrap="none" 排版。
+        self._apply_log_wrap()
+
+    def _toggle_log_wrap(self):
+        self.log_wrap.set(not self.log_wrap.get())
+        self._apply_log_wrap()
+
+    def _apply_log_wrap(self):
+        """按 self.log_wrap 设置 Text 的折行方式，并同步按钮与提示。
+
+        wrap 用 "word" 而不是 "char"。
+        之前担心"路径、sha256、--config D:/... 这些不含空格的长串在 word
+        下不折行会被裁"，所以用了 char —— 但实测 char 会把普通单词从中间
+        劈开：`bytes` 变成 `byte` + 换行 + `s`、`pinned` 变成 `pinne` + `d`，
+        日志里出现一整行只有 "s" 的残片，比原文还难读。
+        而 word 模式对"单个词超过整行宽"的情况，Tk 会自己把它切断
+        （不会溢出边界），这已经是两种方案里更可读的一种。
+        """
+        if not hasattr(self, "logtext"):
+            return
+        on = bool(self.log_wrap.get())
+        self.logtext.configure(wrap="word" if on else "none")
+        try:
+            self.b_log_wrap.configure(
+                text=tr("logs.wrapOn") + (" ✓" if on else ""))
+        except Exception:
+            pass
+        # 折行时横向滚动条没有意义，藏起来减少视觉噪声；单行时再放出来。
+        try:
+            if on:
+                self.log_sbx.pack_forget()
+            else:
+                self.log_sbx.pack(side="bottom", fill="x")
+        except Exception:
+            pass
+
+    def set_log_filter(self, key):
+        self.log_filter = key
+        self.log_seg.set_value(key)
+        self.draw_logs()
+
+    # 引擎加载权重时会逐块打印专家分配到哪张卡、多少字节。实测一次加载
+    # 这类行有几百条，格式固定：
+    #   load: share cuda0 4859541200 7057245296
+    #   load: weights 5506054800 10506627888
+    # 它们全部是 info 级，会把"全部"和"引擎"两个筛选灌满，用户翻到底也看不到
+    # 真正有用的那一行（ready / error / 换了哪个模型）。
+    # 处理方式：同一次加载里连续的这类行合并成一条计数，加载结束后用一行
+    # "权重分配 312 条"替掉整段，而不是整段隐藏 —— 否则用户会怀疑日志丢了。
+    # 引擎逐块打印的两组噪声：
+    #   1) basalt load: weights <off> <total>      —— 每个专家权重块一条
+    #   2) basalt load: share cuda0 <off> <total>  —— 每个显存共享段一条
+    #      同族还有 share ram …，所以匹配 share 后面的任意位置名，不要只认 cuda0
+    # 前缀是 "basalt load:"，不是 "load:" —— 原来只认后者，实测一条都匹配不上，
+    # 折叠完全没生效，日志页仍被几百行刷满。
+    _LOAD_NOISE = re.compile(r"^(?:basalt\s+)?load:\s+(?:weights\b|share\s+\w+)")
+
+    def _squash_load_noise(self, lines):
+        out = []
+        i, n = 0, len(lines)
+        while i < n:
+            msg = _strip_dup_ts(lines[i].get("msg", ""))
+            if self._LOAD_NOISE.match(msg):
+                j = i
+                while j < n and self._LOAD_NOISE.match(
+                        _strip_dup_ts(lines[j].get("msg", ""))):
+                    j += 1
+                # 只有 1~2 条就照常显示，成段了才折叠
+                if j - i >= 4:
+                    out.append(dict(lines[i], lvl="dim",
+                                    msg=tr("logs.loadNoise", n=j - i)))
+                    i = j
+                    continue
+            out.append(lines[i])
+            i += 1
+        return out
+
+    def _fold_repeats(self, lines):
+        """把**紧邻的完全相同**的消息折叠成一条，末尾标 ×N。
+
+        引擎会重复输出同一行（实测 `basalt verify: captured the 1-token
+        window` 一口气写 4 遍、`prompt 11404 tokens = ...` 写 2 遍），
+        这不是启动器的问题，但原样铺在界面上会让"到底发生了什么"变得
+        极难筛读 —— 4 条一字不差的行并排，读者会先去怀疑界面渲染坏了。
+        折叠时保留第一条的时间戳与等级，只在末尾加 ×N，
+        不隐藏"发生过几次"这个事实。
+        只折叠**紧邻**的：同样的行隔了几十条再出现，那是另一件事。
+        """
+        out = []
+        for l in lines:
+            key = _strip_dup_ts(l.get("msg", ""))
+            if out and key:
+                prev = out[-1]
+                if prev.get("_repkey") == key:
+                    prev["_rep"] = prev.get("_rep", 1) + 1
+                    continue
+            item = dict(l)
+            item["_repkey"] = key
+            item["_rep"] = 1
+            out.append(item)
+        return out
+
+    def draw_logs(self):
+        lines = self.logs
+        f = self.log_filter
+        if f == "warn":
+            lines = [l for l in lines if l.get("lvl") in ("warn", "error", "ok")]
+        elif f != "all":
+            lines = [l for l in lines if l.get("src") == f]
+        lines = self._squash_load_noise(lines)
+        lines = self._fold_repeats(lines)
+        self.logstat.configure(text=tr("logs.live", n=len(lines)))
+        self.logtext.configure(state="normal")
+        near = self.logtext.yview()[1] > 0.98
+        self.logtext.delete("1.0", "end")
+        # 折行时给续行一个悬挂缩进：第一行从最左开始，折下来的那一段缩进到
+        # 正文列（时间戳 + 来源共 18 个等宽字符宽）。
+        # 不加缩进的话，折行后的续行顶格起，和下一行的时间戳挤在同一列，
+        # 屏幕上看起来像"多出来一条没有时间戳的日志"，实测就是如此。
+        hang = 0
+        if bool(self.log_wrap.get()):
+            try:
+                _f = tkfont.Font(font=F(12, mono=True))
+                # 悬挂缩进必须等于**真实前缀宽度**（"MM-DD HH:MM:SS" + 两空格
+                # + 来源 4 字符），续行才会正好落在正文左缘。
+                # 原来按 "0"*18 估：等宽字体下量得 162px，而实际前缀是 180px，
+                # 差 18px —— 续行比正文左缘更靠左，读者会把它当成新的一条日志。
+                # 直接用同样格式的样本文本量，不靠字符数推算。
+                hang = _f.measure("00-00 00:00:00" + "  " + "M" * 4)
+            except Exception:
+                hang = 0
+        else:
+            hang = 0
+        # 段落级属性必须**先配好 tag 再插文字**。lmargin1/lmargin2 作用于
+        # "整段"（一个 \n 结尾的区间），事后 tag_add 只在插入时算过一次的
+        # 段落缩进不会重排 —— 实测先插后加，续行仍然顶格。
+        self.logtext.tag_configure("hang", lmargin1=0, lmargin2=hang)
+        for l in lines[-800:]:
+            d = time.localtime(l.get("t", 0))
+            ts = f"{d.tm_mon:02d}-{d.tm_mday:02d} {d.tm_hour:02d}:{d.tm_min:02d}:{d.tm_sec:02d}"
+            lvl = l.get("lvl", "info")
+            start = self.logtext.index("end-1c")
+            self.logtext.insert("end", ts + "  ", "t")
+            self.logtext.insert("end", f"{l.get('src', ''):<4}", "src" if lvl == "info" else lvl)
+            _rep = l.get("_rep") or 1
+            self.logtext.insert("end", _strip_dup_ts(l.get("msg", "")),
+                                "msg" if lvl == "info" else lvl)
+            if _rep > 1:
+                # ×N 用弱化色单独打，紧跟在消息末尾、换行之前。
+                # 拼进 msg 会让它跟随正文等级色，重复次数看起来像正文的
+                # 一部分；单独一个 tag 才像"注释"。
+                self.logtext.insert("end", tr("logs.repeat", n=_rep), "dim")
+            self.logtext.insert("end", "\n")
+            if hang:
+                self.logtext.tag_add("hang", start, self.logtext.index("end-1c"))
+        if not lines:
+            # 清空后是一片白，看不出"清空成功"还是"断了" —— 给一句说明。
+            self.logtext.insert("end", tr("logs.empty") + "\n", "t")
+        self.logtext.configure(state="disabled")
+        if near:
+            self.logtext.see("end")
+
+    # ---------- 对话页 ----------
+    def _page_chat(self):
+        f = self.pages["chat"]
+        # 这一条原来是一排裸标签 + 裸开关，直接铺在页面底色上：
+        # 「Salty 助手」开关是开、紧挨着的「思考」开关是关，两个 26px 的胶囊
+        # 颜色不同（绿 / 灰），读起来像"两个控件样式不统一"，而实际是
+        # 两个开关各自处在不同状态 —— 这是最容易被误读成 bug 的形态。
+        # 按 HIG：开关必须与它的标签构成一个可识别的整体，不同性质的设置
+        # 用分隔线分开，整条设置条要有一个明确的容器。
+        opt = RCard(f)
+        opt.pack(fill="x", pady=(0, P(G.S3)))
+        bar = opt.inner
+        self.v_salty = tk.BooleanVar(value=False)
+        self.v_think = tk.BooleanVar(value=True)
+        for i, (var, txt) in enumerate(((self.v_salty, tr("chat.salty")),
+                                        (self.v_think, tr("chat.think")))):
+            if i:
+                tk.Frame(bar, bg=C.SEP, width=1).pack(side="left", fill="y",
+                                                      padx=P(G.S3), pady=P(4))
+            tk.Label(bar, text=txt, bg=C.CARD, fg=C.TEXT, font=F(13)).pack(side="left")
+            Switch(bar, var).pack(side="left", padx=(P(G.S2), 0))
+        tk.Frame(bar, bg=C.SEP, width=1).pack(side="left", fill="y",
+                                              padx=P(G.S3), pady=P(4))
+        tk.Label(bar, text=tr("chat.effort"), bg=C.CARD, fg=C.TEXT, font=F(13)).pack(side="left")
+        self.v_effort = tk.StringVar(value="medium")
+        self.effort_seg = Seg(bar, [(e, e) for e in ("none", "low", "medium", "high", "xhigh", "max")],
+                              value="medium", cmd=lambda k: self.v_effort.set(k), h=28, padx=10,
+                              font=F(12))
+        self.effort_seg.pack(side="left", padx=(P(G.S2), 0))
+        actions = tk.Frame(f, bg=C.BG)
+        actions.pack(fill="x", pady=(0, P(G.S3)))
+        self.btn(actions, tr("chat.export"), self.chat_export, "plain").pack(side="right",
+                                                                              padx=(0, P(G.S2)))
+        self.btn(actions, tr("chat.params"), self.chat_toggle_params, "plain").pack(
+            side="right", padx=(0, P(G.S2)))
+        self.btn(actions, tr("chat.new"), self.chat_new).pack(side="right", padx=(0, P(G.S2)))
+        self.b_stop = self.btn(actions, tr("chat.stop"), self.chat_stop, "danger")
+        self.b_stop.pack(side="right", padx=(0, P(G.S2)))
+        # 没在生成时"停止"没有可停的东西 —— 灰掉，别给一个点了没反应的红按钮
+        self.b_stop.set_enabled(False)
+
+        # 采样参数抽屉
+        self.params_frame = tk.Frame(f, bg=C.CARD)
+        self.params_frame.pack(fill="x", pady=(0, P(G.S2)))
+        self.params_frame.pack_forget()
+        self.chat_vars = {}
+        prows = tk.Frame(self.params_frame, bg=C.CARD)
+        prows.pack(fill="x", padx=P(G.S3), pady=P(G.S3))
+        for i, (key, w) in enumerate((("temperature", 10), ("top_p", 9), ("top_k", 8),
+                                      ("min_p", 8), ("max_tokens", 10), ("seed", 12))):
+            cell = tk.Frame(prows, bg=C.CARD)
+            cell.grid(row=0, column=i, padx=(0, P(G.S2)))
+            tk.Label(cell, text=key, bg=C.CARD, fg=C.TEXT3, font=F(12), anchor="w").pack(anchor="w")
+            v = tk.StringVar()
+            e = tk.Entry(cell, textvariable=v, bg=C.CARD, fg=C.TEXT, font=F(13),
+                         relief="flat", bd=0, width=P(w))
+            e.pack()
+            self.chat_vars[key] = v
+        tk.Label(self.params_frame, text=tr("chat.sampling"), bg=C.CARD, fg=C.TEXT3,
+                 font=F(12), anchor="w").pack(fill="x", padx=P(G.S3), pady=(0, P(G.S3)))
+
+        # 聊天记录区：**必须在 foot 之前 pack**（见上面 foot 处的说明）。
+        # 用 side="top" + expand=True 让它吃掉 foot 之外的全部高度；
+        # foot 是 side="bottom"，Tk 会先给它分配固定高度，剩下的才归这里。
+        # 顺序颠倒（先 bottom 后 top 也一样成立，但 top 先 pack 更直观）。
+        wrap = RCard(f)
+        wrap.pack(side="top", fill="both", expand=True)
+        self.chat_wrap = wrap
+        self.chattext = tk.Text(wrap.inner, bg=C.CARD, fg=C.TEXT, font=F(15), relief="flat",
+                                height=10, padx=P(4), pady=P(4), wrap="word", state="disabled",
+                                spacing3=P(6))
+        sb = ttk.Scrollbar(wrap.inner, orient="vertical", command=self.chattext.yview)
+        self.chattext.configure(yscrollcommand=sb.set)
+        self.chattext.pack(side="left", fill="both", expand=True)
+        sb.pack(side="right", fill="y")
+        self.chat_sb = sb
+
+        def _chat_sb_sync(first, last):
+            """内容不足一屏时把滚动条藏掉。
+
+            ttk 的垂直滚动条在 (0.0, 1.0) 时滑块会占满整条轨道 —— 一条
+            从头到尾的灰色竖条。用户看到它第一反应是"下面还有很多内容"，
+            实际一句「发送一条消息」就到底了。空对话里那根条纯属误导，
+            有内容超出时才该出现。
+            """
+            sb.set(first, last)
+            try:
+                full = float(first) <= 0.0 and float(last) >= 1.0
+            except (TypeError, ValueError):
+                full = False
+            if full:
+                sb.pack_forget()
+            elif not sb.winfo_ismapped():
+                sb.pack(side="right", fill="y")
+
+        self.chattext.configure(yscrollcommand=_chat_sb_sync)
+        self.chattext.tag_configure("u", foreground=C.BLUE, font=F(15, "bold"))
+        self.chattext.tag_configure("a", foreground=C.TEXT)
+        self.chattext.tag_configure("think", foreground=C.TEXT2, font=F(13))
+        self.chattext.tag_configure("tool", foreground=C.TEAL_T, font=F(12, mono=True))
+        self.chattext.tag_configure("err", foreground=C.RED)
+        self.chattext.tag_configure("meta", foreground=C.TEXT3, font=F(12, mono=True))
+        self.chattext.tag_configure("dim", foreground=C.TEXT3, font=F(13))
+        if not self.chat_log:
+            self.chattext.configure(state="normal")
+            self.chattext.insert("end", tr("chat.empty"), "dim")
+            self.chattext.configure(state="disabled")
+
+        # ---------------- 底部输入区 ----------------
+        # 这里原来有四个兄弟元素各自 pack(fill="x")：状态行、输入条(bar)、
+        # 附件行(att)、再一个框 —— 而 att 是在 bar 之后才 pack 的，Tk 会把它
+        # 排在 bar **下面**。窗口高度不够时，最后打的包先被裁：实测
+        # 「Ctrl+Enter」提示和「附件 / 清空附件」两个按钮只剩上半截露在窗口底边外。
+        #
+        # 按 HIG 的正确结构：底部输入区是**一个整体**，先给它留出确定的高度，
+        # 再让上面的聊天记录区吃掉剩余空间。所以这里：
+        #   1. 先建容器 foot，用 pack(side="bottom") 把它钉在底部（Tk 会先分配底部空间）；
+        #   2. 容器内部从上到下 = 状态行 → 附件行 → 输入条；
+        #   3. 聊天记录区最后 pack，expand=True 吃剩下的高度。
+        # 这样无论窗口多矮，输入区都不会被裁。
+        foot = tk.Frame(f, bg=C.BG)
+        foot.pack(side="bottom", fill="x", pady=(0, P(12)))
+
+        # 输入条：多行输入框 + 右侧操作列（发送 / Ctrl+Enter / 附件 / 清空附件）
+        # 右列把"发出去"和"贴东西"放在一起，都是对这条输入的立即动作；
+        # 之前附件行单独占一整行横条，右侧一大段空白，和输入框也对不齐。
+        bar = tk.Frame(foot, bg=C.BG)
+        bar.pack(fill="x", pady=(P(G.S2), 0))
+        col = tk.Frame(bar, bg=C.BG)
+        col.pack(side="right", padx=(P(G.S3), 0), fill="y")
+        self.b_send = Btn(col, tr("chat.send"), self.chat_send, kind="primary", h=38, padx=20,
+                          font=F(15, "bold"))
+        self.b_send.pack(side="top", fill="x")
+        tk.Label(col, text=tr("chat.hint"), bg=C.BG, fg=C.TEXT3, font=F(12)).pack(
+            side="top", pady=(P(2), P(6)))
+        attrow = tk.Frame(col, bg=C.BG)
+        attrow.pack(side="top")
+        self.btn(attrow, tr("chat.attach"), self.chat_attach_files, "secondary").pack(side="left")
+        # 没有附件时「清空附件」要禁用：它原来一直是亮着的蓝色文字，
+        # 点下去什么也不发生 —— 用户会以为界面没响应，而不是"本来就没有东西可清"。
+        self.b_clearAtt = self.btn(attrow, tr("chat.clearAttach"),
+                                   self.chat_clear_attach, "plain")
+        self.b_clearAtt.pack(side="left", padx=(P(G.S2), 0))
+        try:
+            self.b_clearAtt.set_enabled(False)
+        except Exception:
+            pass
+        box = RCard(bar, pad=12, fill=C.CARD, radius=14, outline=C.SEP2)
+        box.pack(side="left", fill="both", expand=True)
+        self.chat_in = tk.Text(box.inner, height=3, bg=C.CARD, fg=C.TEXT, font=F(15),
+                               relief="flat", padx=0, pady=0, wrap="word")
+        self.chat_in.pack(fill="both", expand=True)
+        self.chat_in.bind("<Control-Return>", lambda e: self.chat_send())
+        # 输入区给占位提示。空状态那句「发送一条消息，试用已加载的模型。」
+        # 在上方的对话区里，而用户视线落在这个输入框上时那里是**一片空白**——
+        # 不知道能输入什么、也不知道 Ctrl+Enter 能发。占位语放在框里，
+        # 与「提示这条输入框干什么」就近对应，符合 HIG 的「操作与对象邻近」。
+        self._chat_ph = True
+        self.chat_in.insert("end", tr("chat.ph"))
+        self.chat_in.configure(fg=C.TEXT3)
+
+        def _chat_focus(_e=None):
+            if self._chat_ph:
+                self._chat_ph = False
+                self.chat_in.delete("1.0", "end")
+                self.chat_in.configure(fg=C.TEXT)
+
+        def _chat_blur(_e=None):
+            if not self.chat_in.get("1.0", "end").strip():
+                self._chat_ph = True
+                self.chat_in.delete("1.0", "end")
+                self.chat_in.insert("end", tr("chat.ph"))
+                self.chat_in.configure(fg=C.TEXT3)
+
+        self.chat_in.bind("<FocusIn>", _chat_focus)
+        self.chat_in.bind("<FocusOut>", _chat_blur)
+        self._chat_focus = _chat_focus
+        self._chat_blur = _chat_blur
+
+        # 附件清单单独一行，只在真有附件时才占高（空时 pack_forget）——
+        # 永远占位会在空态多出一条横线，看着像少了一块内容。
+        self.att = tk.Frame(foot, bg=C.BG)
+        self.attach_lbl = tk.Label(self.att, text="", bg=C.BG, fg=C.TEXT2, font=F(12), anchor="w")
+        self.attach_lbl.pack(side="left", fill="x", expand=True)
+
+        # 状态行钉在最底（一行 12 号字，空时不占高）
+        self.chat_stat = tk.Label(foot, text="", bg=C.BG, fg=C.TEXT3, font=F(12), anchor="w")
+        self.chat_stat.pack(fill="x", pady=(P(4), 0))
+
+    def chat_toggle_params(self):
+        if self.params_frame.winfo_ismapped():
+            self.params_frame.pack_forget()
+        else:
+            # before=self.chat_wrap：抽屉插在记录区**上方**（记录区是 side="top"，
+            # 排在它之前的兄弟会出现在它上面）。不能省 —— 省了会插到 foot 下面去。
+            self.params_frame.pack(fill="x", pady=(0, P(G.S2)), before=self.chat_wrap)
+
+    def chat_export(self):
+        from tkinter import filedialog
+        p = filedialog.asksaveasfilename(defaultextension=".md",
+                                        filetypes=[("Markdown", "*.md")],
+                                        initialfile="basalt-chat.md")
+        if not p:
+            return
+        try:
+            lines = ["# " + tr("chat.exportTitle"), ""]
+            for tag, text in self.chat_log:
+                lines.append(("\n" if tag in ("u", "a") else "") + text.rstrip())
+            with open(p, "w", encoding="utf-8") as f:
+                f.write("\n".join(lines))
+            self.stline.configure(text=tr("chat.exported", p=p))
+        except Exception as e:
+            self.stline.configure(text=str(e))
+
+    def chat_attach_files(self):
+        from tkinter import filedialog
+        paths = filedialog.askopenfiles(multiple=True, filetypes=[
+            (tr("dlg.textImage"), "*.txt *.md *.py *.json *.csv *.log *.png *.jpg *.jpeg *.gif *.webp"),
+            (tr("dlg.allFiles"), "*.*")])
+        import base64
+        for fh in paths:
+            p = fh.name
+            name = os.path.basename(p)
+            try:
+                if os.path.getsize(p) > 20 * 1024 * 1024:
+                    self._chat_append("err", tr("chat.attachTooBig", n=name) + "\n")
+                    continue
+                if p.lower().endswith((".png", ".jpg", ".jpeg", ".gif", ".webp")):
+                    ext = p.rsplit(".", 1)[-1].lower()
+                    mime = "image/jpeg" if ext in ("jpg", "jpeg") else f"image/{ext}"
+                    with open(p, "rb") as f:
+                        data = base64.b64encode(f.read()).decode("ascii")
+                    self.chat_attach.append({"name": name, "kind": "image", "mime": mime, "data": data})
+                else:
+                    with open(p, encoding="utf-8", errors="replace") as f:
+                        txt = f.read()
+                    self.chat_attach.append({"name": name, "kind": "text", "text": txt})
+            except Exception as e:
+                self._chat_append("err", f"{name}: {e}\n")
+        self._chat_attach_label()
+
+    def chat_clear_attach(self):
+        self.chat_attach = []
+        self._chat_attach_label()
+
+    def _chat_attach_label(self):
+        if not hasattr(self, "attach_lbl"):
+            return
+        names = " · ".join(a["name"] for a in self.chat_attach)
+        self.attach_lbl.configure(text=names)
+        # 「清空附件」跟着有没有附件一起启用/禁用，否则它一直亮着却点了没反应
+        if hasattr(self, "b_clearAtt"):
+            try:
+                self.b_clearAtt.set_enabled(bool(names))
+            except Exception:
+                pass
+        # 没有附件时把整行收起来：常驻空行会在输入框下方多出一条横白，
+        # 看着像"这里本该有内容却没加载出来"。
+        try:
+            if names:
+                self.att.pack(fill="x", pady=(P(G.S2), 0))
+            else:
+                self.att.pack_forget()
+        except Exception:
+            pass
+
+    def _chat_content(self, text):
+        """把文本与附件合成 OpenAI 的 content（纯文本或 content 数组）。"""
+        if not self.chat_attach:
+            return text
+        parts = []
+        extra = ""
+        for a in self.chat_attach:
+            if a["kind"] == "text":
+                extra += tr("chat.attachBlock", n=a["name"], t=a["text"])
+            else:
+                parts.append({"type": "image_url",
+                              "image_url": {"url": f"data:{a['mime']};base64,{a['data']}"}})
+        if not parts:
+            return text + extra
+        parts.insert(0, {"type": "text", "text": text + extra})
+        return parts
+
+    def chat_new(self):
+        self.chat_log = []
+        self.chattext.configure(state="normal")
+        self.chattext.delete("1.0", "end")
+        self.chattext.insert("end", tr("chat.empty"), "dim")
+        self.chattext.configure(state="disabled")
+        self.chat_stat.configure(text="")
+
+    def chat_stop(self):
+        self.chat_abort.set()
+        # 真正断开 HTTP 流，引擎才会释放推理；只置标志位不够。
+        resp = self.chat_resp
+        if resp is not None:
+            try:
+                resp.close()
+            except Exception:
+                pass
+
+    def _chat_sampling(self):
+        body = {}
+        for key, var in getattr(self, "chat_vars", {}).items():
+            val = var.get().strip()
+            if not val:
+                continue
+            try:
+                body[key] = float(val) if key in ("temperature", "top_p", "min_p") else int(val)
+            except ValueError:
+                continue
+        return body
+
+    def chat_send(self):
+        if self.chat_busy:
+            return
+        # 占位语不是用户输入，不能当消息发出去。
+        # 输入框里的 "输入消息，Ctrl+Enter 发送" 只是提示，用户点「发送」
+        # 时若没打字，这一整句会被当成 prompt 送给模型 —— 模型会一本正经地
+        # 回答"我该怎么发送消息"，看起来像答非所问。
+        if getattr(self, "_chat_ph", False):
+            return
+        text = self.chat_in.get("1.0", "end").strip()
+        if not text and not self.chat_attach:
+            return
+        if not text:
+            text = tr("chat.attachOnly")
+        content = self._chat_content(text)
+        self.chat_in.delete("1.0", "end")
+        # 发完把占位语放回去（输入框又空了，它该重新提示能输入什么）。
+        # 不能只删不填：删完之后框里一片白，与第一次进来时的样子不一致。
+        self._chat_ph = True
+        self.chat_in.insert("end", tr("chat.ph"))
+        self.chat_in.configure(fg=C.TEXT3)
+        self._chat_append("u", tr("chat.you") + "\n")
+        self._chat_append("a", text + (tr("chat.attachCount", n=len(self.chat_attach))
+                                      if self.chat_attach else "") + "\n\n")
+        self._chat_append("u", tr("chat.model") + "\n")
+        self.chat_attach = []
+        self._chat_attach_label()
+        self.chat_busy = True
+        self.chat_abort.clear()
+        self.b_send.set_enabled(False)
+        if hasattr(self, "b_stop"):
+            self.b_stop.set_enabled(True)
+        threading.Thread(target=self._chat_run, args=(content,), daemon=True).start()
+
+    def _chat_append(self, tag, text):
+        if not text:
+            return
+        self.chat_log.append((tag, text))
+        self.chattext.configure(state="normal")
+        self.chattext.insert("end", text, tag)
+        self.chattext.configure(state="disabled")
+        self.chattext.see("end")
+
+    def _chat_model(self):
+        M = self.M or {}
+        models = M.get("models") or []
+        m = next((x for x in models if (x.get("status") or {}).get("value") == "loaded"
+                  and not x.get("asleep")), None)
+        return (m or {}).get("id") or (M.get("engine") or {}).get("model") or ""
+
+    def _chat_run(self, content):
+        salty = self.v_salty.get()
+        msgs = ([{"role": "system", "content": SALTY_PROMPT}] if salty else []) + \
+               [{"role": "user", "content": content}]
+        rounds = 0
+        usage = None
+        t0 = time.time()
+        ttft = None
+        try:
+            while True:
+                body = {"model": self._chat_model(), "messages": msgs, "stream": True,
+                        "temperature": 0.7,
+                        "reasoning_effort": self.v_effort.get() if self.v_think.get() else "none"}
+                body.update(self._chat_sampling())
+                offer_tools = salty and rounds < SALTY_MAX_ROUNDS
+                if offer_tools:
+                    body["tools"] = SALTY_TOOLS
+                    body["tool_choice"] = "auto"
+                res = self._chat_stream(body)
+                usage = res.get("usage") or usage
+                if ttft is None and res.get("ttft") is not None:
+                    ttft = res["ttft"]
+                if self.chat_abort.is_set():
+                    self._ui(self._chat_append, "err", "\n" + tr("chat.stop"))
+                    break
+                calls = res.get("tool_calls") or []
+                if not calls or not offer_tools:
+                    break
+                msgs.append({"role": "assistant", "content": res.get("content") or None,
+                             "tool_calls": calls})
+                for c in calls:
+                    fn = (c.get("function") or {})
+                    name = fn.get("name")
+                    try:
+                        args = json.loads(fn.get("arguments") or "{}")
+                    except Exception:
+                        args = None
+                    if args is None:
+                        out = "Error: the arguments were not valid JSON"
+                    else:
+                        try:
+                            out = self._run_tool(name, args)
+                        except Exception as e:
+                            out = f"Error: {e}"
+                            self._ui(self._chat_append, "err",
+                                            tr("chat.toolErr", e=e) + "\n")
+                    msgs.append({"role": "tool", "tool_call_id": c.get("id"), "content": out})
+                rounds += 1
+                if rounds >= SALTY_MAX_ROUNDS:
+                    self._ui(self._chat_append, "dim", "\n" + tr("chat.budget") + "\n")
+                    msgs.append({"role": "user", "content": SALTY_LAST_ROUND})
+        except Exception as e:
+            self._ui(self._chat_append, "err", tr("chat.failed", e=e) + "\n")
+        finally:
+            meta = ""
+            if usage:
+                meta = f"\n\n[{usage.get('prompt_tokens','?')} in / {usage.get('completion_tokens','?')} out]"
+            self._ui(self._chat_append, "meta", meta + "\n")
+            if usage:
+                rate = usage.get("completion_tokens", 0) / max(time.time() - t0, 1e-6)
+                self._ui(lambda: self.chat_stat.configure(
+                    text=tr("chat.stat", rate=num(rate, 1), n=usage.get("completion_tokens", 0),
+                            ttft=num((ttft or 0) * 1000, 0))))
+            self.chat_busy = False
+
+            def _restore():
+                self.b_send.set_enabled(True)
+                if hasattr(self, "b_stop"):
+                    self.b_stop.set_enabled(False)
+            self._ui(_restore)
+
+    def _chat_stream(self, body):
+        """一次流式请求；返回 {content, reasoning, tool_calls, usage, ttft}。"""
+        req = urllib.request.Request(self.up.base + "/v1/chat/completions",
+                                     data=json.dumps(body).encode("utf-8"), method="POST")
+        req.add_header("Authorization", "Bearer " + self.up.key)
+        req.add_header("Content-Type", "application/json")
+        resp = self.up.opener.open(req, timeout=600)
+        self.chat_resp = resp
+        content, reasoning = "", ""
+        calls = {}
+        usage = None
+        ttft = None
+        think_open = False
+        t0 = time.time()
+        try:
+            for raw in resp:
+                if self.chat_abort.is_set():
+                    break
+                line = raw.decode("utf-8", "replace").strip()
+                if not line.startswith("data: "):
+                    continue
+                pay = line[6:].strip()
+                if pay == "[DONE]":
+                    continue
+                try:
+                    d = json.loads(pay)
+                except json.JSONDecodeError:
+                    continue
+                if d.get("usage"):
+                    usage = d["usage"]
+                ch = (d.get("choices") or [{}])[0]
+                dl = ch.get("delta") or {}
+                rc = dl.get("reasoning_content") or dl.get("reasoning") or ""
+                if rc:
+                    if not think_open:
+                        self._ui(self._chat_append, "think", tr("chat.thinking"))
+                        think_open = True
+                    self._ui(self._chat_append, "think", rc)
+                    reasoning += rc
+                if dl.get("content"):
+                    if ttft is None:
+                        ttft = time.time() - t0
+                    if think_open:
+                        self._ui(self._chat_append, "think", "\n\n")
+                        think_open = False
+                    self._ui(self._chat_append, "a", dl["content"])
+                    content += dl["content"]
+                for tc in dl.get("tool_calls") or []:
+                    i = tc.get("index", 0)
+                    cur = calls.setdefault(i, {"id": None, "type": "function",
+                                               "function": {"name": "", "arguments": ""}})
+                    if tc.get("id"):
+                        cur["id"] = tc["id"]
+                    fn = tc.get("function") or {}
+                    if fn.get("name"):
+                        cur["function"]["name"] += fn["name"]
+                    if fn.get("arguments"):
+                        cur["function"]["arguments"] += fn["arguments"]
+        finally:
+            try:
+                resp.close()
+            except Exception:
+                pass
+            self.chat_resp = None
+        return {"content": content, "reasoning": reasoning,
+                "tool_calls": [calls[k] for k in sorted(calls)], "usage": usage, "ttft": ttft}
+
+    def _run_tool(self, name, args):
+        if name == "live_state":
+            self._ui(self._chat_append, "tool", tr("chat.toolState") + "\n")
+            try:
+                cfg = self.up.get_json("/api/salty/config", timeout=20)
+            except Exception as e:
+                cfg = {"error": str(e)}
+            return salty_live_state(self.M, cfg, self.bench_last)
+        if name == "search_docs":
+            q = str(args.get("query") or "")
+            self._ui(self._chat_append, "tool", tr("chat.toolSearch", q=q) + "\n")
+            j = self.up.get_json("/api/docs/search?q=" + urllib.parse.quote(q), timeout=25)
+            res = j.get("results") or []
+            if not res:
+                return "No results."
+            return "\n\n".join(f"{r.get('path')}#{r.get('heading')}\n{r.get('snippet')}" for r in res[:8])
+        if name == "read_doc":
+            p = str(args.get("path") or "")
+            sec = args.get("section")
+            self._ui(self._chat_append, "tool", tr("chat.toolRead", p=p) + "\n")
+            url = "/api/docs/read?path=" + urllib.parse.quote(p)
+            if sec:
+                url += "&section=" + urllib.parse.quote(str(sec))
+            return self.up.get_json(url, timeout=25).get("content") or ""
+        return f"Error: unknown tool {name}"
+
+    # ---------- 基准页 ----------
+    def _page_bench(self):
+        f = self.pages["bench"]
+        head = tk.Frame(f, bg=C.BG)
+        head.pack(fill="x")
+        tk.Label(head, text=tr("bench.title"), bg=C.BG, fg=C.TEXT, font=F(22, "bold")).pack(side="left")
+        self.bench_btn = self.btn(head, tr("bench.run"), self.bench_toggle, "primary")
+        self.bench_btn.pack(side="right")
+
+        card = RCard(f)
+        card.pack(fill="x", pady=(P(G.S3), 0))
+        self.bench_info = tk.Label(card.inner, text="", bg=C.CARD, fg=C.TEXT2, font=F(13),
+                                   justify="left", anchor="w")
+        self.bench_info.pack(fill="x", pady=(0, P(G.S2)))
+        tk.Label(card.inner, text=tr("bench.intro"), bg=C.CARD, fg=C.TEXT2, font=F(13), anchor="w",
+                 justify="left", wraplength=P(880)).pack(fill="x", pady=(0, P(G.S3)))
+
+        rows = RCard(f)
+        rows.pack(fill="x", pady=(P(G.S3), 0))
+        self.bench_rows = {}
+        for i, fid in enumerate(BENCH_ORDER):
+            r = tk.Frame(rows.inner, bg=C.CARD)
+            r.pack(fill="x", pady=P(G.S2))
+            if i:
+                tk.Frame(rows.inner, bg=C.SEP, height=1).pack(fill="x", before=r)
+            tk.Label(r, text=tr("bench." + fid), bg=C.CARD, fg=C.TEXT, font=F(15, "bold"),
+                     width=20, anchor="w").pack(side="left")
+            val = tk.Label(r, text=tr("bench.pending"), bg=C.CARD, fg=C.TEXT2, font=F(15), anchor="w")
+            val.pack(side="left")
+            self.bench_rows[fid] = val
+        # 这两个标签平时是空的，但 pack 之后仍占着 pady 与行高 ——
+        # 实测空状态下基准页两张卡片之间凭空多出 ~100px 空隙。
+        # 改成有内容才 pack，空时彻底不占位。
+        self.bench_msg = tk.Label(f, text="", bg=C.BG, fg=C.TEXT2, font=F(13), anchor="w")
+        self._bench_msg_vis = False
+        self.bench_last_lbl = tk.Label(f, text="", bg=C.BG, fg=C.TEXT3, font=F(12), anchor="w",
+                                       justify="left")
+        self._bench_last_vis = False
+
+        # 四项说明卡片。原来这里往下就是 380px 纯背景 —— 窗口再大也不会长东西。
+        # 放"每项测什么"是这一页唯一还缺的信息：跑之前用户得知道这四个名字
+        # 分别对应什么，跑完才知道该看哪个数。
+        what = RCard(f)
+        what.pack(fill="x", pady=(P(G.S3), 0))
+        self.bench_what_card = what       # 上面两行状态标签插在它之前
+        tk.Label(what.inner, text=tr("bench.what"), bg=C.CARD, fg=C.TEXT, font=F(15, "bold"),
+                 anchor="w").pack(fill="x", pady=(0, P(G.S2)))
+        tk.Frame(what.inner, bg=C.SEP, height=1).pack(fill="x", pady=(0, P(G.S2)))
+        for i, fid in enumerate(BENCH_ORDER):
+            r = tk.Frame(what.inner, bg=C.CARD)
+            r.pack(fill="x", pady=(0, P(G.S2)) if i < len(BENCH_ORDER) - 1 else 0)
+            tk.Label(r, text=tr("bench." + fid), bg=C.CARD, fg=C.TEXT2, font=F(13, "bold"),
+                     width=20, anchor="nw").pack(side="left")
+            tk.Label(r, text=tr("bench.d." + fid), bg=C.CARD, fg=C.TEXT3, font=F(12),
+                     anchor="w", justify="left", wraplength=P(700)).pack(
+                         side="left", fill="x", expand=True)
+
+    def bench_toggle(self):
+        if self.bench and self.bench.get("active"):
+            self.bench["active"] = False
+            if self.bench.get("ctl"):
+                self.bench["ctl"].set()
+            self.bench["msg"] = tr("bench.cancelled")
+            for fid in BENCH_ORDER:
+                self.bench["rows"][fid] = {"state": "pending"}
+            self._bench_draw()
+            return
+        model = self._chat_model()
+        if not model:
+            self.bench = {"active": False, "rows": {}, "msg": tr("bench.noModel")}
+            self._bench_draw()
+            return
+        live = (self.M or {}).get("live") or {}
+        if live.get("state") in ("reading", "generating") or (live.get("queued") or 0) > 0:
+            self.bench = {"active": False, "rows": {f: {"state": "pending"} for f in BENCH_ORDER},
+                          "msg": tr("bench.waitIdle")}
+            self._bench_draw()
+            return
+        self.bench = {"active": True, "ctl": threading.Event(),
+                      "rows": {f: {"state": "pending"} for f in BENCH_ORDER}, "msg": ""}
+        threading.Thread(target=self._bench_run, args=(model,), daemon=True).start()
+
+    def _bench_run(self, model):
+        me = self.bench
+        results = {}
+        try:
+            for fid in BENCH_ORDER:
+                if not me["active"] or me["ctl"].is_set():
+                    return
+                me["rows"][fid] = {"state": "running", "t0": time.time()}
+                self._ui(self._bench_draw)
+                t0 = time.time()
+                j = self.up.post_json("/v1/chat/completions", bench_body(fid, model, int(t0 * 1000)),
+                                      timeout=900)
+                T = bench_timings(j, (time.time() - t0) * 1000)
+                if not T:
+                    raise RuntimeError("empty response")
+                r = bench_row(fid, T)
+                me["rows"][fid] = {"state": "done", "r": r}
+                results[fid] = r
+        except Exception as e:
+            if self.bench is not me:
+                return
+            me["active"] = False
+            for fid in BENCH_ORDER:
+                me["rows"][fid] = {"state": "pending"}
+            me["msg"] = tr("bench.failed", msg=e)
+            self._ui(self._bench_draw)
+            return
+        me["active"] = False
+        st = (self.M or {}).get("hardware_static") or {}
+        eng = (self.M or {}).get("engine") or {}
+        result = {"model": model,
+                  "gpu": " + ".join((g.get("name") or "").replace("NVIDIA ", "").replace("GeForce ", "")
+                                    for g in (st.get("gpus") or [])),
+                  "cpu": (st.get("cpu_name") or "").split("(")[0].strip(),
+                  "build": f"{eng.get('version')} · {eng.get('commit')}",
+                  "rows": results, "at": time.time()}
+        self.bench_last = result
+        self._save({"bench": result})
+        self._ui(self._bench_draw)
+
+    def _bench_draw(self):
+        if not hasattr(self, "bench_rows"):
+            return
+        M = self.M or {}
+        eng = M.get("engine") or {}
+        st = M.get("hardware_static") or {}
+        gpus = " + ".join((g.get("name") or "").replace("NVIDIA ", "").replace("GeForce ", "")
+                          for g in (st.get("gpus") or []))
+        # 用**真正加载中的那个模型**，不能用 eng.model。
+        # eng.model 是配置里排第一的预设（qwen4-35b-a3b），而实际加载的可能是
+        # 第二条（-abliterated）。基准页顶着"模型: Qwen4-35B-A3B"跑，
+        # 结果却是 abliterated 的，测出来的数会挂到错名字上。
+        _loaded = next(((m.get("id") for m in (M.get("models") or [])
+                         if (m.get("status") or {}).get("value") == "loaded")), None)
+        self.bench_info.configure(
+            text=f"{tr('bench.model')}: "
+                 f"{model_display(_loaded or eng.get('model')) or '–'}"
+                 f"      {tr('bench.gpu')}: {gpus or '–'}")
+        b = self.bench
+        active = bool(b and b.get("active"))
+        self.bench_btn.set_text(tr("bench.cancel") if active else
+                                (tr("bench.again") if self.bench_last else tr("bench.run")))
+        if b:
+            for fid in BENCH_ORDER:
+                s = b["rows"].get(fid) or {"state": "pending"}
+                lbl = self.bench_rows[fid]
+                if s["state"] == "running":
+                    lbl.configure(text=f"{time.time() - s['t0']:.1f} s", fg=C.BLUE)
+                elif s["state"] == "done" and s.get("r"):
+                    r = s["r"]
+                    txt = f"{num(r['tps'], 0 if fid == 'prefill' else 1)} tok/s"
+                    extra = []
+                    if r.get("acc") is not None:
+                        extra.append(tr("bench.acc", v=num(r["acc"], 0)))
+                    if r.get("len") is not None:
+                        extra.append(tr("bench.len", v=num(r["len"], 2)))
+                    if extra:
+                        txt += "    " + " · ".join(extra)
+                    lbl.configure(text=txt, fg=C.TEXT)
+                else:
+                    lbl.configure(text=tr("bench." + s["state"]), fg=C.TEXT3)
+            self._bench_set_msg(b.get("msg") or (tr("bench.measuring") if active else ""))
+        else:
+            for fid in BENCH_ORDER:
+                self.bench_rows[fid].configure(text=tr("bench.pending"), fg=C.TEXT2)
+            self._bench_set_msg(tr("bench.noModel") if not eng.get("model") else "")
+        if self.bench_last:
+            last = self.bench_last
+            parts = [f"{tr('bench.' + k)} {num(v.get('tps'), 0 if k == 'prefill' else 1)} tok/s"
+                     for k, v in (last.get("rows") or {}).items()]
+            txt = (tr("bench.last", t=time.strftime("%Y-%m-%d %H:%M",
+                                                    time.localtime(last.get("at", 0))))
+                   + "\n" + " · ".join(parts))
+            if any((v or {}).get("est") for v in (last.get("rows") or {}).values()):
+                txt += "\n" + tr("bench.est")
+            self.bench_last_lbl.configure(text=txt)
+            if not self._bench_last_vis:
+                self.bench_last_lbl.pack(fill="x", pady=(P(G.S2), 0),
+                                         before=self.bench_what_card)
+                self._bench_last_vis = True
+        else:
+            self.bench_last_lbl.configure(text="")
+            if self._bench_last_vis:
+                self.bench_last_lbl.pack_forget()
+                self._bench_last_vis = False
+
+    def _bench_set_msg(self, text):
+        """状态行有内容才占位。空字符串时连 pady 一起收起来。"""
+        self.bench_msg.configure(text=text or "")
+        if text and not self._bench_msg_vis:
+            self.bench_msg.pack(fill="x", pady=(P(G.S3), 0), before=self.bench_what_card)
+            self._bench_msg_vis = True
+        elif not text and self._bench_msg_vis:
+            self.bench_msg.pack_forget()
+            self._bench_msg_vis = False
+
+    # ---------- 文档页 ----------
+    def _page_docs(self):
+        f = self.pages["docs"]
+        top = tk.Frame(f, bg=C.BG)
+        top.pack(fill="x", pady=(0, P(G.S3)))
+        self.docs_in = self.field(top, placeholder=tr("docs.placeholder"))
+        self.docs_in.pack(side="left", fill="x", expand=True, padx=(0, P(G.S2)))
+        self.docs_in.entry.bind("<Return>", lambda e: self.docs_search())
+        self.btn(top, tr("docs.search"), self.docs_search, "primary").pack(side="left")
+        self.docs_stat = tk.Label(top, text="", bg=C.BG, fg=C.TEXT2, font=F(13))
+        self.docs_stat.pack(side="left", padx=(P(G.S3), 0))
+
+        body = tk.Frame(f, bg=C.BG)
+        body.pack(fill="both", expand=True)
+        left = RCard(body)
+        # 左栏宽度必须**显式钉住**：pack(side="left", fill="y") 不含横向拉伸，
+        # 卡片会按内部 Treeview 的请求宽度走，而 Treeview 的列宽又是固定值，
+        # 两者一凑，表格右侧就留出一条对不齐的空白（截图里表头框只到 587、
+        # 卡片却到 600）。给卡片固定宽度，再让表格 fill="both" 铺满内腔。
+        # 不关 grid/pack 传播 —— 关了内部 Treeview 会塌成 1px。
+        left.configure(width=P(460), height=P(420))
+        left.pack(side="left", fill="y")
+        left.grid_propagate(False)
+        # 左侧列表：文档路径 + 命中章节。
+        # 宽度要按**最长的真实路径**给。实测 docs/architecture/adding-a-model.md
+        # 这类路径在 13 号字下需要 ~245px，原来只给 210，右边界把文件名切成
+        # "docs/architecture/adding-›"，一串文档看起来一模一样，选都不知道选哪个。
+        # 注意：只把列宽改大没用 —— 卡片宽度是由 pack 的 fill 决定的，
+        # fill="y" 不含横向，卡片按内容宽度走，多出来的空间给不到这一列。
+        # 所以路径列给足 340，并让卡片有一个不小于它的小宽度。
+        # 左侧列表：只有"文档路径"一列。
+        # 原来这里有第二列"命中章节"，但**全文浏览时它全是空值** —— 表格右侧
+        # 于是出现一长条只有表头、没有内容的空白列（截图里那个像坏掉的白框），
+        # 同时那一列还白占了 210px，把路径挤窄到必须横向滚动。
+        # 只有"搜索结果"才需要章节列，所以两列改为**按需切换**（见 _docs_fill）。
+        self.docs_tv = ttk.Treeview(left.inner, columns=("doc",), show="headings", height=16)
+        self.docs_tv.heading("doc", text=tr("docs.th.doc"), anchor="w")
+        self.docs_tv.column("doc", width=P(430), anchor="w", stretch=True)
+        self._stripe(self.docs_tv)
+        # 文档路径最长会到 docs/architecture/platform-code-navigation.md 这种，
+        # 任何固定列宽都放不下 —— 加宽只会把右侧正文挤窄。
+        # 给表格配横、纵两条滚动条：路径完整可读，正文宽度不受影响。
+        # pack 顺序很关键：先装右侧纵向条，再装底部横向条，最后表格填剩余区域，
+        # 否则表格会把滚动条挤出去。
+        # 路径列按可用宽度自适应拉伸，因此**不需要横向滚动条**。
+        # 之前配了横条，实际从未需要过（列宽 430 已能放下最长路径），
+        # 却白占 15px 高度，还在表格下方露出一条空轨 —— 看着像"内容被截了"。
+        # 纵向条保留：81 篇文档一屏放不下。
+        sb = ttk.Scrollbar(left.inner, orient="vertical", command=self.docs_tv.yview)
+        self.docs_tv.configure(yscrollcommand=sb.set)
+        sb.pack(side="right", fill="y")
+        self.docs_tv.pack(side="left", fill="both", expand=True)
+        self.docs_tv.bind("<<TreeviewSelect>>", self._docs_select)
+
+        right = RCard(body)
+        right.pack(side="left", fill="both", expand=True, padx=(P(G.S3), 0))
+        self.docs_text_widget = tk.Text(right.inner, bg=C.CARD, fg=C.TEXT, font=F(13), relief="flat",
+                                        # wrap="word"，不是 "char"。
+                                        # 一度以为"被切断"是 word 不折长串导致的，改成 char ——
+                                        # 实测（_wrap_probe.py，dlineinfo 读真实显示行）char 确实
+                                        # 不再越界，但代价是把词从中间劈开：Qwen3.8-27B/QUASAR-NVFP4
+                                        # 断成 "Qwen3.8-27B"+"QUASAR-NVFP4"，Hugging Face 断成
+                                        # "Hugging Face"+"uilt"，Tencent's 断成 "Tencent'"+"s"。
+                                        # word 模式下 Tk 只在"单个词本身就超过整行宽"时才切它，
+                                        # 那是所有方案里最不难看的一种；实测六行右缘 502/403/514/
+                                        # 490/500/484px，都落在 520px 内，没有真的丢字。
+                                        height=10, padx=P(4), pady=P(4), wrap="word",
+                                        state="disabled", spacing3=P(4))
+        sb2 = ttk.Scrollbar(right.inner, orient="vertical", command=self.docs_text_widget.yview)
+        self.docs_text_widget.configure(yscrollcommand=sb2.set)
+        self.docs_text_widget.pack(side="left", fill="both", expand=True)
+        sb2.pack(side="right", fill="y")
+        if not self.docs_text:
+            self.docs_text_widget.configure(state="normal")
+            self.docs_text_widget.insert("end", tr("docs.loading"))
+            self.docs_text_widget.configure(state="disabled")
+        self.root.after(300, self.docs_default)
+        # 扫描在 UI 线程里同步做（不慢），如果引擎根目录恰好很慢，先让这一帧
+        # 把"正在读取"画出来，用户至少知道程序在干活。
+
+    def docs_default(self):
+        """进页面先摆出文档首页与目录，别让用户对着一片空白猜该输什么。
+
+        引擎只提供 /api/docs/search 与 /api/docs/read，search 在 q 为空时
+        直接 400，没有"列出全部"的接口 —— 所以目录从引擎自带的 docs/ 目录
+        本地枚举（与 serve/docs_api.py 一致：跳过 community/img/assets）。
+        """
+        if self.docs_default_done:
+            return
+        self.docs_default_done = True
+        # 目录遍历是纯 isdir/walk，很快；但取首页正文要走一次本地 HTTP。
+        # 原来整段都在主线程里跑，引擎没启动时那一次 GET 会一直等到连不上
+        # 为止（实测 6 秒），期间整个界面是死的 —— 首次打开窗口"等一会儿
+        # 才能点"就是这个原因。现在只把本地遍历放主线程，取正文丢给后台。
+        items = []
+        self.docs_loading = True
+        try:
+            items = self._docs_scan_local()
+        except Exception:
+            items = []
+        finally:
+            self.docs_loading = False
+        self._docs_default_done(items, "")
+
+        def fetch():
+            text = ""
+            for cand in ("models/index.md", "README.md", "index.md"):
+                try:
+                    text = self.up.get_json(
+                        "/api/docs/read?path=" + urllib.parse.quote(cand),
+                        timeout=8).get("content") or ""
+                    if text:
+                        break
+                except Exception:
+                    continue
+            if text:
+                self._ui(lambda: self._docs_default_done(items, text))
+
+        threading.Thread(target=fetch, daemon=True).start()
+
+    def _docs_default_run(self):
+        """保留给后台调用（如定时刷新）；内部同样全程兜住。"""
+        items, text = [], ""
+        try:
+            items, text = self._docs_default_scan()
+        except Exception:
+            items, text = [], ""
+        try:
+            self._ui(lambda: self._docs_default_done(items, text))
+        except Exception:
+            pass          # 退出过程中 root 已销毁，属正常
+
+    def _docs_default_scan(self):
+        """完整扫描：本地目录 + 首页正文。后台线程专用。"""
+        items = self._docs_scan_local()
+        text = ""
+        for cand in ("models/index.md", "README.md", "index.md"):
+            if text:
+                break
+            try:
+                text = self.up.get_json(
+                    "/api/docs/read?path=" + urllib.parse.quote(cand),
+                    timeout=20).get("content") or ""
+                if items and not any(x["path"] == cand for x in items):
+                    items.insert(0, {"path": cand, "heading": ""})
+            except Exception:
+                continue
+        return items, text
+
+    def _docs_scan_local(self):
+        """只遍历本地磁盘上的 .md，不发任何网络请求。返回条目列表。"""
+        items = []
+        root = self.eng_engine_root()
+        if root:
+            skip = {"community", "img", "assets"}
+            for dirpath, dirs, files in os.walk(root):
+                # .venv / site-packages 里躺着 numpy、pip 自带的几百个 .md，
+                # 不剪掉就会把引擎文档冲得看不见。
+                dirs[:] = [d for d in dirs
+                           if d.lower() not in (".venv", "venv", "node_modules",
+                                                "site-packages", "__pycache__", ".git")]
+                for fn in sorted(files):
+                    if not fn.endswith(".md"):
+                        continue
+                    rel = os.path.relpath(os.path.join(dirpath, fn), root).replace("\\", "/")
+                    if rel.split("/")[0] in skip and "/" in rel:
+                        continue
+                    items.append({"path": rel, "heading": ""})
+            # 引擎自己的文档（models/、configuration/、docs/…）排前面，
+            # 其次是根目录的 README，其余按路径排。
+            items.sort(key=lambda x: (0 if x["path"] in ("models/index.md", "README.md") else
+                                      (1 if "/" in x["path"] else 2), x["path"]))
+            # docs/changelog/*.md 有几十个版本号文件，列表第一屏全是版本号，
+            # 真正要查的 models/、configuration/ 被挤到下面看不见。折叠掉。
+            logs = [x for x in items if re.match(r"docs/changelog/", x["path"])]
+            if len(logs) > 3:
+                keep = [x for x in items if x not in logs]
+                items = keep + [{"path": x["path"], "heading": "", "dim": True} for x in logs]
+        return items
+
+    def _ui(self, fn, *a, **kw):
+        """从后台线程把一次界面更新交回 UI 线程。
+
+        直接 `self.root.after(0, ...)` 在某些时序下会抛
+        `RuntimeError: main thread is not in main loop`
+        （tkinter 往 Tcl 注册命令时需要主线程在 loop 里，注册竞争就会中招）。
+        打包成 exe 后这个异常只进 stderr，界面就永远等不到结果。
+        这里改成"入队 + 主线程定时抽取"：入队是纯 Python 操作，绝不会失败。
+        """
+        self._uiq.put((fn, a, kw))
+
+    def _drain_ui(self):
+        """主线程每帧抽一次队列（由 _pump 调用）。执行完再排下一帧。"""
+        for _ in range(64):
+            try:
+                fn, a, kw = self._uiq.get_nowait()
+            except Exception:
+                break
+            try:
+                fn(*a, **kw)
+            except Exception:
+                pass          # 单个回调出错不能影响后续队列
+        self.root.after(120, self._drain_ui)
+
+    def _docs_default_done(self, items, text):
+        # 文档页还没建过（用户没进过这一页）时，树和正文框都不存在。
+        # 这时候直接放弃 —— 等真正进入文档页时 docs_default() 会重跑。
+        if not getattr(self, "docs_tv", None) or not getattr(self, "docs_text_widget", None):
+            self.docs_default_done = False
+            return
+        if items and not self.docs_results:
+            self.docs_results = items
+            self._docs_fill()
+            self.docs_stat.configure(text=tr("docs.toc", n=len(items)))
+        if text and not self.docs_text:
+            self._docs_show(text)
+        elif not text and not self.docs_text:
+            self._docs_show(tr("docs.pick"))
+
+    def docs_search(self):
+        q = self.docs_in.entry.get().strip()
+        if not q or q == tr("docs.placeholder"):
+            return
+        self.docs_stat.configure(text="…")
+        threading.Thread(target=self._docs_run, args=(q,), daemon=True).start()
+
+    def _docs_run(self, q):
+        try:
+            j = self.up.get_json("/api/docs/search?q=" + urllib.parse.quote(q), timeout=25)
+            self._ui(lambda: self._docs_set(j.get("results") or []))
+        except Exception as e:
+            self._ui(lambda: self.docs_stat.configure(text=tr("docs.failed", e=e)))
+
+    def _docs_set(self, res):
+        self.docs_results = res
+        self._docs_fill()
+        self.docs_stat.configure(text=tr("docs.results", n=len(res)) if res else tr("docs.none"))
+
+    def _docs_fill(self):
+        for i in self.docs_tv.get_children():
+            self.docs_tv.delete(i)
+        # 「章节」列只有在**搜索命中**时才有值；目录浏览时整列为空，却仍占着
+        # 210px，把真正要看的路径列挤窄到必须横向滚动，还会在表格右侧留下
+        # 一条只有表头、没有内容的空白列（看着像坏掉的白框）。
+        # 因此这一列**按需创建**：有 heading 才临时加进来，没有就干脆不存在。
+        has_head = any((r.get("heading") or "").strip() for r in self.docs_results)
+        cols = ("doc", "head") if has_head else ("doc",)
+        if tuple(self.docs_tv["columns"]) != cols:
+            self.docs_tv.configure(columns=cols, displaycolumns=cols)
+            self.docs_tv.heading("doc", text=tr("docs.th.doc"), anchor="w")
+            self.docs_tv.column("doc", width=P(430 if not has_head else 340),
+                                anchor="w", stretch=True)
+            if has_head:
+                self.docs_tv.heading("head", text=tr("docs.th.head"), anchor="w")
+                self.docs_tv.column("head", width=P(210), anchor="w", stretch=True)
+        for k, r in enumerate(self.docs_results):
+            vals = ((r.get("path"), r.get("heading")) if has_head
+                    else (r.get("path"),))
+            self.docs_tv.insert("", "end", iid=str(k), values=vals)
+
+    def _docs_select(self, _e=None):
+        sel = self.docs_tv.selection()
+        if not sel:
+            return
+        r = self.docs_results[int(sel[0])]
+        threading.Thread(target=self._docs_read, args=(r,), daemon=True).start()
+
+    def _docs_read(self, r):
+        url = "/api/docs/read?path=" + urllib.parse.quote(r.get("path") or "")
+        if r.get("heading"):
+            url += "&section=" + urllib.parse.quote(r["heading"])
+        try:
+            j = self.up.get_json(url, timeout=25)
+            text = j.get("content") or ""
+        except Exception as e:
+            text = tr("docs.failed", e=e)
+        self._ui(lambda: self._docs_show(text))
+
+    # Markdown 轻量渲染用的 tag。文档是引擎自带的 .md，原样贴进 Text 会把
+    # `# Models`、`| Qwen3.8 | ... |`、反引号一起露出来 —— 用户看到的是一坨
+    # 源码而不是文档。这里只用 Text 自带的 tag 做最小渲染：
+    #   # ~ ###      标题        变大 + 加重
+    #   ``` 围栏      代码块      等宽 + 浅底
+    #   `行内`        行内代码    等宽
+    #   | a | b |     表格        等宽 + 灰，占位对齐而不是真的画格子
+    #   - + * 列表    列表        保留（原文缩进已经够读）
+    # 不做 HTML/富文本：过度渲染反而让"这是什么文件"变得看不出来。
+    _MD_FENCE = re.compile(r"^\s*```")
+    _MD_HEAD = re.compile(r"^(#{1,6})\s+(.*)$")
+    _MD_TABLE_SEP = re.compile(r"^\s*\|?[\s:|-]+\|[\s:|-]*$")
+    _MD_INLINE = re.compile(r"`([^`]+)`")
+    # [文字](链接)：渲染成"文字"，链接本身不显示。
+    # 实测原文里有 [Hugging Face](https://huggingface.co/jesdga/...) 这种，
+    # 不处理的话整段 URL 直接把行撑爆并换行切断，读起来是
+    #   [Hugging
+    #   Face](https://huggingface.co/...)
+    # 比不渲染还糟。
+    _MD_LINK = re.compile(r"\[([^\]]+)\]\(([^)]+)\)")
+    # 列表项：行首缩进 + (- + *) 或 1. / 1) 加一个空格。
+    # 列表项是独立的块，不能和相邻正文拼成一段 —— 拼接会把两条 bullet
+    # 粘成一句话（"- 甲乙 - 丙丁"），比原样保留还糟。
+    _MD_LIST = re.compile(r"^\s*(?:[-+*]|\d+[.)])\s+")
+
+    def _docs_render(self, w, text):
+        """把 markdown 文本按块写进 Text widget（w 已处于 normal 态）。"""
+        # 宽表表头缓存：每次渲染前清掉，否则切换文档后会把上一份的列名
+        # 带过来，把新文档的表格按错误的列数拆分。
+        self._md_tbl_hdr = None
+        w.tag_configure("h1", font=F(20, "bold"), spacing1=P(10), spacing3=P(6))
+        w.tag_configure("h2", font=F(17, "bold"), spacing1=P(9), spacing3=P(5))
+        w.tag_configure("h3", font=F(15, "bold"), spacing1=P(7), spacing3=P(4))
+        w.tag_configure("code", font=F(12, mono=True), background="#F5F5F7")
+        w.tag_configure("pre", font=F(12, mono=True), background="#F5F5F7",
+                        lmargin1=P(10), lmargin2=P(10))
+        w.tag_configure("dim", foreground=C.TEXT3)
+        w.tag_configure("tbl", font=F(12, mono=True), foreground=C.TEXT2)
+
+        # 正文段落先攒着，遇到块的边界再一次性输出。
+        # 引擎自带的 .md 里有大量**句子中间硬换行**（源文件按 80 列排版，
+        # 例如 "…reads the architecture from the\nfile and picks the chat
+        # format…"）。原样保留的话，短行参差不齐，读者会以为文档本身断句了。
+        # Markdown 语义上单个换行只是软换行，同一个段落要拼回一行再交给
+        # Text 的 wrap 去折 —— 这样折出来的行是满的，右缘也对齐。
+        para = []
+
+        def flush_para():
+            """把攒下的正文段落输出：拼成一行 + 行内代码着色。"""
+            if not para:
+                return
+            joined = " ".join(x.strip() for x in para if x.strip())
+            para.clear()
+            if not joined:
+                return
+            # 先处理链接（否则链接里的目标会被行内代码规则误伤）
+            joined = self._MD_LINK.sub(r"\1", joined)
+            pos = 0
+            for im in self._MD_INLINE.finditer(joined):
+                if im.start() > pos:
+                    w.insert("end", joined[pos:im.start()])
+                w.insert("end", im.group(1), "code")
+                pos = im.end()
+            w.insert("end", joined[pos:] + "\n")
+
+        in_fence = False
+        for line in text.split("\n"):
+            if self._MD_FENCE.match(line):
+                flush_para()
+                in_fence = not in_fence
+                continue                       # 围栏本身不显示
+            if in_fence:
+                # 代码块里的换行是有意义的，绝不能拼
+                w.insert("end", line + "\n", "pre")
+                continue
+            if self._MD_TABLE_SEP.match(line):
+                flush_para()
+                continue                       # |---|---| 分隔行没有信息量
+            m = self._MD_HEAD.match(line)
+            if m:
+                flush_para()
+                lvl = min(len(m.group(1)), 3)
+                w.insert("end", m.group(2) + "\n", "h%d" % lvl)
+                continue
+            if line.lstrip().startswith("|"):
+                flush_para()
+                # 表格行：把 | 收成两个空格，读起来是一张对齐的表，而不是一堵竖线。
+                # 单元格里的行内代码反引号必须先去掉：这一段走的是纯文本
+                # insert，不过 _MD_INLINE，反引号会原样留在界面上，
+                # 看上去像"渲染没做完"（实测 'qwen4exp' 就是这么来的）。
+                cells = [self._MD_INLINE.sub(r"\1", self._MD_LINK.sub(r"\1", c.strip()))
+                         for c in line.strip().strip("|").split("|")]
+                # 宽表必须换成"每列一行"，不能整行平铺。
+                # 实测 docs/models/index.md 是一张 11 列的对比表，平铺成
+                # "  ".join 之后每行三四百个字符，换行后行列关系完全丢失 ——
+                # 读者看到的是一大坨模型名和参数名，根本对不上是哪个模型的。
+                # 超过 5 列时改成"列名：值1 · 值2 …"竖排：每一行都能读，
+
+                # 代价是变高，但总比读不出来强。
+                if len(cells) > 5:
+                    if self._md_tbl_hdr is None:
+                        # 第一行是表头：列名存起来，本身也印一遍（横着读一遍
+                        # 就知道这张表有哪几列）
+                        self._md_tbl_hdr = cells
+                        _hdr = "  ".join(c for c in cells if c)
+                        if _hdr:
+                            w.insert("end", _hdr + "\n", "tbl")
+                        continue
+                    _h = self._md_tbl_hdr
+                    name = cells[0] or ""
+                    vals = [c for c in cells[1:] if c]
+                    w.insert("end", ((tr("md.tblName", n=name)) if name else ""), "tbl")
+                    w.insert("end", " · ".join(vals) + "\n", "tbl")
+                    continue
+                w.insert("end", "  ".join(cells) + "\n", "tbl")
+                continue
+            # 空行 = 段落结束。这是唯一能让 flush 的地方：
+            # 相邻两个非空正文行属于同一段，必须拼起来。
+            if not line.strip():
+                flush_para()
+                w.insert("end", "\n")
+                continue
+            # 列表项（- + * 或 1.）也是独立的块，各自一行，不跟前后合并
+            if self._MD_LIST.match(line):
+                flush_para()
+                para.append(line)
+                flush_para()
+                continue
+            para.append(line)
+
+        # 文档末尾没有空行时，最后一段还在缓冲区里
+        flush_para()
+
+
+    def _docs_show(self, text):
+        self.docs_text = text
+        w = self.docs_text_widget
+        w.configure(state="normal")
+        w.delete("1.0", "end")
+        self._docs_render(w, text)
+        w.configure(state="disabled")
+
+    # ---------- 工具页 ----------
+    def _page_tools(self):
+        f = self.pages["tools"]
+        cv = tk.Canvas(f, bg=C.BG, highlightthickness=0, width=1, height=1)
+        sb = ttk.Scrollbar(f, orient="vertical", command=cv.yview)
+        cv.configure(yscrollcommand=sb.set)
+        cv.pack(side="left", fill="both", expand=True)
+        sb.pack(side="right", fill="y")
+        inner = tk.Frame(cv, bg=C.BG)
+        win = cv.create_window((0, 0), window=inner, anchor="nw")
+        inner.bind("<Configure>", lambda e: cv.configure(scrollregion=cv.bbox("all")))
+        cv.bind("<Configure>", lambda e: cv.itemconfigure(win, width=e.width))
+        cv.bind("<MouseWheel>", lambda e: cv.yview_scroll(-int(e.delta / 40), "units"))
+
+        def section(title):
+            box = RCard(inner)
+            box.pack(fill="x", pady=(0, P(G.S3)))
+            tk.Label(box.inner, text=title, bg=C.CARD, fg=C.TEXT, font=F(17, "bold"),
+                     anchor="w").pack(fill="x", pady=(0, P(G.S2)))
+            tk.Frame(box.inner, bg=C.SEP, height=1).pack(fill="x", pady=(0, P(G.S3)))
+            return box.inner
+
+        # 分词 / 反分词
+        s1 = section(tr("tools.tokenize") + " / " + tr("tools.detokenize"))
+        # 两个输入框的左边缘必须同一条竖线。
+        # 原来上面那个用 RCard(pad=10) 包、下面那个用 field()，
+        # 内腔左边分别缩进 10px 和 1px，实测 tok_in 在 x=915、
+        # detok_in 在 x=905 —— 差 10px，上下两个框看起来"不在一个表格里"。
+        # 统一成：外层 RCard(pad=10) 提供一致的 10px 内缩，
+        # 里面直接放控件，两边都不用再叠一层。
+        tok_box = RCard(s1, pad=10, fill=C.CARD, radius=8, outline=C.SEP2)
+        tok_box.pack(fill="x", pady=(0, P(G.S2)))
+        self.tok_in = tk.Text(tok_box.inner, height=3, bg=C.CARD, fg=C.TEXT, font=F(13),
+                              relief="flat", padx=0, pady=0, wrap="word")
+        self.tok_in.pack(fill="both", expand=True)
+        self.tok_in.insert("end", tr("tools.tokHint"))
+        # 提示语当正文写在输入框里，就会出现"这段字到底是内容还是提示"的问题：
+        # 输入时得先自己删掉。改成占位符语义，获得焦点即清空、空着失焦再填回。
+        self._tok_ph = True
+
+        def tok_in(_e=None):
+            if self._tok_ph:
+                self._tok_ph = False
+                self.tok_in.delete("1.0", "end")
+                self.tok_in.configure(fg=C.TEXT)
+
+        def tok_out(_e=None):
+            if not self.tok_in.get("1.0", "end").strip():
+                self._tok_ph = True
+                self.tok_in.delete("1.0", "end")
+                self.tok_in.insert("end", tr("tools.tokHint"))
+                self.tok_in.configure(fg=C.TEXT3)
+
+        self.tok_in.bind("<FocusIn>", tok_in)
+        self.tok_in.bind("<FocusOut>", tok_out)
+        self.tok_in.configure(fg=C.TEXT3)
+        # 两行的排法统一为：输入框占满一行，**按钮在输入框下方靠左**，
+        # 输出结果在按钮右侧。这样「分词」「反分词」两个按钮落在同一条竖线上，
+        # 一对互逆操作在同一个位置，不用来回找。
+        # 之前「分词」在输入框上方、「反分词」在输入框右边，两种布局混用。
+        row = tk.Frame(s1, bg=C.CARD)
+        row.pack(fill="x")
+        # 「分词」与「反分词」是一对互逆操作，视觉权重必须一致。
+        # 原来前者 primary（蓝底白字）、后者 secondary（灰底黑字），
+        # 同一件事的两个方向被画成了"主操作 + 次要操作"——用户会以为
+        # 只有蓝色那个值得点。实测宽度也跟着不一致：64px vs 82px。
+        # 两个都用 secondary：这一页没有唯一的主操作（还有端点查看、
+        # 引擎操作两组），不该在第一步就立一个蓝色焦点。
+        self.btn(row, tr("tools.tokenize"), self.tools_tokenize).pack(side="left")
+        self.tok_out = tk.Label(row, text="", bg=C.CARD, fg=C.TEXT2, font=F(12, mono=True),
+                                anchor="w", justify="left", wraplength=P(620))
+        self.tok_out.pack(side="left", padx=(P(G.S3), 0), fill="x", expand=True)
+        row2 = tk.Frame(s1, bg=C.CARD)
+        row2.pack(fill="x", pady=(P(G.S2), 0))
+        # 外面套一层与 tok_box 相同的 10px 内缩壳，两个输入框的左边缘才会对齐。
+        # field() 自己带 1px 描边内缩，若直接放进 s1（无内缩），
+        # 它会比 tok_box 里的 Text 靠左 10px。
+        _fbox = RCard(row2, pad=10, fill=C.CARD, radius=8, outline=C.SEP2)
+        _fbox.pack(fill="x")
+        # 不传 width：field(width=) 内部是 grid + grid_propagate(False) 的固定尺寸盒，
+        # 外面再 pack(fill="x") 两者会打架（固定宽 vs 拉伸）。
+        # 这里要的是"随卡片宽度自适应"，所以交给 pack 决定宽度。
+        self.detok_in = self.field(_fbox.inner, placeholder=tr("tools.detokHint"))
+        self.detok_in.pack(fill="x")
+        row3 = tk.Frame(s1, bg=C.CARD)
+        row3.pack(fill="x")
+        self.btn(row3, tr("tools.detokenize"), self.tools_detokenize).pack(side="left")
+        self.detok_out = tk.Label(row3, text="", bg=C.CARD, fg=C.TEXT2, font=F(13), anchor="w",
+                                  justify="left", wraplength=P(620))
+        self.detok_out.pack(side="left", padx=(P(G.S3), 0), fill="x", expand=True)
+
+        # 端点查看
+        s2 = section(tr("tools.endpoints"))
+        row = tk.Frame(s2, bg=C.CARD)
+        row.pack(fill="x")
+        for p in ("/props", "/health", "/metrics", "/v1/models", "/api/salty/config"):
+            self.btn(row, p, lambda path=p: self.tools_get(path)).pack(side="left", padx=(0, P(G.S2)))
+        out_box = RCard(s2, pad=10, fill=C.CARD, radius=8, outline=C.SEP2)
+        out_box.pack(fill="x", pady=(P(G.S3), 0))
+        # 初始高度只放得下一行提示语。原来固定 height=9（约 200px），
+        # 没点过任何端点时就是一个大空框，把整页往下顶，看起来像"多了一块留白"。
+        # 有内容时再按行数长到 9 行，并允许滚动。
+        self.tool_text = tk.Text(out_box.inner, height=1, bg=C.CARD, fg=C.TEXT,
+                                 font=F(12, mono=True), relief="flat", padx=0, pady=0,
+                                 # 提示语是两行，若沿用默认行距，两行小字会紧贴成
+                                 # 一坨；给一点段后距让两行读得开，同时保持它比
+                                 # JSON 正文（行距 0）松、看就知道这是说明不是数据。
+                                 spacing3=P(3),
+                                 wrap="none", state="disabled")
+        self.tool_text.pack(fill="both", expand=True)
+        # 一进来就是个空框，谁都不知道该干什么 —— 先放一句提示。
+        # 高度按提示的行数给：固定 height=1 装两行时下半行会被裁掉一半，
+        # 看着像"行距不对"。有内容时 tools_show 会按实际行数重设高度。
+        self.tool_text.configure(state="normal")
+        self.tool_text.insert("end", tr("tools.endpointHint"))
+        _hint_lines = tr("tools.endpointHint").count("\n") + 1
+        self.tool_text.configure(height=_hint_lines, state="disabled")
+
+        # 引擎操作
+        s3 = section(tr("tools.engine"))
+        row = tk.Frame(s3, bg=C.CARD)
+        row.pack(fill="x")
+        self.btn(row, tr("tools.wake"), self.tools_wake).pack(side="left", padx=(0, P(G.S2)))
+        self.btn(row, tr("tools.resetTotals"), self.tools_reset, "danger").pack(side="left")
+        row = tk.Frame(s3, bg=C.CARD)
+        row.pack(fill="x", pady=(P(G.S3), 0))
+        tk.Label(row, text=tr("tools.vram"), bg=C.CARD, fg=C.TEXT2, font=F(13)).pack(side="left")
+        self.vram_in = self.field(row, width=110)
+        self.vram_in.pack(side="left", padx=(P(G.S2), P(G.S2)))
+        self.btn(row, tr("tools.apply"), self.tools_vram).pack(side="left")
+        tk.Label(row, text=tr("tools.vramHint"), bg=C.CARD, fg=C.TEXT3, font=F(12)).pack(
+            side="left", padx=(P(G.S3), 0))
+        self.tool_msg = tk.Label(s3, text="", bg=C.CARD, fg=C.TEXT2, font=F(12), anchor="w")
+        self.tool_msg.pack(fill="x", pady=(P(G.S2), 0))
+
+
+        # 定价
+        s4 = section(tr("tools.pricing"))
+        row = tk.Frame(s4, bg=C.CARD)
+        row.pack(fill="x")
+        self.price_in = {}
+        tt = (self.M or {}).get("totals") or {}
+        for key, label, field in (("in", tr("tools.pIn"), "cost_input_per_million"),
+                                  ("out", tr("tools.pOut"), "cost_output_per_million"),
+                                  ("cw", tr("tools.pCw"), "cost_cache_write_per_million"),
+                                  ("ch", tr("tools.pCh"), "cost_cache_hit_per_million")):
+            tk.Label(row, text=label, bg=C.CARD, fg=C.TEXT2, font=F(13)).pack(side="left")
+            e = self.field(row, width=84)
+            e.pack(side="left", padx=(P(G.S1), P(G.S3)))
+            v = tt.get(field)
+            if isinstance(v, (int, float)):
+                e.entry.insert(0, f"{v:g}")
+            self.price_in[key] = (e.entry, field)
+        self.btn(row, tr("tools.save"), self.tools_pricing, "primary").pack(side="left")
+
+        # 模型
+        s5 = section(tr("tools.models"))
+        self.tools_models_box = tk.Frame(s5, bg=C.CARD)
+        self.tools_models_box.pack(fill="x")
+        self.models_sig = None
+        self._tools_models()
+
+        # 诊断
+        s6 = section(tr("tools.diag"))
+        row = tk.Frame(s6, bg=C.CARD)
+        row.pack(fill="x")
+        self.btn(row, tr("tools.diagBtn"), self.tools_diag, "secondary").pack(side="left")
+        self.diag_msg = tk.Label(row, text="", bg=C.CARD, fg=C.TEXT3, font=F(12), anchor="w")
+        self.diag_msg.pack(side="left", padx=(P(G.S3), 0), fill="x", expand=True)
+
+    def tools_diag(self):
+        """导出诊断信息：配置来源、连接状态、模型与槽位、最近日志。密钥只写「已设置/未设置」。"""
+        M = self.M or {}
+        eng = M.get("engine") or {}
+        st = M.get("hardware_static") or {}
+        gpus = ", ".join((g.get("name") or "?") for g in (st.get("gpus") or [])) or "–"
+        models = ", ".join(f"{m.get('id')}({(m.get('status') or {}).get('value')})"
+                           for m in (M.get("models") or [])) or "–"
+        lines = [
+            f"# Basalt 启动器诊断信息  {time.strftime('%Y-%m-%d %H:%M:%S')}",
+            f"version={APP_VERSION}",
+            f"python={sys.version.split()[0]} platform={sys.platform} dpi_scale={S:.2f} "
+            f"pillow={'yes' if HAVE_PIL else 'no'}",
+            f"config_file={self.cfg_path or '(none)'}",
+            f"upstream={self.settings.get('upstream')} (source={self.sources.get('upstream')})",
+            f"api_key={'set' if self.settings.get('api_key') else 'not set'} "
+            f"(source={self.sources.get('api_key')})",
+            f"lang={LANG} slots_configured={self.slots} (source={self.sources.get('slots')})",
+            f"engine_version={eng.get('version')} commit={eng.get('commit')} model={eng.get('model')}",
+            f"engine_slots={eng.get('batch_slots')} context={eng.get('context')}/{eng.get('max_context')}",
+            f"gpu={gpus}",
+            f"models={models}",
+            f"state_keys={','.join(sorted(M.keys()))}",
+            f"connected={self.connected}",
+            f"engine_cmd={self.engine_cmd or '(not configured)'} "
+            f"(source={self.sources.get('engine_cmd')})",
+            f"engine_cwd={self.engine_cwd or '(default)'}",
+            f"engine_stop_cmd={self.engine_stop_cmd or '(terminate)'}",
+            f"engine_proc={'alive pid=%s' % self.engine_proc.pid if self.engine_alive() else 'not running'} "
+            f"state={self.engine_state}",
+            f"fonts={_families()}",
+            "",
+            "## 最近日志",
+        ]
+        for it in self.logs[-60:]:
+            lines.append(f"[{hms(it.get('t', 0))}] {it.get('lvl', '')} {it.get('src', '')} "
+                         f"{it.get('msg', '')}")
+        text = "\n".join(lines)
+        path = os.path.join(os.path.dirname(self.cfg_path or CFG_USER), "basalt-diagnostics.txt")
+        try:
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(text)
+        except Exception:
+            path = None
+        try:
+            self.root.clipboard_clear()
+            self.root.clipboard_append(text)
+        except Exception:
+            pass
+        if hasattr(self, "diag_msg"):
+            self.diag_msg.configure(text=tr("tools.diagDone", p=path or "–"))
+
+    def _tools_models(self):
+        if not hasattr(self, "tools_models_box"):
+            return
+        models = (self.M or {}).get("models") or []
+        sig = json.dumps([(m.get("id"), (m.get("status") or {}).get("value"), m.get("asleep"))
+                          for m in models], ensure_ascii=False)
+        if sig == self.models_sig:
+            return
+        self.models_sig = sig
+        for w in self.tools_models_box.winfo_children():
+            w.destroy()
+        if not models:
+            tk.Label(self.tools_models_box, text=tr("dlg.noModels"), bg=C.CARD, fg=C.TEXT3,
+                     font=F(13)).pack(anchor="w", pady=P(6))
+            return
+        for m in models:
+            r = tk.Frame(self.tools_models_box, bg=C.CARD)
+            r.pack(fill="x", pady=P(4))
+            st = (m.get("status") or {}).get("value")
+            tk.Label(r, text=model_display(m.get("id")) or "?", bg=C.CARD, fg=C.TEXT, font=F(14, "bold"),
+                     width=26, anchor="w").pack(side="left")
+            tk.Label(r, text=st + (" · " + tr("top.ready") if m.get("asleep") else ""),
+                     bg=C.CARD, fg=C.TEXT2, font=F(13), width=14, anchor="w").pack(side="left")
+            if st == "loaded":
+                self.btn(r, tr("btn.unload"), lambda i=m.get("id"): self._post_model("v1/unload", i),
+                         "danger").pack(side="right")
+            else:
+                self.btn(r, tr("btn.load"), lambda i=m.get("id"): self._post_model("v1/load", i),
+                         "primary").pack(side="right")
+
+    def _tool_set(self, text):
+        self.tool_out = text
+        self.tool_text.configure(state="normal")
+        self.tool_text.delete("1.0", "end")
+        self.tool_text.insert("end", text)
+        self.tool_text.configure(state="disabled")
+        # 高度跟着内容走：1~9 行之间自适应。空内容（或只有一句提示）保持 1 行，
+        # 有数据时最多长到 9 行，超出交给滚动条。
+        n = text.count("\n") + 1
+        self.tool_text.configure(height=max(1, min(9, n)))
+
+    def tools_get(self, path):
+        def run():
+            try:
+                j = self.up.get_json(path, timeout=25)
+                text = json.dumps(j, ensure_ascii=False, indent=1)
+            except Exception as e:
+                text = tr("tools.failed", e=e)
+            self._ui(lambda: self._tool_set(f"GET {path}\n\n{text}"))
+        threading.Thread(target=run, daemon=True).start()
+
+    def tools_tokenize(self):
+        text = self.tok_in.get("1.0", "end").strip()
+        # 占位符状态下点按钮不给结果也就算了，容易让人以为坏了 —— 明说一句
+        if not text or getattr(self, "_tok_ph", False) or text == tr("tools.tokHint"):
+            self.tok_out.configure(text=tr("tools.needText"), fg=C.TEXT2)
+            return
+
+        def run():
+            try:
+                j = self.up.post_json("/tokenize", {"content": text}, timeout=30)
+                toks = j.get("tokens") or []
+                out = f"{len(toks)} tokens: " + " ".join(str(t) for t in toks[:400])
+            except Exception as e:
+                out = tr("tools.failed", e=e)
+            self._ui(lambda: self.tok_out.configure(text=out))
+        threading.Thread(target=run, daemon=True).start()
+
+    def tools_detokenize(self):
+        raw = self.detok_in.entry.get().strip()
+        if not raw or raw == tr("tools.detokHint"):
+            return
+        try:
+            toks = [int(x) for x in raw.replace(",", " ").split()]
+        except ValueError:
+            self.detok_out.configure(text=tr("tools.failed", e="bad token ids"))
+            return
+
+        def run():
+            try:
+                j = self.up.post_json("/detokenize", {"tokens": toks}, timeout=30)
+                out = j.get("content") or ""
+            except Exception as e:
+                out = tr("tools.failed", e=e)
+            self._ui(lambda: self.detok_out.configure(text=out))
+        threading.Thread(target=run, daemon=True).start()
+
+    def tools_wake(self):
+        self._tool_call("/wake", {}, "tools.wake")
+
+    def tools_reset(self):
+        if not mb.askyesno(tr("tools.resetTotals"), tr("tools.resetAsk")):
+            return
+        self._tool_call("/api/totals-reset", {}, "tools.resetTotals")
+
+    def tools_vram(self):
+        raw = self.vram_in.entry.get().strip()
+        body = {}
+        if raw:
+            try:
+                body["reserve_mib"] = int(raw)
+            except ValueError:
+                self.tool_msg.configure(text=tr("tools.failed", e="bad MiB"))
+                return
+            if not mb.askyesno(tr("tools.vram"), tr("tools.vramAsk")):
+                return
+        self._tool_call("/v1/vram", body, "tools.vram")
+
+    def tools_pricing(self):
+        body = {}
+        for key, (e, field) in self.price_in.items():
+            v = e.get().strip()
+            if v == "":
+                body[field] = None
+            else:
+                try:
+                    body[field] = float(v)
+                except ValueError:
+                    self.tool_msg.configure(text=tr("tools.failed", e=field))
+                    return
+        self._tool_call("/api/pricing", body, "tools.pricing")
+
+    def _tool_call(self, path, body, label):
+        def run():
+            try:
+                j = self.up.post_json(path, body, timeout=60)
+                msg = tr("tools.sent", p=path) + "  " + json.dumps(j, ensure_ascii=False)[:200]
+            except Exception as e:
+                msg = tr("tools.failed", e=e)
+            self._ui(lambda: self.tool_msg.configure(text=msg))
+        threading.Thread(target=run, daemon=True).start()
+
+    # ---------- 后台读取 ----------
+    def _state_reader(self):
+        while not self.stop.is_set():
+            # 引擎没在跑就别连。连一个关着的本地端口，Windows 上 SYN 要等
+            # 1.5 s 才返回到"拒绝"，这段时间 socket 调用会拖住主线程的
+            # after 队列 —— 首次打开窗口卡住几秒就是这个原因。
+            if not self._eng_should_poll():
+                if self.connected:
+                    self.connected = False
+                self.stop.wait(1.5)
+                continue
+            try:
+                resp = self.up.stream("/api/state/stream", timeout=180)
+                self.connected = True
+                self._ever_connected = True
+                for raw in resp:
+                    if self.stop.is_set():
+                        break
+                    line = raw.decode("utf-8", "replace").strip()
+                    if not line.startswith("data: "):
+                        continue
+                    try:
+                        self.q.put(json.loads(line[6:]))
+                    except json.JSONDecodeError:
+                        pass
+            except Exception:
+                self.connected = False
+                self.stop.wait(2.0)
+
+    def _log_reader(self):
+        last, inst = None, None
+        while not self.stop.is_set():
+            if not self._eng_should_poll():
+                self.stop.wait(1.5)
+                continue
+            try:
+                path = "/api/logs/stream" + ("" if last is None else
+                                             f"?after={last}&instance={inst or ''}")
+                resp = self.up.stream(path, timeout=180)
+                for raw in resp:
+                    if self.stop.is_set():
+                        break
+                    line = raw.decode("utf-8", "replace").strip()
+                    if not line.startswith("data: "):
+                        continue
+                    try:
+                        d = json.loads(line[6:])
+                    except json.JSONDecodeError:
+                        continue
+                    if d.get("reset") or (inst is not None and inst != d.get("instance_id")):
+                        self.lq.put(("reset", None))
+                        last = None
+                    inst = d.get("instance_id")
+                    self.lq.put(("lines", d.get("lines") or []))
+                    last = d.get("next")
+            except Exception:
+                self.stop.wait(2.0)
+
+    def _watchdog(self):
+        offline = not self.connected and self.M is None
+        starting = self.engine_state in ("starting", "running") and not self.engine_ready_s
+        if offline:
+            # 引擎进程已经起来、只是权重还在加载：不要说"无法连接"，
+            # 那会让用户以为启动失败。改成明确的启动进度。
+            if starting:
+                sec = int(time.time() - (self.engine_started_at or time.time()))
+                self.stline.configure(text=tr("top.engStarting", sec=sec))
+                self._dot("warn")
+            else:
+                self.stline.configure(text=tr("top.unreachable", url=self.up.base))
+                self._dot("err")
+        self._sync_engine_btns()
+        # 引擎页停在这一页时定时重刷。否则「引擎进程」卡片会一直停留在
+        # 进页那一刻的快照：启动成功了却还写着"没有检测到引擎进程"、
+        # "当前加载：没有模型"，和顶栏显示互相矛盾。
+        if self.tab == "eng" and hasattr(self, "eng_proc_lbl"):
+            try:
+                # 加载中每 0.8 秒重刷，空闲时 2 秒。
+                # 原来一律 2 秒：而 S_health 是 3 秒一轮，两者叠起来界面最多
+                # 滞后 5 秒 —— 实测 percent 已经 44 了，界面还写着"尚未上报加载
+                # 进度"，恰好抵消掉这次新加的进度显示。加载是这 20 秒里用户
+                # 唯一盯着的东西，值得给它更快的刷新。
+                hl = self.S_health or {}
+                # "忙"的三种情形：健康接口说在加载、状态机在启动/停止、
+                # 或进程已起但还没 ready（starting 到 running 切换极快，仅靠
+                # eng_busy() 抓不到这段，恰恰是进度最该刷新的时段）。
+                hot = (bool(hl.get("loading")) or self.eng_busy()
+                       or (self.engine_state == "running" and not self.engine_ready_s))
+                # 加载中不节流：watchdog 本来就是 1.5 秒一跳，直接每跳重画一次。
+                # 留 0.8 秒的节流会让"percent 已经 17、界面还写着尚未上报"
+                # 这种自相矛盾多存在一帧。这支方法只 configure 一个 Label 的
+                # text，成本远小于一次页面重排。
+                gap = 0.0 if hot else 2.0
+                if time.time() - getattr(self, "_eng_status_at", 0) > gap:
+                    self._eng_status_at = time.time()
+                    self._eng_refresh_status()
+            except Exception:
+                pass
+        # 未运行提示条：只在状态变化时 pack/unpack，避免每 1.5 秒重排屏幕。
+        # 导航已从 Seg 标签栏换成侧栏，提示条插在顶栏与 shell 之间。
+        if offline != self.offline_shown and hasattr(self, "shell"):
+            self.offline_shown = offline
+            if offline:
+                key = "banner.localOff" if self.local else "banner.off"
+                self.offline_lbl.configure(text=tr(key))
+                self.offline_bar.pack(fill="x", before=self.shell)
+            else:
+                self.offline_bar.pack_forget()
+        self.root.after(1500, self._watchdog)
+
+    def _pump(self):
+        try:
+            self._drain_ui()      # 先把后台线程排队的界面更新做完
+            self._pump_once()
+        except Exception:
+            # 任何一页的绘制抛错，都不能让 after(250) 的链条断掉 ——
+            # 一旦断掉，整个界面就定格在断掉前的样子（曾出现"只画了顶栏、
+            # 下面全空且再也不刷新"）。这里吞掉并记一笔，保证下一帧还在。
+            try:
+                import traceback
+                self._pump_err = traceback.format_exc()[-2000:]
+            except Exception:
+                pass
+        finally:
+            self.root.after(250, self._pump)
+
+    def _pump_once(self):
+        got = False
+        try:
+            while True:
+                self.M = self.q.get_nowait()
+                got = True
+        except queue.Empty:
+            pass
+        try:
+            while True:
+                kind, val = self.lq.get_nowait()
+                if kind == "reset":
+                    self.logs = []
+                elif kind == "swmsg":
+                    # 切换进度消息单独走这里，不进日志列表（它不是日志）
+                    self._switch_note = str(val)
+                elif kind == "swdone":
+                    self.switching = None
+                    self._switch_done_at = time.time()
+                    self._switch_done_name = str(val)
+                    self._models_sig = None
+                elif kind == "swfail":
+                    self.switching = None
+                    self._switch_fail = str(val)
+                    self._switch_fail_at = time.time()
+                    self._models_sig = None
+                else:
+                    self.logs.extend(_drop_noise(val))
+                    if len(self.logs) > 4000:
+                        self.logs = self.logs[-2500:]
+        except queue.Empty:
+            pass
+        try:
+            while True:
+                m = self.mq.get_nowait()
+                if "error" in m and "requests" not in m:
+                    self.mon = []
+                else:
+                    self.mon = req_list(m)
+                    self.mon_cap = m.get("capacity") or 0
+        except queue.Empty:
+            pass
+        detail_changed = False
+        try:
+            while True:
+                kind, rid, val = self.dq.get_nowait()
+                if rid == self.mon_sel:
+                    self.mon_detail = val if kind == "ok" else {"_err": val}
+                    self.mon_detail_at = time.time()
+                    detail_changed = True
+        except queue.Empty:
+            pass
+        try:
+            while True:
+                item = self.lbq.get_nowait()
+                # lbq 现在承载两类消息：清单（旧格式直接是列表）与拉取/体检事件（带 kind 的元组）
+                if isinstance(item, tuple) and len(item) == 2 and isinstance(item[0], str):
+                    kind, val = item
+                    if kind == "rows":
+                        self.lib_rows = val or []
+                        self.lib_fetching = False
+                        self.lib_at = time.time()
+                        self._lib_fill()
+                    else:
+                        self._lib_pull_ui(kind, val)
+                else:
+                    self.lib_rows = item
+                    self.lib_fetching = False
+                    self.lib_at = time.time()
+                    self._lib_fill()
+        except queue.Empty:
+            pass
+        try:
+            while True:
+                kind, val = self.sq.get_nowait()
+                if kind == "status":
+                    self.S_status = None if "__error__" in val else val
+                    # 拿到引擎版本后查一次上游是否有新版。只在首次拿到版本时发起，
+                    # 之后靠 _ENGINE_CHECK_TTL 缓存，不会反复联网。
+                    _v = (val or {}).get("version") if "__error__" not in val else None
+                    if _v and _v != getattr(self, "_eng_ver_seen", None):
+                        self._eng_ver_seen = _v
+                        self._check_engine_update(_v)
+                elif kind == "health":
+                    self.S_health = None if "__error__" in val else val
+                elif kind == "props":
+                    self.P_data = None if "__error__" in val else val
+        except queue.Empty:
+            pass
+        if self.tab == "chat" and self.P_data and not getattr(self, "chat_params_filled", False):
+            params = ((self.P_data.get("default_generation_settings") or {}).get("params") or {})
+            for key, v in self.chat_vars.items():
+                if key in params and params[key] is not None:
+                    v.set(str(params[key]))
+            self.chat_params_filled = True
+
+        if detail_changed and self.tab == "req" and self.req_view == "rec":
+            self._mon_draw_detail()
+
+        # 自动运行指定模型：连上引擎后若该模型没加载，就发一次 /v1/load。
+        # 只做一次（_auto_tried），避免引擎拒绝时反复重试。
+        try:
+            if got and not getattr(self, "_auto_tried", False):
+                mid = (self.settings.get("auto_model") or "").strip()
+                if mid:
+                    ms = (self.M or {}).get("models") or []
+                    cur = next((m for m in ms if m.get("id") == mid), None)
+                    if cur and (cur.get("status") or {}).get("value") != "loaded":
+                        self._auto_tried = True
+                        self._post_model("v1/load", mid)
+                        self._toast(tr("set.autoModelDone").format(m=mid))
+                    elif cur:
+                        self._auto_tried = True
+        except Exception:
+            pass
+
+        if got and not getattr(self, "_prebuilding", False):
+            # 预建期间 self.tab 被临时改成了别的页，此时重画会用错的 tab 去
+            # 取 draw_ov/draw_slots/draw_hw，等于白画一遍当前页。等预建结束
+            # 那一帧的 force redraw 已经把该页画好了，这里跳过即可。
+            self.redraw()
+        if self.switching:
+            self._check_switch()
+        if self.tab == "models":
+            self._models_draw()
+            # 切换结束后的"已切换到 X"回执也要靠这一轮轮询来收起
+            if not self.switching:
+                self._models_busy_paint()
+        if self.tab == "svc":
+            self._svc_refresh()
+        if self.tab == "logs":
+            self.draw_logs()
+        elif self.tab == "req":
+            if self.req_view == "rec":
+                self._mon_draw_list()
+                if (self.mon_sel and not self.mon_fetching
+                        and (self.mon_detail is None or time.time() - self.mon_detail_at > 5)):
+                    threading.Thread(target=self._mon_fetch, args=(self.mon_sel,),
+                                     daemon=True).start()
+            else:
+                self.draw_req_metrics()
+        elif self.tab == "bench":
+            self._bench_draw()
+        elif self.tab == "tools":
+            self._tools_models()
+
+    # ---------- 动作 ----------
+    def do_load(self):
+        models = (self.M or {}).get("models") or []
+        ids = [m.get("id") for m in models if (m.get("status") or {}).get("value") != "loaded"]
+        if not ids:
+            return
+        if len(ids) == 1:
+            self._post_model("v1/load", ids[0])
+            return
+        menu = tk.Menu(self.root, tearoff=0)
+        for i in ids:
+            menu.add_command(label=i, command=lambda x=i: self._post_model("v1/load", x))
+        try:
+            x = self.root.winfo_pointerx()
+            y = self.root.winfo_pointery()
+            menu.tk_popup(x, y)
+        finally:
+            menu.grab_release()
+
+    def do_unload(self):
+        if not mb.askyesno(tr("dlg.unload"), tr("dlg.unloadAsk")):
+            return
+        models = (self.M or {}).get("models") or []
+        m = next((x for x in models if (x.get("status") or {}).get("value") == "loaded"), None)
+        self._post_model("v1/unload", (m or {}).get("id"))
+
+    def _post_model(self, path, mid):
+        threading.Thread(target=self._safe_post, args=(path, {"model": mid}), daemon=True).start()
+
+    # ---------- 引擎进程 ----------
+    def engine_argv(self):
+        """把引擎启动命令拼成参数列表。这是启动器唯一的启动真相来源。
+
+        为什么不再用 engine_cmd 指向 .bat：
+          - bat 的编码/换行只要有一点不对，cmd 就会在执行前解析崩掉；
+          - bat 还要自己判断 API key 从哪来，启动器设定的 key 传不进去；
+          - 出了问题启动器看不到也说不清，用户只能面对一句乱码。
+        直接把 exe / 配置 / venv python / api-key 拼成 argv，每一段都在启动器
+        掌控内，出错也能精确报出是哪一段。
+
+        返回 (argv, cwd, error)。error 非空表示缺关键件，argv 为 None。
+        """
+        exe = getattr(self, "eng_exe", "") or ""
+        cfg = (getattr(self, "_cfg_override", None)
+               or getattr(self, "eng_cfg_path", None)
+               or (getattr(self, "settings", None) or {}).get("engine_config") or "")
+        if not exe:
+            # exe 还没探测到（没进过引擎页）时现场探一次
+            try:
+                _c, _d, exe = self.eng_detect()
+                self.eng_exe = exe
+            except Exception:
+                exe = ""
+        if not exe or not os.path.isfile(exe):
+            return None, None, tr("eng.errNoExe", p=(cfg or "?"))
+        if not cfg or not os.path.isfile(cfg):
+            return None, None, tr("eng.errNoCfg", p=(cfg or "?"))
+
+        # 配置里的 models/ 是相对 cwd 解析的，工作目录必须是配置所在目录，
+        # 不能改成 exe 所在目录，否则新进程找不到模型而秒退。
+        cwd = self.engine_cwd or os.path.dirname(cfg) or None
+
+        argv = [exe, "serve", "--config", cfg]
+        # venv python：<engine root>\.venv\Scripts\python.exe
+        # 引擎的推理子进程跑在这个解释器里，缺了它会自己去找系统 python 然后缺包。
+        venv_py = os.path.join(os.path.dirname(os.path.dirname(exe)),
+                               ".venv", "Scripts", "python.exe")
+        if not os.path.isfile(venv_py):
+            venv_py = os.path.join(os.path.dirname(os.path.dirname(exe)),
+                                   ".venv", "bin", "python")
+        if os.path.isfile(venv_py):
+            argv += ["--python", venv_py]
+
+        api_key = getattr(getattr(self, "up", None), "key", "") or ""
+        if api_key:
+            argv += ["--api-key", api_key]
+        return argv, cwd, ""
+
+    def engine_alive(self):
+        p = self.engine_proc
+        return bool(p and p.poll() is None)
+
+    def engine_start(self):
+        if self.engine_alive():
+            return
+        argv, cwd, err = self.engine_argv()
+        if not argv:
+            self.engine_state = "failed"
+            self._eng_log(err or tr("eng.noStartCmd"), "error")
+            return
+        self._port_pid_cache = None
+        self.engine_stop_req.clear()     # 新一轮启动，清除上一轮的停止意图
+        self.engine_state = "starting"
+        self.engine_started_at = time.time()
+        # 日志里把 api-key 遮掉：用户会把它截图发出来
+        shown = " ".join(f'"{a}"' if " " in a else a for a in argv)
+        shown = re.sub(r"(--api-key\s+)\S+", r"\1******", shown)
+        self._eng_log(tr("eng.starting", cmd=shown))
+        self.engine_last_cmd = shown
+        try:
+            popen_kw = dict(cwd=cwd, stdout=subprocess.PIPE,
+                            stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                            text=True, errors="replace", bufsize=1)
+            if sys.platform == "win32":
+                # CREATE_NO_WINDOW(0x08000000) 而不是 DETACHED_PROCESS：
+                #
+                # DETACHED_PROCESS(0x8) 的问题是，控制台程序的 stdout 只要"没有有效的
+                # 标准句柄"，Windows 就会给这个子进程新开一个控制台窗口 —— 也就是用户
+                # 看到的那个黑框（里面滚着引擎日志）。它和"输出走管道"是冲突的：
+                # 要么新开窗口，要么输出丢掉，没有第三种。
+                #
+                # CREATE_NO_WINDOW 给的是"有标准句柄、但没有窗口"的控制台，
+                # 输出能正常进 PIPE（日志页因此有内容），屏幕上不出现黑框。
+                # 同时保留 CREATE_NEW_PROCESS_GROUP，关掉启动器时引擎不跟着退出。
+                popen_kw["creationflags"] = 0x00000200 | 0x08000000
+            # 一律直接起 exe，不过 shell：
+            #   - 没有 cmd.exe 这层，避免 bat 编码问题；
+            #   - terminate/taskkill 能精确命中引擎本身。
+            self.engine_proc = subprocess.Popen(argv, **popen_kw)
+            self.engine_tree = False
+        except Exception as e:
+            self.engine_state = "failed"
+            self._eng_log(tr("eng.startFailed", err=str(e)), "error")
+            return
+        self.engine_state = "running"
+        threading.Thread(target=self._engine_reader, daemon=True).start()
+        threading.Thread(target=self._engine_watch, args=(self.engine_proc,),
+                         daemon=True).start()
+
+    def _engine_watch(self, p):
+        """等端口真正可用，把「启动中」变成「已就绪」，并记下首个可用耗时。
+
+        引擎进程 0.6 秒就打印 ready，但权重要到 ~20 秒才 loaded。
+        只看进程活着会把"还在加载权重"错报成"已就绪"。
+        """
+        t0 = time.time()
+        while time.time() - t0 < 240:
+            if p.poll() is not None or self.stop.is_set():
+                return
+            try:
+                d = self.up.get_json("/v1/models", timeout=3)
+                lst = d.get("data") or d.get("models") or []
+                lod = next((x for x in lst
+                            if (x.get("status") or {}).get("value") == "loaded"), None)
+                if lod:
+                    self.engine_ready_s = round(time.time() - t0, 1)
+                    self.engine_state = "ready"
+                    self._eng_log(tr("eng.ready", sec=self.engine_ready_s,
+                                     m=model_display(lod.get("id")) or lod.get("id")))
+                    return
+            except Exception:
+                pass
+            time.sleep(1.0)
+
+    @staticmethod
+    def _split_win(cmd):
+        """Windows 下把命令行拆成参数列表（保留引号内的空格）。"""
+        import shlex
+        return [a.strip('"') for a in shlex.split(cmd, posix=False)]
+
+    def _engine_reader(self):
+        p = self.engine_proc
+        try:
+            for line in (p.stdout or []):
+                if self.stop.is_set():
+                    break
+                line = line.rstrip("\n")
+                if line:
+                    self._eng_log(line)
+        except Exception:
+            pass
+        code = p.wait()
+        # 判「这次退出是不是用户主动停的」，不能用 engine_state == "stopping" 去猜。
+        # engine_stop() 里除本线程外还起了一个 reap() 线程同样 p.wait()，
+        # 两者谁先返回谁先写 engine_state：reap 先跑就先写成 idle，
+        # 本线程再读就是 "idle" ≠ "stopping" → 误判成崩溃，界面显示"已失败"。
+        # 用户点了停止却看到"失败"并弹橙色告警，就是这个竞态造成的。
+        # 改为读 engine_stop() 一开始就置位的停止意图标志，与谁先抢到无关。
+        stopped = self.engine_stop_req.is_set() or self.engine_state == "stopping"
+        self.engine_state = "idle" if (code == 0 or stopped) else "failed"
+        self._eng_log(tr("eng.exited", code=code),
+                      "info" if (code == 0 or stopped) else "warn")
+
+    def engine_stop(self):
+        self._port_pid_cache = None
+        if self.engine_stop_cmd:
+            self.engine_stop_req.set()
+            self._eng_log(tr("eng.stopping", cmd=self.engine_stop_cmd))
+            threading.Thread(target=self._run_stop_cmd, daemon=True).start()
+            return
+        p = self.engine_proc
+        if not p or p.poll() is not None:
+            return
+        # 先置停止意图，再改状态：_engine_reader 那边可能在同一刻被唤醒，
+        # 只要意图标志已置位，它就不会把这次退出当成崩溃。
+        self.engine_stop_req.set()
+        self.engine_state = "stopping"
+        self._eng_log(tr("eng.stoppingProc"))
+        try:
+            if sys.platform == "win32":
+                # 连同子进程一起结束，避免引擎变成孤儿。
+                # taskkill 输出是 OEM 代码页（中文系统是 GBK），不要解码，直接丢弃。
+                subprocess.run(["taskkill", "/PID", str(p.pid), "/T", "/F"],
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            else:
+                p.terminate()
+        except Exception:
+            pass
+
+        def reap():
+            try:
+                p.wait(timeout=15)
+            except Exception:
+                try:
+                    p.kill()
+                except Exception:
+                    pass
+            self.engine_state = "idle"
+        threading.Thread(target=reap, daemon=True).start()
+
+    def _run_stop_cmd(self):
+        try:
+            if sys.platform == "win32":
+                r = subprocess.run(self.engine_stop_cmd, shell=True, capture_output=True,
+                                   text=True, errors="replace")
+            else:
+                import shlex
+                r = subprocess.run(shlex.split(self.engine_stop_cmd), capture_output=True,
+                                   text=True, errors="replace")
+            out = (r.stdout or "").strip()
+            if out:
+                self._eng_log(out)
+            self._eng_log(tr("eng.stopDone", code=r.returncode),
+                          "info" if r.returncode == 0 else "warn")
+        except Exception as e:
+            self._eng_log(tr("eng.stopFailed", err=str(e)), "error")
+        self.engine_state = "idle"
+
+    def eng_busy(self):
+        """引擎是否处在"正在启动/正在停止"的中间态（按钮该全灰）。"""
+        return self.engine_state in ("starting", "stopping")
+
+    def _sync_engine_btns(self):
+        # 引擎启停按钮已迁到「引擎」页（按需构建）；这里只同步已存在的实例。
+        # 顶栏不再持有 b_eng_start/b_eng_stop，未打开引擎页时无需同步。
+        start = getattr(self, "b_eng_start", None)
+        stop = getattr(self, "b_eng_stop", None)
+        restart = getattr(self, "b_eng_restart", None)
+        if start is None and stop is None and restart is None:
+            return
+        # 能不能点「启动」，直接问 engine_argv()：它会把 exe / 配置 / venv
+        # 全部现场探一遍。旧判断依赖 self.eng_exe，而这个属性只在进过引擎页
+        # 之后才有值，导致刚开应用时按钮是灰的、点了没反应。
+        can_start = bool(self.engine_argv()[0])
+        alive = self.engine_alive() or bool(
+            (self.eng_port_pid() or {}).get("is_engine"))
+        try:
+            if start is not None:
+                start.set_enabled(can_start and not alive)
+            if stop is not None:
+                # 外部启动的引擎要能停：alive 已包含"按端口认出来的引擎进程"，
+                # 这里再兜住"端口上明明有人、但没认出来"的情形，否则会出现
+                # 「启动」灰着、「停止」也灰着，两个都点不了。
+                port_busy = bool((self.eng_port_pid() or {}).get("pid"))
+                stop.set_enabled(alive or port_busy or bool(self.engine_stop_cmd))
+            if restart is not None:
+                # 重启的本质是"停掉 + 起回来"，两者任一可做就该可点
+                port_busy = bool((self.eng_port_pid() or {}).get("pid"))
+                restart.set_enabled(can_start and (alive or port_busy))
+            if self.eng_busy():
+                # 中间态三个全灰：这段时间点任何一个都只是让进程互相踩
+                for b in (start, stop, restart):
+                    if b is not None:
+                        b.set_enabled(False)
+        except Exception:
+            pass
+
+    def _safe_post(self, path, body=None):
+        try:
+            self.up.post(path, body or {})
+        except urllib.error.HTTPError as e:
+            self.lq.put(("lines", [{"t": time.time(), "src": "gui", "lvl": "error",
+                                    "msg": f"{path} failed: HTTP {e.code}"}]))
+        except Exception as e:
+            self.lq.put(("lines", [{"t": time.time(), "src": "gui", "lvl": "error",
+                                    "msg": f"{path} failed: {e}"}]))
+
+    def open_console(self):
+        webbrowser.open(self.up.base)
+
+    # ---------- 渲染 ----------
+    def _weights_in(self):
+        """"引擎到底装没装权重"—— 全 App 只此一处判定。
+
+        只能看这两处：
+            models[].status  == loaded / loading / unloaded
+            live.state       == unloaded / ready / reading / generating
+        绝不能看 engine.* 的配置字段：实测**卸载之后**引擎仍然原样上报
+            model='qwen4-35b-a3b'  quant='NVFP4'  max_context=262144
+            expert_slots=2544  spill={experts:5210,...}
+        这些是模型配置，不是"权重现在在哪"。之前拿它们当依据，结果卸载后
+        顶栏写「未加载」、主体卡片却写「就绪」+ 旧速率 + 旧的分流构成，
+        一屏之内自相矛盾。凡是要回答"现在"的地方都必须走这里。
+        """
+        M = self.M or {}
+        models = M.get("models") or []
+        live = M.get("live") or {}
+        st = {(m.get("status") or {}).get("value") for m in models}
+        if "loaded" in st:
+            return True
+        if st & {"loading", "starting"}:
+            return False
+        if st:
+            return False                  # 明确写了 unloaded
+        # models 还没拉到时才看 live.state；两者都拿不到就是"没有"
+        return (live.get("state") or "") in ("ready", "reading", "generating")
+
+
+    # ======================================================================
+    #  设置页：外观 / 窗口与启动 / 服务连接 / 引擎与守护
+    # ======================================================================
+    def _page_set(self):
+        f = self.pages["set"]
+        cv = tk.Canvas(f, bg=C.BG, highlightthickness=0, width=1, height=1)
+        sb = ttk.Scrollbar(f, orient="vertical", command=cv.yview)
+        cv.configure(yscrollcommand=sb.set)
+        cv.pack(side="left", fill="both", expand=True)
+        sb.pack(side="right", fill="y")
+        inner = tk.Frame(cv, bg=C.BG)
+        win = cv.create_window((0, 0), window=inner, anchor="nw")
+        inner.bind("<Configure>", lambda e: cv.configure(scrollregion=cv.bbox("all")))
+        cv.bind("<Configure>", lambda e: cv.itemconfigure(win, width=e.width))
+        cv.bind("<MouseWheel>", lambda e: cv.yview_scroll(-int(e.delta / 40), "units"))
+
+        def section(title, sub=None):
+            box = RCard(inner)
+            box.pack(fill="x", pady=(0, P(G.S3)))
+            tk.Label(box.inner, text=title, bg=C.CARD, fg=C.TEXT, font=F(17, "bold"),
+                     anchor="w").pack(fill="x", pady=(0, P(G.S2)))
+            if sub:
+                tk.Label(box.inner, text=sub, bg=C.CARD, fg=C.TEXT3, font=F(12),
+                         anchor="w", justify="left", wraplength=P(640)).pack(fill="x", pady=(0, P(G.S2)))
+            tk.Frame(box.inner, bg=C.SEP, height=1).pack(fill="x", pady=(0, P(G.S3)))
+            return box.inner
+
+        def row(parent, label, hint=None):
+            """一行设置项：左侧文字，右侧控件容器。"""
+            r = tk.Frame(parent, bg=C.CARD)
+            r.pack(fill="x", pady=(0, P(G.S3)))
+            col = tk.Frame(r, bg=C.CARD)
+            col.pack(side="left", fill="x", expand=True)
+            tk.Label(col, text=label, bg=C.CARD, fg=C.TEXT, font=F(13), anchor="w").pack(anchor="w")
+            if hint:
+                tk.Label(col, text=hint, bg=C.CARD, fg=C.TEXT3, font=F(11),
+                         anchor="w", justify="left", wraplength=P(380)).pack(anchor="w")
+            ctl = tk.Frame(r, bg=C.CARD)
+            ctl.pack(side="right")
+            return r, ctl
+
+        # ---------------- 外观 ----------------
+        s1 = section(tr("set.appearance"), tr("set.appearanceSub"))
+
+        r, ctl = row(s1, tr("set.theme"), tr("set.themeHint"))
+        Seg(ctl, [("theme_light", tr("set.themeLight")),
+                  ("theme_dark", tr("set.themeDark"))],
+            value="theme_" + self._theme(), cmd=self._set_theme, h=30).pack(side="right")
+
+        r, ctl = row(s1, tr("set.lang"), tr("set.langHint"))
+        Seg(ctl, [("lang_zh", tr("set.langZh")),
+                  ("lang_en", tr("set.langEn"))],
+            value="lang_" + LANG, cmd=self._set_lang, h=30).pack(side="right")
+
+        # ---------------- 窗口与启动 ----------------
+        s2 = section(tr("set.window"), tr("set.windowSub"))
+
+        r, ctl = row(s2, tr("set.close"), tr("set.closeHint"))
+        Seg(ctl, [("ask", tr("set.closeAsk")),
+                  ("hide", tr("set.closeHide")),
+                  ("exit", tr("set.closeExit"))],
+            value=(self.settings.get("close_action") or "ask"),
+            cmd=self._set_close_action, h=30).pack(side="right")
+
+        r, ctl = row(s2, tr("set.autostart"), tr("set.autostartHint"))
+        self._sw_auto = tk.BooleanVar(value=bool(self.settings.get("autostart")))
+        Switch(ctl, self._sw_auto,
+               cmd=lambda: self._set_autostart(self._sw_auto.get())).pack(side="right")
+
+        # 自动运行指定模型：下拉列出引擎上报的模型
+        r, ctl = row(s2, tr("set.autoModel"), tr("set.autoModelHint"))
+        _cur = (self.settings.get("auto_model") or "")
+        _opts = [""] + [m.get("id") for m in ((self.M or {}).get("models") or [])
+                        if m.get("id") and m.get("id") != _cur]
+        _shown = _cur or tr("set.autoModelNone")
+        _mb = tk.Menubutton(ctl, text=_shown, bg=C.CARD, fg=C.TEXT, font=F(12),
+                            relief="flat", bd=0, highlightthickness=0,
+                            activebackground=C.FILL, activeforeground=C.TEXT)
+        _menu = tk.Menu(_mb, tearoff=0)
+        _menu.add_command(label=tr("set.autoModelNone"),
+                          command=lambda: self._set_auto_model(""))
+        for _mid in _opts:
+            if _mid:
+                _menu.add_command(label=_mid, command=lambda v=_mid: self._set_auto_model(v))
+        _mb.configure(menu=_menu)
+        _mb.pack(side="right")
+
+        # ---------------- 连接 ----------------
+        s3 = section(tr("set.conn"), tr("set.connSub"))
+        r, ctl = row(s3, tr("set.upstream"), tr("set.upstreamHint"))
+        tk.Label(ctl, text=(self.settings.get("upstream") or "—"), bg=C.CARD, fg=C.TEXT2,
+                 font=F(12, mono=True), anchor="e").pack(side="right")
+        r, ctl = row(s3, tr("set.key"), tr("set.keyHint"))
+        k = (self.settings.get("api_key") or "")
+        shown = (k[:6] + "…" + k[-4:]) if len(k) > 12 else (k or "—")
+        tk.Label(ctl, text=shown, bg=C.CARD, fg=C.TEXT2, font=F(12, mono=True),
+                 anchor="e").pack(side="right")
+        r, ctl = row(s3, tr("set.mode"), None)
+        tk.Label(ctl, text=(tr("set.modeLocal") if self.local else tr("set.modeClient")),
+                 bg=C.CARD, fg=C.TEXT2, font=F(12), anchor="e").pack(side="right")
+
+        # ---------------- 引擎与守护 ----------------
+        s4 = section(tr("set.engine"), tr("set.engineSub"))
+        r, ctl = row(s4, tr("set.wd"), tr("set.wdHint"))
+        wd = _wd_pids()
+        wd_txt = ("%s · PID %d" % (tr("set.wdOk"), wd[0])) if wd else tr("set.wdNa")
+        tk.Label(ctl, text=wd_txt, bg=C.CARD,
+                 fg=(C.GREEN_T if wd else C.TEXT2), font=F(12),
+                 anchor="e").pack(side="right")
+        rr = tk.Frame(s4, bg=C.CARD)
+        rr.pack(fill="x")
+        self.btn(rr, tr("set.wdStop"), self._set_stop_wd, "secondary").pack(side="left")
+        self.btn(rr, tr("set.wdStart"), self._set_start_wd, "secondary").pack(side="left", padx=(P(G.S2), 0))
+
+        # ---------------- 占用预估 ----------------
+        s5 = section(tr("set.est"), tr("set.estSub"))
+        _est = footprint_estimate(getattr(self, "M", None), self.settings)
+        # 引擎还没上报硬件时（刚启动 / 离线），用本机系统接口补齐 ——
+        # 只读缓存，不在这里起 nvidia-smi 子进程。
+        # 只有硬盘一项不算"有预估"：硬盘迟早能算出来，显存 / 内存 才要本机读数补
+        if not _est or not _est.get("vram_total") or not _est.get("ram_total"):
+            try:
+                _lh = local_hw()
+                _m2 = {"hardware": _lh}
+                _est2 = footprint_estimate(_m2, self.settings) or {}
+                if _est2:
+                    _est = _est2
+            except Exception:
+                pass
+        if not _est:
+            tk.Label(s5, text=tr("set.estNone"), bg=C.CARD, fg=C.TEXT3,
+                     font=F(12), anchor="w").pack(fill="x")
+        else:
+            _rows = (("set.estVram", "vram_used", "vram_total", C.GREEN),
+                     ("set.estRam", "ram_used", "ram_total", C.TEAL),
+                     ("set.estDisk", "disk_used", "disk_total", C.ORANGE))
+            for _k, _uk, _tk, _col in _rows:
+                _u = _est.get(_uk) or 0
+                _t = _est.get(_tk) or 0
+                if not _t:
+                    continue
+                rr2, ctl2 = row(s5, tr(_k), None)
+                # 迷你进度条 + 数字
+                _bar = tk.Canvas(ctl2, width=P(160), height=P(10), bg=C.FILL,
+                                 highlightthickness=0, bd=0)
+                _bar.pack(side="right", padx=(P(G.S2), 0))
+                _frac = max(0.0, min(1.0, _u / _t))
+                _bar.create_rectangle(0, 0, P(160) * _frac, P(10), fill=_col, outline="")
+                tk.Label(ctl2, text="%s / %s" % (gib(_u), gib(_t)), bg=C.CARD,
+                         fg=C.TEXT2, font=F(12), anchor="e").pack(side="right")
+            tk.Label(s5, text=tr("set.estVramHint"), bg=C.CARD, fg=C.TEXT3,
+                     font=F(11), anchor="w", justify="left",
+                     wraplength=P(640)).pack(fill="x", pady=(P(G.S1), 0))
+
+        # ---------------- 启动参数与推荐值 ----------------
+        s6 = section(tr("set.params"), tr("set.paramsSub"))
+        _hw = None
+        try:
+            _hw = (getattr(self, "M", None) or {}).get("hardware") or {}
+        except Exception:
+            _hw = None
+        if not (_hw and _hw.get("gpus")):
+            try:
+                _hw = local_hw()
+            except Exception:
+                _hw = {}
+        _rec = recommend_params({"hardware": _hw}, self.settings)
+        _ecfg = None
+        try:
+            _ep = self.eng_cfg_path or (self.settings.get("engine_config") or "")
+            if _ep and os.path.isfile(_ep):
+                with open(_ep, encoding="utf-8") as _f:
+                    _ecfg = json.loads(self._strip_json_comments(_f.read()))
+        except Exception:
+            _ecfg = None
+        _cur_eng = ((_ecfg or {}).get("engine") or {}) if _ecfg else {}
+        _cur_model = {}
+        if _ecfg and _ecfg.get("models"):
+            _cur_model = _ecfg["models"][0]
+        _prow = (("set.reserveVram", _cur_eng.get("vram-reserve-mib"), _rec["vram_reserve_mib"], tr("set.mib")),
+                 ("set.reserveRam", _cur_eng.get("ram-reserve-mib"), _rec["ram_reserve_mib"], tr("set.mib")),
+                 ("set.resident", _cur_eng.get("resident-budget-gib"), _rec["resident_gib"], tr("set.gib")),
+                 ("set.ctx", _cur_model.get("max-context"), _rec["max_context"], ""))
+        for _k, _cur, _rc, _unit in _prow:
+            rr3, ctl3 = row(s6, tr(_k), None)
+            _txt = ("%s  →  %s" % (_cur if _cur is not None else "–", _rc)) + (" " + _unit if _unit else "")
+            tk.Label(ctl3, text=_txt, bg=C.CARD, fg=C.TEXT2, font=F(12, mono=True),
+                     anchor="e").pack(side="right")
+            tk.Label(ctl3, text=tr("set.rec"), bg=C.CARD, fg=C.TEXT3, font=F(11),
+                     anchor="e").pack(side="right", padx=(0, P(G.S2)))
+        _pr = tk.Frame(s6, bg=C.CARD)
+        _pr.pack(fill="x", pady=(P(G.S1), 0))
+        self.btn(_pr, tr("set.applyRec"), lambda: self._apply_rec_params(_rec), "primary").pack(side="left")
+        tk.Label(s6, text=tr("set.recWhy"), bg=C.CARD, fg=C.TEXT3, font=F(11),
+                 anchor="w", justify="left", wraplength=P(640)).pack(fill="x", pady=(P(G.S1), 0))
+
+        # 底部说明
+        tk.Label(inner, text=tr("set.note"), bg=C.BG, fg=C.TEXT3, font=F(11),
+                 anchor="w", justify="left", wraplength=P(680)).pack(fill="x", pady=(0, P(G.S4)))
+
+    # ---- 设置页动作 ----
+    def _theme(self):
+        return self.settings.get("theme") or "light"
+
+    def _rebuild_settings(self):
+        """设置变更后重建页面，让当前页立即生效。"""
+        try:
+            self._built_pages.discard("set")
+            if self.tab == "set":
+                for w in list(self.pages["set"].winfo_children()):
+                    w.destroy()
+        except Exception:
+            pass
+        self.build()
+
+    def _set_theme(self, v):
+        val = "dark" if v == "theme_dark" else "light"
+        self.settings["theme"] = val
+        self._save({"theme": val})
+        self._apply_theme(val)
+        self._rebuild_settings()
+
+    def _apply_theme(self, name):
+        """白天 / 夜间：整体换 C 类颜色表（浅色为源，夜间把背景与文字反转）。
+
+        注意 C.__dict__ 是 mappingproxy（只读视图），不能用 update() 改类属性，
+        必须逐项 setattr。之前写 C.__dict__.update(d) 抛 AttributeError 被
+        except 吞掉，夜间主题等于从未生效过 —— 界面一直是浅色。
+        """
+        try:
+            if name != "dark":
+                for k, v in _C_LIGHT.items():
+                    if not k.startswith("__"):
+                        setattr(C, k, v)
+                return
+            d = dict(_C_LIGHT)
+            d.update({
+                "BG": "#1C1C1E", "CARD": "#2C2C2E", "TEXT": "#F2F2F7",
+                "TEXT2": "#AEAEB2", "TEXT3": "#8E8E93",
+                "SEP": "#3A3A3C", "SEP2": "#48484A",
+                "FILL": "#3A3A3C", "FILL2": "#48484A", "HOVER": "#5A5A5E",
+                "SH1": "#1E1E20", "SH2": "#202022",
+                "BLUE_T": "#5AC8FA", "GREEN_T": "#30D158", "ORANGE_T": "#FF9F0A",
+                "RED_T": "#FF453A", "TEAL_T": "#5AC8FA", "PURPLE_T": "#BF5AF2",
+                "GRAY_T": "#AEAEB2",
+            })
+            for k, v in d.items():
+                if not k.startswith("__"):
+                    setattr(C, k, v)
+        except Exception:
+            pass
+
+    def _set_lang(self, v):
+        self.set_lang("zh" if v == "lang_zh" else "en")
+
+    def _set_autostart(self, on):
+        on = bool(on)
+        self.settings["autostart"] = on
+        self._save({"autostart": on})
+        ok = _autostart_apply(on)
+        self._toast(tr("set.saved") if ok else tr("set.autostartFail"))
+
+    def _set_stop_wd(self):
+        pids = _wd_pids()
+        if not pids:
+            self._toast(tr("set.wdNan"))
+            return
+        done = [p for p in pids if _kill_pid(p)]
+        self._toast(tr("set.wdStopped").format(n=len(done)))
+        self._refresh_set()
+
+    def _wd_default_cmd(self):
+        """没配置 watchdog_start_cmd 时，退回到引擎目录旁的 keep_serve.py。"""
+        cwd = (self.settings.get("engine_cwd") or "").strip()
+        if not cwd:
+            return ""
+        py = os.path.join(cwd, ".venv", "Scripts", "python.exe")
+        if not os.path.isfile(py):
+            py = sys.executable
+        script = os.path.join(cwd, "keep_serve.py")
+        if not os.path.isfile(script):
+            return ""
+        return '"%s" "%s"' % (py, script)
+
+    def _set_start_wd(self):
+        cmd = (self.watchdog_start_cmd or "").strip() or self._wd_default_cmd()
+        if not cmd:
+            self._toast(tr("set.wdNoCmd"))
+            return
+        self._run_cmd_sync(cmd, tr("set.wdStarting"))
+        self.root.after(3000, self._refresh_set)
+
+    def _apply_rec_params(self, rec):
+        """把推荐值写回引擎配置（只动 engine 段与第一个模型的 max-context）。"""
+        ep = self.eng_cfg_path or (self.settings.get("engine_config") or "")
+        if not ep or not os.path.isfile(ep):
+            self._toast(tr("set.noEngineCfg"))
+            return
+        try:
+            with open(ep, encoding="utf-8") as f:
+                cfg = json.loads(self._strip_json_comments(f.read()))
+        except Exception:
+            self._toast(tr("set.noEngineCfg"))
+            return
+        if not isinstance(cfg, dict):
+            self._toast(tr("set.noEngineCfg"))
+            return
+        eng = cfg.setdefault("engine", {})
+        eng["vram-reserve-mib"] = int(rec.get("vram_reserve_mib") or 1024)
+        eng["ram-reserve-mib"] = int(rec.get("ram_reserve_mib") or 4096)
+        eng["resident-budget-gib"] = int(rec.get("resident_gib") or 4)
+        ms = cfg.get("models") or []
+        if ms and isinstance(ms[0], dict):
+            ms[0]["max-context"] = int(rec.get("max_context") or 524288)
+        try:
+            with open(ep + ".bak", "wb") as g:
+                with open(ep, "rb") as f:
+                    g.write(f.read())
+            tmp = ep + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(cfg, f, ensure_ascii=False, indent=2)
+            os.replace(tmp, ep)
+            self.eng_cfg = cfg
+            self._toast(tr("set.recApplied"))
+        except Exception as e:
+            self._toast(str(e))
+        self._refresh_set()
+
+    def _set_auto_model(self, mid):
+        mid = (mid or "").strip()
+        self.settings["auto_model"] = mid
+        self._save({"auto_model": mid})
+        self._toast(tr("set.saved"))
+        self._refresh_set()
+
+    def _refresh_set(self):
+        """只重建设置页内容，保留滚动位置。"""
+        try:
+            if self.tab != "set":
+                return
+            self._built_pages.discard("set")
+            for w in list(self.pages["set"].winfo_children()):
+                w.destroy()
+            self._ensure_page("set")
+            self.pages["set"].lift()
+        except Exception:
+            pass
+
+    def _toast(self, msg, ms=2200):
+        """轻提示：底部浮一层，2 秒后自动消失。"""
+        try:
+            lab = tk.Label(self.root, text=msg, bg=C.FILL, fg=C.TEXT, font=F(12),
+                           padx=P(14), pady=P(8))
+            lab.place(relx=0.5, rely=1.0, anchor="s", y=-P(24))
+            self.root.after(ms, lab.destroy)
+        except Exception:
+            pass
+
+    def redraw(self, force=False):
+        now = time.time()
+        if not force and now - self.last_draw < 0.5:
+            return
+        self.last_draw = now
+        self.draw_top()
+        if self.tab in ("ov", "slots", "hw"):
+            # 先记下可见顶部的画布坐标，重绘后再按绝对位置还原。
+            # 只保存比例的话，内容变高时视口会一点点往下漂。
+            cv = getattr(self, "cv_" + self.tab)
+            top = self._scroll_top(cv)
+            {"ov": self.draw_ov, "slots": self.draw_slots, "hw": self.draw_hw}[self.tab]()
+            self._scroll_restore(cv, top)
+
+    def _scroll_top(self, cv):
+        try:
+            return float(cv.canvasy(0))
+        except Exception:
+            return 0.0
+
+    def _scroll_restore(self, cv, top):
+        try:
+            parts = [float(v) for v in str(cv.cget("scrollregion")).split()]
+            total = parts[3] if len(parts) == 4 else 0.0
+            if total > 0:
+                cv.yview_moveto(max(0.0, min(1.0, top / total)))
+        except Exception:
+            pass
+
+    def draw_top(self):
+        M = self.M
+        if not M:
+            return
+        eng = M.get("engine") or {}
+        live = M.get("live") or {}
+        models = M.get("models") or []
+        loaded = next((m for m in models if (m.get("status") or {}).get("value") == "loaded"), None)
+        loading = next((m for m in models if (m.get("status") or {}).get("value") in ("loading", "starting")), None)
+        state = live.get("state", "idle")
+        busy = state in ("reading", "generating")
+        # 顶栏是用户第一眼看的，也是"未加载 / 就绪"这两个词唯一出现的地方。
+        # 之前它只认 models[].status，而 /v1/models 在主循环里可能还没拉到 ——
+        # 于是模型页已经显示"未加载"、顶栏却还在报旧模型名。统一走 _weights_in()。
+        loaded = loaded if self._weights_in() else None
+        self._dot("warn" if (loading or busy) else ("on" if loaded else "err"))
+        if not loaded and not loading and self.engine_state in ("starting", "running"):
+            # 引擎进程在，但引擎的 /v1/models 还没报 loaded：权重正在进显存/内存。
+            # 这一步在本机要 18-20 秒，必须给出秒表，否则看起来像卡死。
+            sec = int(time.time() - (self.engine_started_at or time.time()))
+            txt = tr("top.engStarting", sec=sec)
+            if self.engine_last_cmd:
+                txt += f"   {self.up.base}"
+        else:
+            word = tr("top.loading") if loading else (tr("top.ready") if loaded else tr("top.unloaded"))
+            # 模型名 + 上下文长度一起给：只说"就绪"用户不知道在跑哪一个、
+            # 支持多长的上下文，这两个是他最需要一眼确认的信息。
+            # 模型名以 /v1/models 里 status=loaded 的条目为准。
+            # 启动器自己的 status 接口可能滞后，正是它造成"启动了也不知道跑的是哪个"。
+            name = model_display((loaded or {}).get("id") or eng.get("model")) or tr("top.nomodel")
+            # context_length 在模型条目上；engine 上可能没有，回落到已加载模型
+            ctx = (eng.get("context_length") or eng.get("n_ctx")
+                   or (loaded or {}).get("context_length")
+                   or ((loaded or {}).get("meta") or {}).get("n_ctx"))
+            if loaded and ctx:
+                try:
+                    name += f" · ctx {int(ctx):,}"
+                except Exception:
+                    pass
+            txt = word + " · " + name
+            if busy:
+                txt += " · " + (tr("top.reading") if state == "reading" else tr("top.generating"))
+            if live.get("queued"):
+                txt += " · " + tr("top.queued", n=live["queued"])
+            txt += f"   {self.up.base}"
+        # Label 不会裁剪文字，长状态会压到右侧按钮；按可用宽度省略
+        avail = self.stline.winfo_width()
+        if avail > 40:
+            txt = fit_text(txt, avail / S - 10, 13)
+        self.stline.configure(text=txt)
+
+    def _canvas_size(self, cv):
+        # 只有第一次（画布还没被布局过）才需要 update_idletasks 逼出真实尺寸。
+        # 每帧都调会触发整棵控件树重排：预建 13 页后切回概览，一次就是 280 ms，
+        # 连切三次两秒多 —— 这就是"首次打开要等一会儿"的直接原因。
+        w = cv.winfo_width()
+        if w <= 1:
+            try:
+                cv.update_idletasks()
+            except tk.TclError:
+                pass
+            w = cv.winfo_width()
+        # 用画布自身的物理宽度换算逻辑宽度：侧栏占掉一栏后，内容区比窗口窄，
+        # 若按 root 宽度画，卡片会超出可视区被裁掉（右边的 Context / Prefill 就是这么丢的）。
+        w = w / S
+        if w < 400:
+            w = (self.root.winfo_width() - (2 * G.PAGE + 12) * S) / S
+        # 再扣掉滚动容器的右侧留白：内层 Frame 是 e.width - _SCROLL_GUTTER，
+        # 而画布里的卡片是按这里的 W 画的。不扣会出现"卡片比内层宽"，
+        # 最右一列的小字（如「配置 3」）正好被裁掉半个字。
+        w -= _SCROLL_GUTTER
+        return max(w, 400), max(cv.winfo_height() / S, 300)
+
+    # ---------- 概览 ----------
+    def draw_ov(self):
+        """概览：一级「运行状态」→ 二级「性能趋势 / 专家去向」→ 三级「引擎详情」。
+
+        旧版把四个平级大卡片堆在一起，关键数字散落在标题下面的小字里。
+        这里把“此刻引擎在做什么、有多快”收敛到顶部一条指标带，
+        趋势和专家降为二级，参数与累计统一收进弱化的详情卡片。
+        """
+        cv = self.cv_ov
+        W, H = self._canvas_size(cv)
+        cv.delete("all")
+        M = self.M or {}
+        eng = M.get("engine") or {}
+        live = M.get("live") or {}
+        best = M.get("best") or {}
+        reqs = req_list(M)
+        r0 = reqs[0] if reqs else None
+        tt = M.get("totals") or {}
+        cv_ = M.get("conversation") or {}
+        h = M.get("history") or {}
+        dec_h = h.get("tok_s") or []
+        pre_h = h.get("prefill_tok_s_mean") or []
+        P_ = G.PAD
+
+        # ---------------- 一级：运行状态 ----------------
+        models = M.get("models") or []
+        loaded = next((m for m in models
+                       if (m.get("status") or {}).get("value") == "loaded"), None)
+        loading = next((m for m in models
+                        if (m.get("status") or {}).get("value") in ("loading", "starting")), None)
+        # "引擎到底装没装权重"只能看这两处：
+        #   models[].status  == loaded / loading / unloaded
+        #   live.state       == loaded / unloaded / reading / generating
+        # 不能看 engine.* 的配置字段 —— 实测**卸载之后**引擎仍然上报
+        #   model='qwen4-35b-a3b'  quant='NVFP4'  max_context=262144  expert_slots=2544
+        # 这些是模型配置值，不是"权重现在在哪"。之前拿它们当依据，
+        # 结果卸载后顶栏写「未加载」、主体卡片却写「就绪」+ 显示旧速率，
+        # 一屏之内自相矛盾（本轮巡查查出的 P0）。
+        # "引擎到底装没装权重"统一走 _weights_in()：它把三种状态源
+        # （state 流的 live.state、/v1/models 的 status、都没拿到）收敛成一个布尔。
+        # 之前这里各写一遍，概览页和模型页的判定就分裂了。
+        weights_in = self._weights_in()
+        state = live.get("state") or "idle"
+        busy = state in ("reading", "generating")
+        if loading:
+            s_txt, s_col = tr("top.loading"), C.ORANGE_T
+        elif busy:
+            s_txt = tr("top.reading") if state == "reading" else tr("top.generating")
+            s_col = C.BLUE
+        elif weights_in:
+            s_txt, s_col = tr("top.ready"), C.GREEN_T
+        else:
+            s_txt, s_col = tr("top.unloaded"), C.GRAY
+
+        hero_h = 156
+        card(cv, 0, 0, W, hero_h)
+        # engine_state 是**启动器自己的进程管理状态**（idle/starting/running/failed），
+        # 与 weights_in（权重装没装）是两个维度：引擎可以在跑而模型没加载，
+        # 这时用户的下一步是"加载"而不是"启动"。
+        eng_state = getattr(self, "engine_state", "") or ""
+        # 右上角原本写引擎地址，但顶栏同一行已经有 http://127.0.0.1:8080，
+        # 一屏之内读到两遍同一个 URL。换成"距上次请求多久"——
+        # 这才是用户在这一栏真正想知道、别处又看不到的信息。
+        # 注意：serving 在下面十几行才算出来，这里不能用它 ——
+        # 用 weights_in 判断"有没有在跑"，语义相同且此刻已有值。
+        if weights_in and r0 and r0.get("time"):
+            cv.create_text(W - P_, 27, anchor="e", font=F(12), fill=C.TEXT3,
+                           text=tr("ov.lastAgo", t=dur(time.time() - r0["time"])))
+        else:
+            # 没发过请求就什么都不写，但也不能把整行空着像少了一块：
+            # 给一个稳定的静态角标（本机接入点），与顶栏 URL 不重复。
+            cv.create_text(W - P_, 27, anchor="e", font=F(12), fill=C.TEXT3,
+                           text=tr("ov.heroHint"))
+        cv.create_line(P_, 50, W - P_, 50, fill=C.SEP)
+
+        sl = live.get("slots") or {}
+        # 只有引擎真的在服务时才允许显示速率。否则顶栏写着"未加载/加载中"，
+        # 四格指标里却挂着上一次请求的 53.8 tok/s，用户没法判断这个数是
+        # 现在测到的还是历史残留 —— 宁可不给数，也不能给错的数。
+        serving = bool(weights_in) and not loading
+        dec = pre = None
+        pre_short = False
+        if serving:
+            dec = live.get("tok_s") if (live.get("tok_s") or 0) > 0 else (
+                r0.get("decode_tok_s") if r0 and (r0.get("decode_tok_s") or 0) > 0 else None)
+            pre = live.get("prefill_tok_s_mean") if state_reading(live) else None
+            # 回退到历史请求时，必须报**这条请求的真实有效吞吐**：
+            # 有效预填 = (prompt_tokens - reused) / prompt_ms。
+            # 上一条 111179 tok 用 26474 ms 是本机把 111k 上下文一次性灌进去，
+            # 算出来 4200 tok/s —— 那是超长 prompt 的批量吞吐，不是"当前速度"，
+            # 挂在指标格里会让人以为日常预填有 4k tok/s。
+            # 但也不能因此改成"reused 也算进去"（那会把命中缓存的 108 tok/s 算成
+            # 24 tok/s）。正确做法是照算，同时用 ~ 标出"这是单次样本，不是稳态"。
+            # 这一段原来会**无条件**把 pre 算成 (prompt − reused)/prompt_ms。
+            # 它已被下面「分档」那一段取代（那段会先找命中缓存的样本、找不到才留空），
+            # 但因为它的条件 `if not pre and reqs` 排在前面，会把留空的决定再推翻成
+            # 4302 —— 分档逻辑等于从未生效。此处只保留 lsub 的前置计算。
+        # 上下文这一格原来写 `context / max_context`，而引擎实测这两个字段
+        # 分别是 262144 与 262144 —— `context` 是**每槽位的上下文容量**，
+        # 不是"已经用了多少"。于是界面上出现 `256k / 256k` 且进度条满格，
+        # 读起来像"上下文已经用满了"，而实际上一次请求才吃了 34 个 token。
+        # 引擎目前不报"当前占用"这个量（live 里没有对应字段），所以这一格只能
+        # 诚实地报**容量**：每槽 context × 槽位数，副行给弹性上限。
+        # 占用情况交给「槽位」页按 slot 看，那里有 per-slot 的真实数据。
+        # 注意：ctx_slot 等值依赖下面的 tot，务必放在 tot 算完之后再取值。
+        no_data = tr("ov.noReq") if not serving else None
+        act = sl.get("active", eng.get("running", 0)) or 0
+        tot = sl.get("total") or eng.get("batch_slots") or self.slots
+        # 上下文容量（每槽 × 槽数）与弹性上限，等 tot 定下来再取。
+        ctx_slot = (eng.get("context") or eng.get("max_context")) if serving else None
+        ctx_ceil = eng.get("elastic_kv_ceiling") if serving else None
+        queued = live.get("queued") or 0
+        bd = best.get("decode") or {}
+        bsub = tr("ov.best", v=num(bd.get("tok_s"), 1), n=kt(bd.get("output_tokens"))) \
+            if (best.get("decode") and serving) else ""
+        lsub = ""
+        if serving and r0 and r0.get("prompt_tokens"):
+            _pt = r0["prompt_tokens"]
+            _ru = r0.get("reused") or 0
+            _fresh = _pt - _ru
+            # 高缓存命中时，"预填充速度"的分母只是**新增**的那几个 token，
+            # 却拿 109k 的总量做说明，读起来像"1.03 秒灌了 109k"（=106k tok/s），
+            # 与主值 174 差两个数量级。命中率 >80% 时直接讲"新增多少"。
+            if _pt and _ru / _pt > 0.8:
+                lsub = tr("ov.lastFresh", n=kt(_fresh),
+                          s=num((r0.get("prompt_ms") or 0) / 1000, 2))
+            else:
+                lsub = tr("ov.last", n=kt(_pt),
+                          s=num((r0.get("prompt_ms") or 0) / 1000, 2),
+                          p=round(_ru / _pt * 100))
+        # 预填充的样本分档：prompt 越长，单次预填的批量吞吐越高（GEMM 更饱）。
+        # 111k token 灌一次能到 4200 tok/s，而日常 4k prompt 只有 200~400。
+        # 把 4200 直接摆在「预填充」格里，等于把一次超长上下文的极限吞吐
+        # 冒充日常速度 —— 用户拿这个数去估"发一句话要等多久"会错一个数量级。
+        # 因此：只有 ≤32k 的样本才当常规读数；更长的样本照报，但必须标出来源。
+        pre_long = False
+        if serving and pre is not None and not pre_short:
+            src = r0 if (r0 and (r0.get("prompt_ms") or 0) > 0) else None
+            if src and (src.get("prompt_tokens") or 0) > 32768:
+                pre_long = True
+                lsub = tr("ov.preLong", n=kt(src["prompt_tokens"]))
+        # ---------------------------------------------------------------
+        # 分档：本机实测这两行的预填充速度**差 20 倍**，全部来自 prompt 长度 ——
+        #     prompt 111171 tok / 25913 ms / 无缓存命中 → 4291 tok/s
+        #     prompt  111353 tok /  1025 ms / 命中 111175 →   173 tok/s
+        # 同一条请求在"命中缓存"时只灌进去 178 个新 token，GEMM 吃不满，
+        # 吞吐按新增 token 算本来就只有百来 tok/s。把 4291 摆进「预填充」格，
+        # 用户会拿它估"发一句话要等几秒"，结果差一个数量级（实测首字 26.4 s）。
+        # 所以：主值优先取**有缓存命中**的样本（真实使用里第二轮起都是这个），
+        # 没有这样的样本时才退回全量样本，并把它的 batch 属性写在副行里。
+        # 这里如实给数、只是换样本，不编造、不隐藏。
+        # ---------------------------------------------------------------
+        if serving and not pre:
+            # 命中缓存的样本按"新增多少"分两档：
+            #   新增多（≥512 tok）→ 这是真实的常规预填，直接当主值，不加 ~
+            #   新增少（<512 tok）→ GEMM 吃不满，读数偏乐观，标 ~ 并注明新增量
+            # 但本机实测三次请求的新增量分别是 111473 / 178 / 111179 —— 全是
+            # 没命中缓存的全量灌入，没有一条可用的"常规"样本。这时不能把 4302
+            # 摆进指标格（首字实测 26.4 s，用户拿 4302 估会差一个数量级），
+            # 主值只能如实留空，把"为什么没有"和自己的实测速度写进副行。
+            zi = next((x for x in reqs
+                       if (x.get("prompt_ms") or 0) > 0
+                       and (x.get("prompt_tokens") or 0) > 0
+                       and 0 < (x.get("reused") or 0) < (x.get("prompt_tokens") or 0)), None)
+            zb = next((x for x in reqs
+                       if (x.get("prompt_ms") or 0) > 0
+                       and (x.get("prompt_tokens") or 0) - (x.get("reused") or 0) >= 512), None)
+            if zi and (zi["prompt_tokens"] - zi["reused"]) >= 512:
+                _fresh = zi["prompt_tokens"] - zi["reused"]
+                pre = _fresh / (zi["prompt_ms"] / 1000)
+                pre_short = pre_long = False
+                lsub = _bulk_sub(kt(zi["prompt_tokens"]), zi["prompt_ms"]) or tr(
+                    "ov.last", n=kt(zi["prompt_tokens"]),
+                    s=num(zi["prompt_ms"] / 1000, 2),
+                    p=round(zi["reused"] / zi["prompt_tokens"] * 100))
+            elif zi:
+                _fresh = zi["prompt_tokens"] - zi["reused"]
+                pre = _fresh / (zi["prompt_ms"] / 1000)
+                pre_short = True
+                pre_long = False
+                lsub = tr("ov.lastFresh", n=kt(_fresh), s=num(zi["prompt_ms"] / 1000, 2))
+            elif zb:
+                # 只有全量灌入的样本：主值留空，副行讲清原因与真实落点。
+                pre = None
+                pre_short = pre_long = False
+                lsub = tr("ov.preNoFresh",
+                          t=num((zb.get("ttft_s") or 0), 0),
+                          n=kt(zb["prompt_tokens"] - (zb.get("reused") or 0)))
+        if pre_long and serving:
+            # 超长 prompt 的单次值：主值加 ~，副行必须说清它为什么这么高。
+            src = r0 if (r0 and (r0.get("prompt_ms") or 0) > 0) else None
+            _n = kt((src or {}).get("prompt_tokens") or 0)
+            _ms = (src or {}).get("prompt_ms") or 0
+            lsub = (_bulk_sub(_n, _ms) if _ms >= 1000 else tr("ov.preLongS", n=_n)) or lsub
+        # 副行的三种情形，必须写清楚是哪一种，否则留白分不清"没数据"和"界面坏了"：
+        #   1. 引擎没加载 → "未加载 · 无实测数据"
+        #   2. 引擎在跑但一次请求都还没发 → "尚无请求，发一条即可看到"
+        #   3. 有历史数据 → 正常显示
+        if not serving:
+            bsub = lsub = tr("ov.needLoad", w=s_txt)
+        elif not r0:
+            bsub = lsub = tr("ov.idleNoReq")
+        ssub = tr("top.queued", n=queued) if queued else tr("ov.v.slotsCfg", m=self.slots)
+        # 加载阶段引擎只建 1 个槽（后面按需扩到 --max-running），这时
+        # 主值 0/1 与副行"配置 3"并排，读起来像自相矛盾。
+        # 副行要把"现在几个"与"配置几个"说全，别让用户自己去对。
+        if not serving and tot and self.slots and tot != self.slots:
+            ssub = tr("ov.v.slotsNow", n=tot, m=self.slots)
+
+        # 第一格报引擎自身状态。此前这里是「未加载」徽标 + 模型名，
+        # 而顶栏同一行已经是"未加载 · Qwen4-35B-A3B"——同一信息读两遍，
+        # 真正该被回答的"引擎进程起没起"反而在整个页面上找不到。
+        # 注意：engine_state 是**启动器自己的进程管理状态**
+        # （idle/starting/running/stopping/failed），与 weights_in（权重装没装）
+        # 是两个维度：引擎可以在跑而模型没加载，这时下一步是"加载"不是"启动"。
+        # 引擎"起没起"必须看**端口通不通**，而不是看"是不是我拉起的"。
+        # 用户完全可能用别的窗口/脚本先起了引擎，再打开启动器接管；
+        # 这时 engine_state 仍是 idle，但引擎明明在跑。
+        # 之前只看 engine_state，第一格就报"未启动"，而顶栏同时写着
+        # "加载中"—— 一屏之内两处打架。
+        eng_state = getattr(self, "engine_state", "") or ""
+        reachable = bool(getattr(self, "connected", False))
+        if reachable and eng_state in ("starting", "restarting"):
+            c1_v = tr("ov.v.engStarting")
+            sec = int(time.time() - (self.engine_started_at or time.time()))
+            c1_u, c1_s, c1_c = "", tr("ov.v.engStartingSub", s=sec), C.ORANGE_T
+        elif reachable:
+            # 引擎在跑不等于模型在跑。副行必须把后半句补上，否则第一格「运行中」
+            # 与顶栏「未加载」并排像两个结论（实测切页第一眼就读成矛盾）。
+            _sub = (tr("ov.v.engUpSub") if serving
+                    else (tr("ov.v.engUpLoading") if loading
+                          else tr("ov.v.engUpUnloaded")))
+            c1_v, c1_u, c1_s, c1_c = tr("ov.v.engUp"), "", _sub, C.GREEN_T
+        elif eng_state in ("starting", "restarting"):
+            sec = int(time.time() - (self.engine_started_at or time.time()))
+            c1_v, c1_u, c1_s, c1_c = tr("ov.v.engStarting"), "", tr("ov.v.engStartingSub", s=sec), C.ORANGE_T
+        elif eng_state == "stopping":
+            c1_v, c1_u, c1_s, c1_c = tr("ov.v.engStopping"), "", "", C.ORANGE_T
+        else:
+            c1_v, c1_u, c1_s, c1_c = tr("ov.v.engDown"), "", tr("ov.v.engDownSub"), C.GRAY
+
+        metrics = (
+            (tr("ov.m.engine"), c1_v, c1_u, c1_s, c1_c, 28),
+            (tr("ov.decode"), num(dec, 1), "tok/s", bsub, C.BLUE if serving else C.TEXT3, 28),
+            # 预填充样本太短（<512 token）时加 ~：短 prompt 的读数偏乐观，
+            # 但比留一个「—」被误读成"引擎没处理过任何东西"要好。
+            # 超长 prompt（>32k）的值同时加 ~ 并把副行换成来源说明，
+            # 避免 4200 tok/s 被当成日常速度。
+            (tr("ov.prefill"),
+             ("~" + num(pre, 0)) if (pre is not None and (pre_short or pre_long))
+             else num(pre, 0), "tok/s", lsub, C.TEXT if serving else C.TEXT3, 28),
+            # 报容量，不报"已用"：引擎没有这个量（见上面 ctx_slot 处的说明）。
+            # 主值 = 每槽 context，单位行写 × 槽数，副行给弹性上限。
+            (tr("ov.m.ctx"), kt(ctx_slot),
+             (f"× {tot}" if (ctx_slot and tot and tot > 1) else "tok") if ctx_slot else "",
+             (tr("ov.ctxCeil", v=kt(ctx_ceil)) if ctx_ceil else
+              ("" if serving else no_data)),
+             C.TEXT if serving else C.TEXT3, 28),
+            (tr("ov.m.slots"), f"{act}/{tot}", "", ssub, C.TEXT, 28),
+        )
+
+        # 均分。格数必须取自 metrics 自身：之前是"4 格时代"留下的常数 4，
+        # 加了引擎那一格之后变成 5 格却仍按 4 分摊，第 5 格整个画到画布之外 ——
+        # 表现为"槽位那一格凭空消失"。由数据自己决定格数就不会再犯。
+        avail = W - 2 * P_
+        cw = avail / len(metrics)
+        for i, (lbl, val, unit, sub, col, sz) in enumerate(metrics):
+            cx = P_ + i * cw
+            # 数值+单位与副行都要过宽度约束，否则长上下文（如 262144 tok）
+            # 或"未加载 · 无实测数据"会和下一格的分隔线叠在一起。
+            # 注意：副行的截断必须与**实际绘制字号**一致 —— 之前调用处按 11pt
+            # 截断、metric_cell 内部却用 12pt 画，11pt 算出的"安全长度"在 12pt
+            # 下仍然越界 22px。现在统一交给 metric_cell 用同一个 maxw 处理。
+            metric_cell(cv, cx, 68, lbl, val, unit, sub, col, sz,
+                        maxw=cw - 20)
+            # 分隔线放在每格左缘（第 0 格除外），不放在右缘：
+            # 放右缘时第 4 格的线会正好压在卡片内边距上，而且"共 4 格就画 3 条线"
+            # 需要额外判断 —— 用左缘就自然成立。
+            if i:
+                # 分隔线要覆盖**整格高度**（小标题 → 副行），不能只画数值那一段。
+                # 原来从 y=70 画到 y=140：标题基线在 68、行盒上缘约 60，于是线
+                # 从标题下方"半空插下来"，看着像一根悬空的短棍。
+                # 现在从标题区上沿(56)画到卡片内容底(144)，与卡片内边距对齐。
+                cv.create_line(cx - G.GAP / 2, 56, cx - G.GAP / 2, 144, fill=C.SEP)
+        # 槽位占用条挂在**槽位格**（索引 4）下面。
+        # 原来这里写 3 * cw，正好是「上下文」那一格 —— 注释说"槽位格"，
+        # 坐标却落在上下文格，视觉上像上下文有个占用条。
+        # 而上下文格报的是**容量**（256k × 3），下面挂一根比例条会被读成
+        # "用了多少"，与刚修掉的 `256k/256k` 满格问题是同一个误解。
+        # 只在真有活动槽位时画：0/3 时画一条空轨同样是多余信息。
+        if tot and act:
+            meter(cv, P_ + 4 * cw, 108, max(20, cw - 22), float(act) / max(1, tot),
+                  C.BLUE, 4)
+
+        # ---------------- 二级：性能趋势 ----------------
+        y = hero_h + G.GAP
+        trend_h = 158
+        y0 = card(cv, 0, y, W, trend_h, tr("ov.trend"), tr("ov.trendSub"))
+        pw = (W - 2 * P_ - G.GAP) / 2
+        panels = (
+            (tr("ov.decode"), dec_h, C.BLUE, num(dec, 1)),
+            (tr("ov.prefill"), pre_h, C.GREEN_T, num(pre, 0)),
+        )
+        for i, (lbl, dat, col, now) in enumerate(panels):
+            px = P_ + i * (pw + G.GAP)
+            round_rect(cv, px, y0, px + pw, y0 + 62, G.R_CTRL, C.BG)
+            cv.create_text(px + 12, y0 + 12, text=lbl, anchor="w",
+                           font=F(12, "bold"), fill=C.TEXT2)
+            cv.create_text(px + pw - 12, y0 + 12, text=now, anchor="e",
+                           font=F(13, "bold"), fill=col if serving else C.TEXT3)
+            # 引擎空闲时 tok_s 历史是一串真实的 0（没在生成），不是"没数据"。
+            # 这时右上角明明挂着 52.4，图里却写"等待数据"，一格里两种说法打架。
+            # 判据改成"主值有没有数"：主值有数 → 全零曲线照画（它就是空转的真相）；
+            # 主值也没有 → 才是真的没数据。
+            # 注意必须同时要求 serving：未加载时主值是「—」，若只看"不为 —"
+            # 会漏判；而 keep_zero=True 会在未加载的空图上写"这段时间没有生成"，
+            # 与顶栏「未加载」和右上角「—」三处互相打架。
+            has_now = bool(serving and now and now.strip() not in ("", "—"))
+            # 历史里有非零点才画曲线。
+            #
+            # 不能只看 has_now：主值 70.6 与历史全 0 会同时成立（刚启动、
+            # 或最近 60 秒确实没生成但上一轮留下了主值）。这时进 keep_zero
+            # 分支，sparkline 会在图里写「这段时间没有生成」——
+            # 与同一格右上角的 70.6 直接对撞，是全页最刺眼的一处矛盾。
+            #
+            # 现在把两种情况分开：
+            #   有非零历史 → 画曲线（哪怕末端是 0，曲线本身就是真相）
+            #   无历史     → 只写一行说明，且文案不否认右上角那个数
+            hs = [v for v in (dat or []) if isinstance(v, (int, float)) and v > 0]
+            has_hist = bool(serving and len(dat or []) >= 2 and hs)
+            if has_hist:
+                sparkline(cv, px + 12, y0 + 24, pw - 24, 30, dat, col,
+                          keep_zero=True)
+                # 横轴：60 个采样点，每秒一个。不标时间的话，"峰值在中间偏左"
+                # 这种最该被读出来的信息（上一轮请求发生在什么时候）就读不到。
+                cv.create_text(px + pw - 12, y0 + 50, anchor="e", font=F(10),
+                               fill=C.TEXT3, text=tr("ov.win60"))
+            else:
+                cv.create_text(px + 12, y0 + 40, anchor="w", font=F(12),
+                               fill=C.TEXT3,
+                               text=(tr("ov.trendIdleNoHist") if has_now
+                                     else (tr("ov.trendIdle") if serving
+                                           else tr("ov.trendNeedLoad"))))
+
+        # ---------------- 二级：专家去向 ----------------
+        y += trend_h + G.GAP
+        em = M.get("experts_map") or {}
+        tier = em.get("tier") or []
+        routed = em.get("routed") or []
+        # 576 格排成 48×12：与原版面板接近的横宽比，
+        # 整块点阵一屏看得全，不用滚下去数格子。
+        cols_n, rows_n = 48, 12
+        # 只要引擎给了格点就画，不要求格数正好等于 列×行。
+        # 之前写死 `== cols*rows`，改一次排布（576 → 56×10）整块点阵就消失了，
+        # 属于把布局参数和数据耦合在一起。现在按实际格数排，末尾不足一行留空。
+        #
+        # 但"有格点"不等于"有权重分布"：未加载 / 加载中时引擎照样吐出 576 个
+        # tier 值（全是残留配置），照画就是卡片正中横着一条灰板，什么信息都没有。
+        # 这块板的语义是"权重此刻在各层怎么排"，所以必须 gate 在 serving 上。
+        has_map = serving and 0 < len(tier) <= cols_n * rows_n
+        cell_h, cell_gap = 10, 2
+
+        # 几何只有一处定义，卡片高度由内容**逐段累加**得出，不能估。
+        #
+        # card() 返回的 y0 是**内容区起点**（卡片顶 + PAD16 + 4 + 标题22 + 副标题18 + 线4 + S3 16 = 顶 + 80）。
+        # 内容区偏移**绝不能写负数** —— 早期 `_y_desc = -10` 让 12px 字（上探 8）
+        # 的视觉顶落在 y0-2，而发丝线在 y0+4，于是文字被一条灰线穿过。
+        #
+        # 布局（全部相对 y0）：
+        #   y0+26      说明行（12px，视觉顶 y0+18，与发丝线净距 14px）
+        #   y0+46      板面顶（说明行下探到 y0+35，留 11px）
+        #   板面内：点阵在右、图例在左。板高由点阵行数决定 —— 48 列铺 576 格
+        #   是 12 行，行距 13px 时板高约 170；图例四行只占 96，两边都在板内。
+        _y_desc = 26
+        _board_top = 46
+        _board_h = 186
+        _board_bot = _board_top + _board_h
+        _y_foot = _board_bot + 10
+        head = 80
+        if has_map:
+            expert_h = head + _y_foot + 4
+        else:
+            # 空态只有一行说明（y0+24），24px 内容 + 24px 底边
+            expert_h = head + 48
+        expert_h += G.S2      # 与下一张卡的间距（卡片自身不含间距）
+
+        # 这里的每一项都描述"权重此刻在哪里"，所以必须先满足 serving（权重在显存）。
+        # 不 gate 的话，卸载之后引擎仍会带着 spill/expert_slots 这些**配置值**上报，
+        # 卡片右上角就会定格在「5210/10240 专家在固态盘（8.6 GiB）」——
+        # 而同一张卡的标题写着"未加载"，用户第一眼看到的就是自相矛盾。
+        resident = serving and not eng.get("spill") and (eng.get("expert_slots") or 0) > 0 \
+            and (eng.get("expert_slots") or 0) >= (eng.get("expert_total") or 0)
+        v = peer = cpu = ssd = 0.0
+        has_rate = False          # 这一条到底有没有实测的数据可画
+        if resident:
+            v = 1.0
+            has_rate = True
+        elif serving and r0 and isinstance(r0.get("hit_rate"), (int, float)):
+            p = r0.get("pcie_share") or 0
+            s = (r0.get("ssd_share") or 0) if eng.get("spill") else 0
+            v = r0["hit_rate"] * (1 - p)
+            peer = p
+            ssd = s
+            cpu = max(0.0, (1 - r0["hit_rate"]) * (1 - p) - s)
+            has_rate = True
+        # 专家总数与"每格代表多少"在这里先算好：右上角那句和点阵图例
+        # 必须用**同一份**统计，否则同一张卡会出现两个"显存"。
+        # 实测踩过：expert_slots 报 1821、tier[] 折算出 2382、spill.experts 报 5626，
+        # 三个数字来源不同，怎么拼都会自相矛盾。
+        # 唯一定义：以点阵的 tier[] 为准（那正是画在图上的东西）。
+        _n_tier = len(tier) if has_map else 0
+        _tot_e = em.get("total") or eng.get("expert_total") or 0
+        _each = (_tot_e / _n_tier) if (_tot_e and _n_tier) else 1.0
+        _cnt = {}
+        for _t in tier:
+            _cnt[_t] = _cnt.get(_t, 0) + 1
+
+        if not serving:
+            # 未加载：权重根本不在任何一层，任何"在固态盘 / 全在显存"的说法都是残留值。
+            # 留空比写"未知"更干净 —— 标题已经说了"未加载"。
+            note = None
+        elif resident:
+            note = tr("ov.allResident", n=eng.get("expert_total"))
+        elif has_map and _cnt:
+            # 用与点阵图例完全相同的统计：显存 = tier 0 的格数 × 每格专家数。
+            in_vram = int(round(_cnt.get(0, 0) * _each))
+            on_ssd = int(round(_cnt.get(3, 0) * _each))
+            sp = eng.get("spill") or {}
+            note = tr("ov.spill", a=in_vram, c=on_ssd, g=gib(sp.get("bytes")))
+        elif eng.get("spill"):
+            sp = eng["spill"]
+            tot_e = sp.get("total") or eng.get("expert_total") or 0
+            on_ssd = sp.get("experts") or 0
+            in_vram = max(0, tot_e - on_ssd)
+            note = (tr("ov.spill", a=in_vram, c=on_ssd, g=gib(sp.get("bytes")))
+                    if in_vram else tr("ov.spillNoVram", c=on_ssd, g=gib(sp.get("bytes"))))
+        else:
+            note = tr("ov.noReq")
+        y0 = card(cv, 0, y, W, expert_h, tr("ov.experts"), tr("ov.expertsSub"), right=note)
+        if has_map:
+            # ---- 专家点阵（六边形密铺，与原版控制台同一形态） ----
+            #
+            # 数据：console.expert_map()
+            #   tier[i]   第 i 格代表的那批专家，权重落在哪一层
+            #             0 显存 / 1 对卡 / 2 内存 / 3 固态盘
+            #   total     专家总数（10240）
+            #   每格代表 total/len(tier) ≈ 17.8 个专家，按层序从 0 排到 9xxx
+            #
+            # 这张卡要回答的问题只有一个：**权重主要住在哪一层**。
+            # 点阵的使命不是让人数格子，是让人一眼看出哪种颜色铺满了整块板。
+            # 所以标注必须做到两件事：
+            #   1. 图例里的数字与右上角的数字**同口径**（都数专家，不数格）；
+            #   2. 说明行讲清"一格=多少专家"，否则读者会去数格子再对不上 10240。
+            #
+            # 历史教训：图例数"格"（显存 533）、右上角数"专家"（显存 1821），
+            # 同一张卡出现两个"显存"，读者必然以为其中一个写错了。
+            # 现在 `_cnt` / `_each` / `_tot_e` 在卡片创建前就算好，两处共用同一份。
+            n = _n_tier
+            total = _tot_e
+            expert_each = _each
+            cnt = _cnt
+
+            # 说明行：一格代表多少专家 + 颜色含义
+            cv.create_text(P_, y0 + _y_desc, anchor="w", font=F(12), fill=C.TEXT3,
+                           text=tr("ov.mapCell", per=num(expert_each, 1)))
+
+            # 板面：比卡片白底深一档，做出「凹陷仪表盘」的层次
+            bt = y0 + _board_top
+            bb = bt + _board_h
+            round_rect(cv, P_ - 10, bt, W - P_ + 10, bb, G.R_CARD - 4, MAP_BG)
+            round_rect(cv, P_ - 10, bt, W - P_ + 10, bb, G.R_CARD - 4,
+                       "", outline=MAP_BG_EDGE)
+
+            # 几何：由左图例 + 右点阵两块组成。
+            # 图例放左侧（层名 + 专家数 + 占比），点阵占右侧剩余宽度。
+            # 这样图例是**挨着**点阵的，读者不用来回扫视。
+            leg_w = 150
+            grid_x0 = P_ + leg_w + 14
+            grid_x1 = W - P_ - 12
+            grid_w = max(120, grid_x1 - grid_x0)
+            grid_yt = bt + 14
+            grid_yb = bb - 14
+            grid_h = max(60, grid_yb - grid_yt)
+
+            # 层数决定列数。48 列 × 12 行是原版比例，
+            # 但真正约束是「格子间距 ≥ 3.2px 才看得出间隙」，所以按高度反解：
+            # 行数 = ceil(n/cols)，间距 = 可用高 / 行数，间距太小就把列数调大。
+            cols = 48
+            while cols < n:
+                rows = int(math.ceil(n / float(cols)))
+                if grid_h / rows >= 7.5:
+                    break
+                cols += 4
+            rows = int(math.ceil(n / float(cols)))
+
+            # 水平方向：尖角朝上的六边形，行内水平间距 = √3·r，行间 1.5·r
+            sx = grid_w / float(cols)          # 每列水平步长
+            sy = grid_h / float(rows)          # 每行垂直步长
+            r = min(sx / math.sqrt(3.0), sy / 1.5) * 0.92
+            r = max(2.2, min(r, 11.0))
+
+            gx = grid_x0 + (grid_w - cols * sx) / 2 + sx / 2
+            gy = grid_yt + (grid_h - (rows - 0.5) * sy) / 2 + sy / 2
+
+            for i, t in enumerate(tier[:cols * rows]):
+                col_i = i % cols
+                row_i = i // cols
+                cx = gx + col_i * sx + (sx / 2 if row_i % 2 else 0)
+                cy = gy + row_i * sy
+                col = TIER_COLOR.get(t, C.GRAY)
+                cv.create_polygon(hex_points(cx, cy, r), fill=TIER_FILL.get(t, col),
+                                  outline=col, width=max(1.0, r * 0.16))
+
+            # ---- 图例：层名 + 专家数（个数与右上角同口径） ----
+            # 四层恒列（哪怕某层为 0），否则"对卡 0 个"这个结论读不到。
+            #
+            # 纵向排布：四行 × 24 + 结论行，整块在板内垂直居中。
+            # 之前结论行直接接在循环后（ly+2），而第四行文字视觉下探到 ly+9，
+            # 两者叠在一起 —— 量测里 6,880 个 的 bbox 下缘 570 与结论上缘 570 相撞。
+            # 现在显式算出图例总高，先居中再画，结论**另起一行**并留足 10px。
+            #
+            # 注意：bbox 相接（596 / 596）在数值上也"不重叠"，但 11sp 字视觉上探 7px，
+            # 实际顶到 589 仍会压进上一条。所以间距要按 **bbox 下缘 + 10** 留，
+            # 不能按 bbox 上缘去接。
+            row_gap = 24
+            leg_h = 4 * row_gap + 10 + 16      # 四行 + 间隙 + 结论行
+            ly = bt + (bb - bt - leg_h) / 2 + 2
+            for t in (0, 1, 2, 3):
+                c_ = cnt.get(t, 0)
+                ev = c_ * expert_each
+                col = TIER_COLOR.get(t, C.GRAY)
+                # 色块：14×14 圆角，与点阵同一个色
+                round_rect(cv, P_, ly + 1, P_ + 14, ly + 15, 4,
+                           TIER_FILL.get(t, col), outline=col)
+                cv.create_text(P_ + 22, ly + 8, anchor="w", font=F(12), fill=C.TEXT2,
+                               text=tr("ov.tier." + TIER_NAME[t]))
+                cv.create_text(P_ + leg_w - 6, ly + 8, anchor="e", font=F(12),
+                               fill=C.TEXT,
+                               text=(tr("ov.tierCount", v=f"{int(round(ev)):,}") if c_
+                                     else tr("ov.tierZero")))
+                ly += row_gap
+
+            # 结论行：占比最大的一层，一句话给结论，用户不必自己比四行数字
+            if cnt:
+                top_t = max(cnt, key=lambda k: cnt.get(k, 0))
+                top_frac = cnt[top_t] / float(n) * 100 if n else 0
+                cv.create_text(P_, ly + 10, anchor="w", font=F(11), fill=C.TEXT3,
+                               text=tr("ov.mapTop",
+                                       tier=tr("ov.tier." + TIER_NAME[top_t]),
+                                       p=num(top_frac, 0)))
+        elif has_rate:
+            seg_bar(cv, P_, y0, W - 2 * P_, 10,
+                    [(v, C.GREEN), (peer, C.BLUE), (cpu, C.ORANGE), (ssd, C.RED)])
+            legend(cv, P_, y0 + 32,
+                   [(f"{name} {num(val * 100, 0)}%", col)
+                    for name, val, col in ((tr("ov.tier.vram"), v, C.GREEN), (tr("ov.tier.peer"), peer, C.BLUE),
+                                           (tr("ov.tier.ram"), cpu, C.ORANGE), (tr("ov.tier.ssd"), ssd, C.RED))])
+        else:
+            # 没有数据时**不画空轨道、不列四个「–」**。
+            #
+            # 之前的写法是 seg_bar(空) 出一条 10px 粗灰杠，下面接
+            # 「显存 – / 对卡 – / 内存 – / 固态盘 –」。那条灰杠在卡里长得
+            # 像一根断掉的空心进度条，四个破折号排成一行更像表坏了 ——
+            # 实测截图里这一块是全页最像"出故障"的地方。
+            #
+            # 这张卡在未加载时的正确表达是：**还没有可看的分布**，并说清
+            # 什么时候会有。一句话 + 不给图形，比画四个占位符干净。
+            _hint = (tr("ov.mapWaitLoad") if not serving
+                     else tr("ov.mapWaitReq"))
+            cv.create_text(P_, y0 + 24, anchor="w", font=F(13), fill=C.TEXT3,
+                           text=_hint)
+
+        # ---------------- 三级：引擎详情（参数 + 累计合并，弱化呈现） ----------------
+        y += expert_h + G.GAP
+        rows = [
+            (tr("ov.k.model"), model_display(eng.get("model")) or "–"),
+            (tr("ov.k.version"), (eng.get("version") or "–") +
+             (f" · {eng['commit']}" if eng.get("commit") else "")),
+            (tr("ov.k.quant"), eng.get("quant") or "–"),
+            (tr("ov.k.context"), f"{kt(eng.get('context'))} / {kt(eng.get('max_context'))} tok"),
+            # 槽位总数取不到时不能印 "?"：那是把"引擎这个版本没报这个字段"
+            # 的实现细节直接摊给用户看。改为只说配置值，并标明"活跃 0"。
+            (tr("ov.k.slots"),
+             (tr("ov.v.slots1" if (sl.get("total") or eng.get("batch_slots")) == 1
+                 else "ov.v.slots",
+                 n=sl.get("total") or eng.get("batch_slots"),
+                 a=sl.get("active", eng.get("running", 0)))
+              if (sl.get("total") or eng.get("batch_slots"))
+              else tr("ov.v.slotsActiveOnly", a=sl.get("active", eng.get("running", 0))))
+             + f" · {tr('ov.v.slotsCfg', m=self.slots)}"),
+            (tr("ov.k.spec"), tr("ov.v.spec", n=eng.get("spec"), m=eng.get("mtp_max", 0))
+             if eng.get("spec") else tr("ov.v.off")),
+            (tr("ov.k.kv"), (eng.get("kv") or "–") +
+             (" · " + tr("ov.v.resident") if eng.get("kv_resident") else "")),
+            (tr("ov.k.expertCache"), tr("ov.v.cacheSlots", m=mib(eng.get("expert_cache_mib")),
+                                        n=eng.get("expert_slots", 0))),
+            (tr("ov.k.ramExperts"), mib(eng.get("ram_experts_mib"))),
+            (tr("ov.k.spill"), (f"{eng['spill'].get('experts')}/{eng['spill'].get('total')} · "
+                                f"{gib(eng['spill'].get('bytes'))}") if eng.get("spill") else tr("ov.v.none")),
+            (tr("ov.k.vramFree"), mib(eng.get("vram_free_mib"))),
+            (tr("ov.k.upstream"), self.up.base),
+        ]
+        trows = [
+            (tr("ov.t.requests"), tt.get("requests", "–")),
+            (tr("ov.t.prompt"), f"{kt(tt.get('prompt'))} tok" if tt.get("prompt") is not None else "–"),
+            (tr("ov.t.reuse"), f"{round((tt.get('reused') or 0) / tt['prompt'] * 100)}%"
+             if tt.get("prompt") else "–"),
+            (tr("ov.t.cost"), f"${num(tt.get('cost_usd'), 4)}" if tt.get("cost_usd") is not None else "–"),
+            (tr("ov.t.parked"), tr("ov.t.parkedV", n=cv_.get("parked", 0),
+                                   m=f"{(cv_.get('bytes') or 0) / 1048576:.0f}")),
+            (tr("ov.t.restored"), tr("ov.t.restoredV", n=cv_.get("restored", 0),
+                                     ms=num(cv_.get("restored_ms"), 0))),
+        ]
+        cols = 3 if W > 820 else (2 if W > 600 else 1)
+        rh = 26
+        gh = 38          # group_head 的返回增量，与 det_h 必须同一来源
+        en = (len(rows) + cols - 1) // cols
+        tn = (len(trows) + cols - 1) // cols
+        det_h = 58 + gh + en * rh + 24 + gh + tn * rh + 16
+        y0 = card(cv, 0, y, W, det_h, tr("ov.detail"))
+        gw = (W - 2 * P_) / cols
+        kwid = min(104, gw * 0.36)
+        ry = group_head(cv, P_, y0, tr("ov.sec.runtime"), gap=gh)
+        for i, (k, val_) in enumerate(rows):
+            cx = P_ + (i % cols) * gw
+            cy = ry + (i // cols) * rh
+            kv(cv, cx, cy, k, fit_text(val_, gw - kwid - 10, 13), kw_=kwid)
+            if (i // cols) < en - 1:
+                cv.create_line(cx, cy + rh / 2, cx + gw - P_, cy + rh / 2, fill=C.SEP)
+        sep_y = ry + en * rh + 4
+        cv.create_line(P_, sep_y, W - P_, sep_y, fill=C.SEP)
+        ry = group_head(cv, P_, sep_y + 8, tr("ov.sec.totals"), gap=gh)
+        for i, (k, val_) in enumerate(trows):
+            cx = P_ + (i % cols) * gw
+            cy = ry + (i // cols) * rh
+            kv(cv, cx, cy, k, fit_text(val_, gw - kwid - 10, 13), kw_=kwid)
+            if (i // cols) < tn - 1:
+                cv.create_line(cx, cy + rh / 2, cx + gw - P_, cy + rh / 2, fill=C.SEP)
+
+        cv.configure(scrollregion=(0, 0, W, y + det_h + 4))
+
+    # ---------- 槽位 ----------
+    def draw_slots(self):
+        cv = self.cv_slots
+        W, H = self._canvas_size(cv)
+        cv.delete("all")
+        M = self.M or {}
+        live = M.get("live") or {}
+        eng = M.get("engine") or {}
+        slots = M.get("slots") or []
+        eng_total = (live.get("slots") or {}).get("total") or eng.get("batch_slots") or len(slots)
+        want = max(self.slots, eng_total, len(slots))
+        self._slots_note(eng_total)
+        if want <= 0:
+            cv.create_text(W / 2, 140, text=tr("slots.none"), font=F(15), fill=C.TEXT3)
+            cv.configure(scrollregion=(0, 0, W, 280))
+            return
+        P_ = G.PAD
+        KW = 110
+        y = 0
+        for i in range(want):
+            s = slots[i] if i < len(slots) else None
+            if s is None:
+                # 配置的槽位比引擎实际多出来：画一张占位卡，说明它还没被引擎创建
+                hh = 58 + 40 + G.PAD
+                card(cv, 0, y, W, hh, tr("slots.slot", n=i))
+                chip(cv, W - P_, y + 10, tr("slots.absent"), C.GRAY, anchor="e")
+                cv.create_text(P_, y + 58 + 12, text=tr("slots.absentHint"), anchor="w",
+                               font=F(13), fill=C.TEXT3)
+                y += hh + G.GAP
+                continue
+            ap = s.get("accept_pos") or []
+            busy = bool(s.get("is_processing"))
+            # 卡高必须跟着内部节奏走：上面四行 + 两根条相对上一版整体下移了 12，
+            # 柱状区也跟着下移，卡高同步 +12。写死一个数就会把末行顶到卡外。
+            # 柱状区再 +14（图注与柱顶数字之间要留空），有柱状图时共 +26。
+            hh = 58 + 128 + (92 if ap else 0) + G.PAD
+            card(cv, 0, y, W, hh, tr("slots.slot", n=s.get("id")))
+            y0 = y + 58
+
+            # 槽位空着但上下文里还有 token、草稿还有统计 —— 那不是矛盾，
+            # 是上一轮请求留下的状态（引擎只在下次请求时才重置）。只标「空闲」
+            # 会让用户以为"上下文 15k 是这一轮正在用的"。空闲且留有数据时
+            # 把来源说出来。
+            _stale = (not busy) and bool(s.get("ctx_used") or s.get("drafts_offered")
+                                         or s.get("generated"))
+            _chip_txt = (tr("slots.busy") if busy
+                         else (tr("slots.kept") if _stale else tr("slots.idle")))
+            rx = chip(cv, W - P_, y + 10, _chip_txt,
+                      C.GREEN_T if busy else C.TEXT3, anchor="e")
+            if (s.get("tok_s") or 0) > 0:
+                t = f"{num(s['tok_s'], 1)} tok/s"
+                cv.create_text(rx - 12, y + 20, text=t, anchor="e", font=F(13, "bold"), fill=C.TEXT)
+                rx -= 12 + tw(t, 13, "bold")
+            if s.get("path"):
+                cv.create_text(rx - 12, y + 20, text=str(s["path"]).replace("/v1/", ""),
+                               anchor="e", font=F(12, mono=True), fill=C.BLUE)
+
+            nctx = s.get("n_ctx") or 1
+            used = s.get("ctx_used") or 0
+            kv(cv, P_, y0 + 10, tr("slots.context"),
+               f"{kt(used)} / {kt(nctx)} · {round(used / nctx * 100)}%", kw_=KW)
+            # 条要离开字身：13 号字基线在 y0+10，下探约 6px，条放在 +30
+            # 时有 13px 空隙，不会再被读成"给文字加了下划线"。
+            # 高度 6 与下面两条一致：三条同为 6px 才像同一套控件；
+            # 原来这里是 4px、下面两条 6px，细的那条更容易被误认成分隔线。
+            meter(cv, P_, y0 + 30, W - 2 * P_, used / nctx, C.BLUE, 6)
+
+            hgt = s.get("hit") or {}
+            v, p, c = hgt.get("vram") or 0, hgt.get("peer") or 0, hgt.get("cpu") or 0
+            # 引擎只给**用过的**槽位填 hit，其余槽位是 null。原来一律 `or 0`，
+            # 于是空闲槽位印出「显存 0% · 对卡 0% · 内存 0%」—— 三根 0 摆在
+            # 一起，读起来像"每次查找全部落空"，而真相是"还没查过"。
+            if hgt:
+                kv(cv, P_, y0 + 56, tr("slots.lookups"),
+                   f"{tr('ov.tier.vram')} {num(v * 100, 0)}% · {tr('ov.tier.peer')} {num(p * 100, 0)}%"
+                   f" · {tr('ov.tier.ram')} {num(c * 100, 0)}%"
+                   + (f" · {hgt['lookups_s']}/s" if hgt.get("lookups_s") else ""), kw_=KW)
+                # 条与上一行的间距要够：13 号字基线在 y0+56，字身下探 ~7，
+                # 条放在 +76 时有 13px 空隙，和上面上下文那根条的位置节奏一致。
+                seg_bar(cv, P_, y0 + 76, W - 2 * P_, 6, [(v, C.GREEN), (p, C.BLUE), (c, C.ORANGE)])
+            else:
+                kv(cv, P_, y0 + 56, tr("slots.lookups"), tr("slots.noLookup"), kw_=KW)
+                meter(cv, P_, y0 + 76, W - 2 * P_, 0, C.FILL2, 6)
+
+            do, da = s.get("drafts_offered") or 0, s.get("drafts_accepted") or 0
+            # 草稿 0/0 同样不能印：分母为零的分数在中文里读作"零比零"，
+            # 用户第一反应是算错了。没提过草稿就只说没提过。
+            kv(cv, P_, y0 + 98, tr("slots.drafts"),
+               (f"{da} / {do}"
+                + (f" · {tr('slots.accepted', p=round(da / do * 100))}" if do else "")
+                + (f" · {tr('slots.avgWindow', n=num(s['draft_len'], 1))}" if s.get("draft_len") else ""))
+               if do else tr("slots.noDraft"), kw_=KW)
+            kv(cv, P_, y0 + 124, tr("slots.output"),
+               f"{kt(s.get('generated'))} tok"
+               + (f" · {tr('slots.ttft', n=num(s['ttft_s'], 2))}" if s.get("ttft_s") is not None else "")
+               + (f" · {tr('slots.read', n=num(s['prompt_ms'], 0))}" if s.get("prompt_ms") is not None else ""),
+               kw_=KW)
+
+            if ap:
+                cv.create_text(P_, y0 + 150, text=tr("slots.accept"), anchor="w", font=F(13),
+                               fill=C.TEXT2)
+                # 柱顶数字在 base_y - bh - 9。base_y = y0+208、最高柱 bh=34，
+                # 数字顶边约到 y0+165；图注放 y0+150 时字身下探到 y0+165，
+                # 正好压在"70"上（实测截图里两个字叠在一起）。
+                # 卡高 +14 把这些空间让出来。
+                bw, bgap, base_y = 40, 8, y0 + 222
+                # 柱高用**截断区间**映射，不用 0 起算。
+                # 实测接受率落在 0.45–0.70：无论按 /1.0 还是按峰值归一，
+                # 七根柱子的高度差都只有 34px 里的十来像素，肉眼读成"一样高"，
+                # 而"第 1 位最高、往后递减"正是这张图要讲的事。
+                # 做法：把 [min, max] 线性铺满 34px。柱子绝对高度因此不再代表
+                # "从 0 开始的百分比"，所以**每根柱子上都必须有真实数字** ——
+                # 数字是读数依据，高度只负责让人一眼看出形状。图注也写明这点。
+                _av = [(a or 0) for a in ap]
+                _amax = max(_av) if _av else 0
+                _amin = min(_av) if _av else 0
+                _lo = max(0.0, _amin - 0.06)          # 留 6 个百分点余量，底柱不贴地
+                _hi = max(_lo + 0.02, _amax)
+                for j, a in enumerate(ap):
+                    _f = 0.0 if a is None else min(max(((a - _lo) / (_hi - _lo)), 0), 1)
+                    bh = 12 + 22 * _f                  # 最矮也留 12px，看得出"有这根"
+                    x = P_ + KW + j * (bw + bgap)
+                    round_rect(cv, x, base_y - bh, x + bw, base_y, 4, C.TEAL)
+                    cv.create_text(x + bw / 2, base_y + 10, text=str(j + 1), font=F(12),
+                                   fill=C.TEXT3)
+                    if a is not None and a > 0:
+                        cv.create_text(x + bw / 2, base_y - bh - 9, text=f"{round(a * 100)}",
+                                       font=F(12), fill=C.TEXT2)
+            y += hh + G.GAP
+        cv.configure(scrollregion=(0, 0, W, y - G.GAP + 4))
+
+    # ---------- 硬件 ----------
+    def draw_hw(self):
+        cv = self.cv_hw
+        W, H = self._canvas_size(cv)
+        cv.delete("all")
+        M = self.M or {}
+        hw = M.get("hardware") or {}
+        st = M.get("hardware_static") or {}
+        eng = M.get("engine") or {}
+        # 引擎离线时用本机探测的数据补齐。这一页原本 100% 依赖引擎上报，
+        # 于是没装引擎的人看到的是一屏「–%」「0.0 GiB」—— 而"这台机器能跑什么"
+        # 恰恰是他在装引擎之前最需要知道的事。
+        # 引擎在线时仍以引擎为准：PCIe 速率、专家分布这些启动器看不到。
+        _local_used = False
+        if not hw.get("gpus") and not hw.get("ram_total"):
+            try:
+                # 只用静态缓存：这里在绘制回调里，不能起 nvidia-smi 子进程。
+                _lh = dict(local_hw_static())
+            except Exception:
+                _lh = {}
+            if _lh:
+                hw = dict(_lh)
+                _local_used = True
+                if not st.get("gpus"):
+                    st = {"gpus": [{"name": g.get("name")} for g in (_lh.get("gpus") or [])],
+                          "cpu_name": _lh.get("cpu_name"),
+                          "cores": _lh.get("cores"), "threads": _lh.get("threads"),
+                          "driver": next((g.get("driver") for g in (_lh.get("gpus") or [])
+                                          if g.get("driver")), None)}
+        gpus = hw.get("gpus") or []
+        names = [g.get("name") for g in (st.get("gpus") or [])]
+        ghist = (M.get("history") or {}).get("gpus") or []
+        P_ = G.PAD
+        y = 0
+        for i, g in enumerate(gpus):
+            used, tot = g.get("mem_used") or 0, g.get("mem_total") or 1
+            title = names[i] if i < len(names) and names[i] else f"GPU {g.get('index')}"
+            # 右上角这行是**拼出来的**，每个字段都可能缺失。缺了就整段省掉，
+            # 不能印 "SM None MHz" —— 那等于把 Python 的 None 摆给用户看。
+            # 用列表拼再 join，缺失项自然消失，也不会留下多余的 "·"。
+            _bits = []
+            if g.get("temp") is not None:
+                _bits.append(f"{g['temp']}°C")
+            if g.get("power") is not None:
+                # 只有上限缺失时只报实测功率：原来写死 num(..., 0) 会把缺的上限
+                # 填成 0，印出 "180/– W" —— 分子有、分母是破折号，等于把 None
+                # 换了个样子继续留在界面上。
+                _pl = g.get("power_limit")
+                _bits.append(f"{num(g.get('power'), 0)}/{num(_pl, 0)} W" if _pl
+                             else f"{num(g.get('power'), 0)} W")
+            if g.get("sm_clock") is not None:
+                _bits.append(f"SM {g['sm_clock']} MHz")
+            right = " · ".join(_bits) or None
+            # 卡高按**实际画了什么**推：固定 316 时，没有利用率曲线的那一版
+            # 下面是直到底边的一片空白（实测空出约 90px），看着像没加载完。
+            #   有曲线：标签在 y0+172，曲线底 y0+184+42 = y0+226，
+            #           加 16 内边距 → y0+242
+            #   无曲线：右侧 PCIe 最后一行约在 y0+90，加 16 内边距 → y0+110
+            # y0 = y + 58，故卡高 = 58 + 上面那个数。
+            # 原来有曲线时写 242、实际内容底在 226 —— 白白多出 16px，
+            # 叠上卡内边距就是 32px 的空带。改成 226 恰好贴着内容收边。
+            hist = next((x for x in ghist if x.get("index") == g.get("index")), None)
+            _drew_spark = bool(hist and hist.get("util"))
+            HG = 58 + (226 + (62 + 14) if _drew_spark else 110) + G.PAD
+            card(cv, 0, y, W, HG, title, right=right)
+            y0 = y + 58
+
+            span = max(120, min(160, W * 0.1))
+            metrics = [(tr("hw.vram"), used / tot, gib(used) + " / " + gib(tot), C.GREEN),
+                       (tr("hw.util"), (g.get("util") or 0) / 100, f"{g.get('util')}%", C.BLUE),
+                       (tr("hw.temp"), (g.get("temp") or 0) / 100, f"{g.get('temp')}°C", C.ORANGE)]
+            for j, (name, frac, val, col) in enumerate(metrics):
+                cx = P_ + 50 + j * span
+                ring(cv, cx, y0 + 52, 42, frac, col)
+                cv.create_text(cx, y0 + 52, text=num(frac * 100, 0) + "%", font=F(17, "bold"),
+                               fill=C.TEXT)
+                cv.create_text(cx, y0 + 112, text=name, font=F(12), fill=C.TEXT2)
+                cv.create_text(cx, y0 + 130, text=val, font=F(12), fill=C.TEXT3)
+
+            rx = P_ + 50 + 3 * span + 28
+            rw = W - P_ - rx
+            vp = g.get("vram_parts") or {}
+            # 三段占用全为 0（引擎没上报，或模型还没加载、显存里确实没东西）时
+            # 整块省掉：否则会留下一个灰色空槽 + 三段全是破折号的图例，看着
+            # 像"这一块加载失败了"。有数据时才画标题、色带、图例、合计。
+            _vp_sum = sum(vp.get(k) or 0 for k in ("experts", "kv", "other"))
+            if _vp_sum > 0:
+                # 标题、色带、图例、合计行四者共用 rx 作为左基线。
+                # legend() 里圆点的**左缘**正好落在传入的 x 上
+                # （aa_dot 圆心在 x + dot/2，半径 dot/2），所以直接传 rx 就对齐了。
+                cv.create_text(rx, y0 + 10, text=tr("hw.vramParts"), anchor="w", font=F(13, "bold"),
+                               fill=C.TEXT)
+                # 分母必须是**三段之和**，不是显存总量。
+                # 这块叫「显存构成」，回答的是"已用的那些是怎么分的"，
+                # 所以三段应当铺满整条 100%。原来除以 mem_total（11.94 GiB），
+                # 而三段合计只有 10.49 GiB，于是整条只画到 88% ——
+                # 右端空出约 60px 一截灰色轨道，看不出是"没用满"还是"没画完"，
+                # 灰色（其他 59.4%）也被压成 52.4%，与旁边图例写的比例对不上。
+                _vp_tot = _vp_sum
+                seg_bar(cv, rx, y0 + 26, rw, 10,
+                        [((vp.get("experts") or 0) / _vp_tot, C.GREEN),
+                         ((vp.get("kv") or 0) / _vp_tot, C.BLUE),
+                         ((vp.get("other") or 0) / _vp_tot, C.GRAY)])
+                avail_w = W - 2 * P_
+                # 一行放不下就退到第二行：宁可占两行，也不能把末项（固态盘 / 其他）裁掉
+                # —— 图例少一项，读图的人会把剩下的当全部。
+                # 起始 y 用 54 而不是 52：色带底在 26+10=36，图例文字行高约 16，
+                # 52 时圆点中心离色带只有 16px，读起来像贴在色带上。
+                lx, ly = rx, y0 + 54
+                for txt, col in [(f"{name} {gib(val)}", col)
+                                 for name, val, col in ((tr("hw.experts"), vp.get("experts"), C.GREEN),
+                                                        (tr("hw.kv"), vp.get("kv"), C.BLUE),
+                                                        (tr("hw.unaccounted") if (vp.get("other") or 0) > (vp.get("experts") or 0) * 0.5
+                                                         else tr("hw.other"), vp.get("other"), C.GRAY))]:
+                    need = 8 + 6 + tw(txt, 12) + 22
+                    if lx > rx and lx + need > rx + avail_w:
+                        lx, ly = rx, ly + 22
+                    legend(cv, lx, ly, [(txt, col)])
+                    lx += need
+                # 三段必须能加回"已用"，否则用户会怀疑数字是编的：
+                # 4.2 + 0.1 + 6.1 = 10.4 GiB = 上面那个 87%。
+                # "其他"这一档里主要就是权重与 CUDA 工作区 —— 需要写清楚，
+                # 否则一个 6.1 GiB 的"其他"看着像内存泄漏。
+                # 合计行必须跟着图例走：图例被挤到第二行时还写死 y0+72，
+                # 两行文字会压在同一条基线上（实测糊成一团）。
+                cv.create_text(rx, ly + 20, anchor="w", font=F(12), fill=C.TEXT2,
+                               text=tr("hw.vramSum", u=gib(used), a=gib(vp.get("experts")),
+                                       k=gib(vp.get("kv")), o=gib(_vp_sum - (vp.get("experts") or 0)
+                                                                  - (vp.get("kv") or 0))))
+                _right_y = ly + 40      # 右侧下一行的起点：跟着图例走，不写死
+            else:
+                _right_y = y0 + 10
+            # PCIe 这一行同样是拼出来的。gen/max/width 任意一个缺失就印
+            # "PCIe None/Nnone xNone"，所以整行只在 gen 与 width 都有时才画；
+            # 收发速率各自缺就各自省，不印 "收 – MB"。
+            # y 位置由 _right_y 递推：显存构成整块省掉时 PCIe 也不会被推到底部
+            # 留一大片空；图例挤成两行时也不会压到合计行上。
+            if g.get("pcie_gen") is not None and g.get("pcie_width") is not None:
+                _gen = f"{g['pcie_gen']}/{g.get('pcie_gen_max') or g['pcie_gen']}"
+                _pbits = [f"PCIe {_gen} x{g['pcie_width']}"]
+                if g.get("pcie_rx_mb") is not None:
+                    _pbits.append(tr("hw.pcieRx", v=num(g.get("pcie_rx_mb"), 0)))
+                if g.get("pcie_tx_mb") is not None:
+                    _pbits.append(tr("hw.pcieTx", v=num(g.get("pcie_tx_mb"), 0)))
+                cv.create_text(rx, _right_y, anchor="w", font=F(12), fill=C.TEXT2,
+                               text=" · ".join(_pbits))
+                _right_y += 20
+            if g.get("throttle"):
+                cv.create_text(rx, _right_y, text=tr("hw.throttle", v=g["throttle"]), anchor="w",
+                               font=F(12, "bold"), fill=C.ORANGE_T)
+                _right_y += 20
+            if g.get("h2d_gbps"):
+                cv.create_text(rx, _right_y, text=tr("hw.h2d", v=num(g.get("h2d_gbps"), 1)),
+                               anchor="w", font=F(12), fill=C.TEXT2)
+
+            hist = next((x for x in ghist if x.get("index") == g.get("index")), None)
+            _lines = []
+            if hist:
+                _lines = [(tr("hw.util60"), hist.get("util"), C.BLUE, 100.0, "%"),
+                          (tr("hw.power60"), hist.get("power"), C.ORANGE, None, " W"),
+                          (tr("hw.temp60"), hist.get("temp"), C.RED, None, "°C"),
+                          (tr("hw.mem60"), hist.get("mem_used"), C.GREEN, None, None)]
+                _lines = [x for x in _lines if x[1] and len(x[1]) >= 2]
+            if _lines:
+                _lw = (W - 2 * P_ - G.GAP) / 2
+                _lh = 62
+                for _i, (_lbl, _dat, _col, _ym, _unit) in enumerate(_lines):
+                    _lx = P_ + (_i % 2) * (_lw + G.GAP)
+                    _ly = y0 + 172 + (_i // 2) * (_lh + 14)
+                    _vals = [v for v in _dat if v is not None]
+                    _peak = max(_vals) if _vals else 0.0
+                    _cur = _vals[-1] if _vals else 0.0
+                    if _ym is None:
+                        _ym = max(1.0, _peak * 1.15)
+                    cv.create_text(_lx, _ly, anchor="w", font=F(12), fill=C.TEXT3, text=_lbl)
+                    cv.create_text(_lx + _lw, _ly, anchor="e", font=F(12), fill=C.TEXT2,
+                                   text=tr("hw.miniAvg",
+                                           v=(num(_peak, 0) + _unit) if _unit else gib(_peak),
+                                           c=(num(_cur, 0) + _unit) if _unit else gib(_cur)))
+                    sparkline(cv, _lx, _ly + 12, _lw, 40, _dat, _col, ymax=_ym)
+            y += HG + G.GAP
+
+        if not gpus:
+            # 一句「无显卡数据」等于什么都没说：用户不知道是没卡、驱动没装，
+            # 还是软件坏了。这里把三种可能分开讲，每种给一个下一步动作。
+            _sm = next((x for x in (st.get("gpus") or []) if x.get("name")), None)
+            _why = (tr("hw.noGpuNoCard") if not _sm else tr("hw.noGpuNoDriver"))
+            cv.create_text(P_, 96, anchor="w", text=tr("hw.noGpu"), font=F(15, "bold"),
+                           fill=C.TEXT2)
+            _lines = []
+            for _i, _ln in enumerate(_why.split("\n")):
+                cv.create_text(P_, 128 + _i * 22, anchor="w", text=_ln, font=F(13),
+                               fill=C.TEXT3)
+                _lines.append(_ln)
+            y = 128 + max(1, len(_lines)) * 22 + 24
+
+        # 第二张卡：CPU/内存圆环 + 磁盘柱状图。
+        # 内容底由最下面那个元素决定：柱状图说明文字在 y0+100，
+        # 13 号字下探到 y0+110；圆环表下缘 y0+52+42+… 约 y0+112。
+        # 取 116 再叠 16 内边距 → 卡高 76+116+16。
+        H2 = 76 + 116 + G.PAD
+        # 副标题同样是拼的：cpu_name / cores / threads / driver / cuda 缺哪个省哪个。
+        # 之前缺字段时整行变成 "· None / None · None · CUDA None"，全是洞。
+        _cbits = [x for x in (
+            st.get("cpu_name"),
+            (tr("hw.cores", c=st.get("cores"), t=st.get("threads"))
+             if (st.get("cores") or st.get("threads")) else None),
+            st.get("driver"),
+            (f"CUDA {st.get('cuda')}" if st.get("cuda") else None),
+        ) if x]
+        # 数据来源要写清：引擎在线时这些数字来自引擎 /metrics，离线时是启动器
+        # 自己读的系统接口。两者数值接近但不是同一路，不标的话对比历史截图
+        # 时会以为某一方算错了。放右上角（card 的 right 位），与标题同一基线。
+        card(cv, 0, y, W, H2, tr("hw.cpuRam"),
+             " · ".join(_cbits) if _cbits else None,
+             right=(tr("hw.srcLocal") if _local_used else None))
+        y0 = y + 76
+        ring(cv, P_ + 50, y0 + 52, 40, (hw.get("cpu") or 0) / 100, C.PURPLE)
+        cv.create_text(P_ + 50, y0 + 52, text=num(hw.get("cpu"), 0) + "%", font=F(17, "bold"),
+                       fill=C.TEXT)
+        cv.create_text(P_ + 50, y0 + 112, text=tr("hw.cpu"), font=F(12), fill=C.TEXT2)
+
+        ru, rt = hw.get("ram_used") or 0, hw.get("ram_total") or 1
+        cx = P_ + 50 + 160
+        ring(cv, cx, y0 + 52, 40, ru / rt, C.TEAL)
+        cv.create_text(cx, y0 + 52, text=num(ru / rt * 100, 0) + "%", font=F(17, "bold"), fill=C.TEXT)
+        cv.create_text(cx, y0 + 112, text=tr("hw.ram") + gib(ru) + " / " + gib(rt),
+                       font=F(12), fill=C.TEXT2)
+
+        dx = cx + 110
+        dw = W - P_ - dx
+        # 磁盘读取与空闲显存都可能取不到（引擎不报 disk_read_mb / 模型未加载时
+        # vram_free_mib 也没有）。两个都缺就整块不画 —— 否则标题是
+        # "磁盘读取 – MB/s · 空闲显存 –"，下面还挂一排空柱子，等于占着地方
+        # 说"我没有数据"。
+        _dr = hw.get("disk_read_mb")
+        _vf = eng.get("vram_free_mib")
+        if _dr is not None or _vf is not None:
+            _dbits = []
+            if _dr is not None:
+                _dbits.append(tr("hw.diskRead", v=num(_dr, 1)))
+            if _vf is not None:
+                _dbits.append(tr("hw.vramFree", f=mib(_vf)))
+            cv.create_text(dx, y0 + 10, anchor="w", font=F(13, "bold"), fill=C.TEXT,
+                           text=" · ".join(_dbits))
+            if hw.get("disk_hist"):
+                # 柱子底（基线）必须落在说明文字**上方**，不能与它同高。
+                # 原来看数据是：标题在 y0+10，柱子从 y0+30 画到 y0+100，
+                # 说明文字在 y0+112 —— 列上看没错，但柱状图 70px 高、
+                # 圆环表 84px 高，两者并排时卡片显得下重上轻。
+                # 现在把柱区收到 62px 并从 y0+26 起，说明文字跟到 y0+100，
+                # 基线（y0+88）与文字顶（约 y0+94）之间留出 6px。
+                bars(cv, dx, y0 + 26, dw, 62, hw.get("disk_hist") or [], C.ORANGE)
+                cv.create_text(dx, y0 + 100, text=tr("hw.disk60"), anchor="w", font=F(12),
+                               fill=C.TEXT3)
+        cv.configure(scrollregion=(0, 0, W, y + H2 + 4))
+
+    # ---------------------------------------------------------------- 关闭窗口
+    def _open_engine_release(self):
+        """打开 Basalt 官方最新 release 页。"""
+        try:
+            webbrowser.open(ENGINE_RELEASES_PAGE)
+        except Exception:
+            pass
+
+    def _check_engine_update(self, local_ver):
+        """后台查一次上游版本，结果回主线程决定是否显示提示条。
+
+        只在 Engine 页已经是新版/正常时才会显示，所以这个函数本身不做任何
+        用户可见的输出；查询失败静默返回。
+        """
+        if not local_ver or getattr(self, "_eng_upd_busy", False):
+            return
+        now = time.time()
+        cached = getattr(self, "_eng_upd_cache", None)
+        if cached and now - cached[0] < _ENGINE_CHECK_TTL:
+            self._render_engine_update(cached[1])
+            return
+        self._eng_upd_busy = True
+
+        def work():
+            st = engine_update_state(local_ver)
+            st["at"] = local_ver
+            self._ui(lambda: self._on_engine_update(st))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _on_engine_update(self, st):
+        self._eng_upd_busy = False
+        self._eng_upd_cache = (time.time(), st)
+        self._render_engine_update(st)
+
+    def _render_engine_update(self, st):
+        """有新版才显示提示条。已是最新 / 未知一律隐藏。"""
+        bar = getattr(self, "eng_update_bar", None)
+        if bar is None or not self._alive(bar):
+            return
+        if st.get("state") == "outdated":
+            self.eng_update_lbl.configure(text=tr("eng.updateAvail",
+                                                  v=st.get("latest"),
+                                                  cur=st.get("local") or "–"))
+            if not self.eng_update_shown:
+                # 定位锚点必须找"已 pack 的兄弟"。原来取 winfo_children()[0]，
+                # 但那一项位于滚动画布内、本身没有 pack，Tk 会抛
+                # "window ... isn't packed" —— 提示条于是永远出不来。
+                anchor = None
+                for sib in bar.master.winfo_children():
+                    if sib is bar:
+                        continue
+                    if sib.winfo_manager() == "pack":
+                        anchor = sib
+                        break
+                if anchor is not None:
+                    bar.pack(fill="x", pady=(0, P(G.S3)), before=anchor)
+                else:
+                    bar.pack(fill="x", pady=(0, P(G.S3)))
+                self.eng_update_shown = True
+        else:
+            if self.eng_update_shown:
+                bar.pack_forget()
+                self.eng_update_shown = False
+
+    # ---------------------------------------------------------------- 关闭窗口
+    def _set_close_action(self, key):
+        """记住点 × 时的行为（ask / exit / hide），写进配置文件。"""
+        if key not in ("ask", "exit", "hide"):
+            return
+        self.settings["close_action"] = key
+        self._save({"close_action": key})
+
+    def _engine_owned_alive(self):
+        """引擎是否由本程序启动且仍在运行。返回 PID 或 None。
+
+        原来只看 `self.engine_proc`，但引擎在别处（或上次会话）已经在跑、
+        这次只是连上去时，engine_proc 是 None —— 于是点 × 完全没有任何提示，
+        用户根本不知道引擎是关掉了还是留在后台。这里补一路：内存里没有进程对象
+        但引擎确实在线，就按"外部引擎"处理（返回其 PID），让对话框至少把
+        "这一下不会动它"讲清楚。
+        """
+        p = getattr(self, "engine_proc", None)
+        if p is not None:
+            try:
+                if p.poll() is None:
+                    return p.pid
+            except Exception:
+                pass
+            return None
+        # 没有本程序拉起的进程：看引擎是否在线
+        try:
+            eng = (self.M or {}).get("engine") or {}
+            if eng.get("pid"):
+                return int(eng["pid"])
+            if self._eng_online():
+                return -1                    # 在线但拿不到 PID，用 -1 表示"外部实例"
+        except Exception:
+            pass
+        return None
+
+    def _eng_online(self):
+        """引擎是否可访问。只用作关闭提示的判断，异常一律当离线。"""
+        try:
+            eng = (self.M or {}).get("engine") or {}
+            st = (eng.get("state") or "").lower()
+            if st in ("ready", "loading", "running", "generating"):
+                return True
+            return bool(eng.get("version"))
+        except Exception:
+            return False
+
+    def _engine_mine(self):
+        """引擎进程是否归本程序管（决定 exit 时是否要停它）。"""
+        p = getattr(self, "engine_proc", None)
+        try:
+            return p is not None and p.poll() is None
+        except Exception:
+            return False
+
+    def _close_dialog(self, pid):
+        """自绘的关闭确认框。返回 'exit' / 'hide' / None（取消）。
+
+        不再用 tkinter.messagebox：系统对话框会破坏整窗的自绘风格，
+        且无法放"记住我的选择"这种本程序特有的选项。
+
+        pid 为 None 时（引擎不由本程序启动）也必须给三选一，而不是直接关窗：
+        用户点 × 的那一刻必须能看懂"这一下会不会把引擎带走"。
+        """
+        top = tk.Toplevel(self.root)
+        top.title(tr("close.title"))
+        top.transient(self.root)
+        top.resizable(False, False)
+        top.configure(bg=C.BG)
+        try:
+            top.grab_set()
+        except tk.TclError:
+            pass
+
+        # 尺寸不能写死：三个按钮的文字长度随语言变（英文 "Keep running in the
+        # background" 比中文长得多），固定 470px 会把第三个按钮推出窗口右缘，
+        # 截图里就是「Keep running in the  」被切掉一半。现在先按按钮实际
+        # 宽度算出需要的宽度，再和最小宽度取大者；按钮仍排不进一行时改为
+        # 竖排，保证任何一个按钮都完整可见。
+        # 尺寸不能写死：三个按钮的文字长度随语言变（英文 "Keep running in the
+        # background" 比中文长得多），固定 470px 会把第三个按钮推出窗口右缘，
+        # 截图里就是「Keep running in the  」被切掉一半。这里按 Btn._tw()
+        # （文字宽 + 两侧 padx）实测三个按钮的总宽来定窗口宽度，排不下就竖排。
+        pad = P(30)
+        gap = P(10)
+        texts = (tr("close.exit"), tr("close.hide"), tr("close.cancel"))
+        need_w = int(sum(_text_w(t, F(13, "bold")) + 28 for t in texts) * S) \
+            + gap * (len(texts) - 1) + pad * 2
+        need_w = max(need_w, P(430))
+        max_w = int(self.root.winfo_screenwidth() * 0.9)
+        stacked = need_w > max_w
+        w = int(max_w * 0.55) if stacked else need_w
+        bh = P(34)
+        # 正文占的高度由行数决定：标题 16pt + 正文两行 13pt + 说明一行 12pt，
+        # 有 PID 时多两行说明、还多一个"记住我的选择"复选框。
+        if pid is not None:
+            body_h = 176
+        else:
+            body_h = 112
+        rows = 3 if stacked else 1
+        h = P(body_h) + rows * (bh + P(10)) + P(15)
+        r = self.root
+        x = r.winfo_rootx() + (r.winfo_width() - w) // 2
+        y = r.winfo_rooty() + (r.winfo_height() - h) // 3
+        top.geometry(f"{w}x{h}+{max(0, x)}+{max(0, y)}")
+
+        cv = tk.Canvas(top, bg=C.BG, highlightthickness=0, bd=0)
+        cv.pack(fill="both", expand=True)
+        cw, ch = w / S, h / S
+        card(cv, 12, 12, cw - 24, ch - 24, "")
+        # 标题 16pt 的实际字高约 22px，正文 13pt 约 18px。固定 28px 行距时
+        # 标题下缘会压到正文上缘（截图里 "Close Basalt Launcher" 与下一行
+        # 叠在一起）。这里按字号给行距，并由 Canvas 自己算文本块高度。
+        wrap = max(120, cw - 60)
+        y = 26
+        cv.create_text(30, y, anchor="nw", text=tr("close.title"),
+                       font=F(16, "bold"), fill=C.TEXT, width=wrap)
+        y += 30
+        if pid is not None:
+            cv.create_text(30, y, anchor="nw", text=tr("close.running", pid=pid),
+                           font=F(13), fill=C.TEXT2, width=wrap)
+            y += 42
+            cv.create_text(30, y, anchor="nw", text=tr("close.q"),
+                           font=F(13), fill=C.TEXT2, width=wrap)
+        else:
+            cv.create_text(30, y, anchor="nw", text=tr("close.noEngQ"),
+                           font=F(13), fill=C.TEXT2, width=wrap)
+            y += 26
+            cv.create_text(30, y, anchor="nw", text=tr("close.noEngHint"),
+                           font=F(12), fill=C.TEXT3, width=wrap)
+
+        result = {"v": None}
+        remember = tk.BooleanVar(value=False)
+
+        def pick(v):
+            result["v"] = v
+            if pid is not None and remember.get():
+                self.settings["close_action"] = v
+                self._save({"close_action": v})
+            top.destroy()
+
+        if pid is not None:
+            chk = tk.Checkbutton(top, text=tr("close.remember"), variable=remember,
+                                 bg=C.CARD, fg=C.TEXT2, font=F(12),
+                                 activebackground=C.CARD, activeforeground=C.TEXT,
+                                 selectcolor=C.CARD, bd=0, highlightthickness=0)
+            chk.place(x=P(30), y=P(126))
+        # 两个动作都会丢东西（一个丢窗口、一个丢引擎），都不给主色
+        specs = ((tr("close.exit"), lambda: pick("exit"), "secondary"),
+                 (tr("close.hide"), lambda: pick("hide"), "primary"),
+                 (tr("close.cancel"), lambda: pick(None), "plain"))
+        by = P(body_h)
+        if stacked:
+            for i, (txt, cmd, kind) in enumerate(specs):
+                # 竖排时用相对宽度铺满，避免长文字在窄窗里被截
+                Btn(top, txt, cmd, kind=kind, h=34).place(
+                    x=pad, y=by + i * (bh + P(10)), width=w - pad * 2)
+        else:
+            bx = pad
+            for txt, cmd, kind in specs:
+                b = Btn(top, txt, cmd, kind=kind, h=34)
+                b.place(x=bx, y=by)
+                bx += b._tw() + gap
+
+        top.bind("<Escape>", lambda _e: pick(None))
+        top.protocol("WM_DELETE_WINDOW", lambda: pick(None))
+        self.root.wait_window(top)
+        return result["v"]
+
+    def _make_tray(self):
+        """建托盘图标。失败就把 _tray 留成 None，调用方退回任务栏最小化。"""
+        if self._tray is not None:
+            return
+        tooltip = "%s %s" % (tr("app.title"), APP_VERSION)
+        try:
+            self._tray = TrayIcon(self.root, tooltip, self._tray_show,
+                                  self._tray_quit)
+            self._tray.set_menu_text(tr("tray.show"), tr("tray.quit"))
+            self._tray.set_tip(tooltip)
+            if not self._tray.ok:
+                self._tray = None
+        except Exception:
+            self._tray = None
+
+    def _tray_tip_once(self):
+        """第一次缩到托盘时说一句，否则用户会以为程序被关掉了。"""
+        if getattr(self, "_tray_tipped", False):
+            return
+        self._tray_tipped = True
+        try:
+            if hasattr(self, "stline"):
+                self.stline.configure(text=tr("tray.stillRunning"), fg=C.TEXT2)
+        except Exception:
+            pass
+
+    def _tray_show(self):
+        """托盘图标双击/左键：把窗口还原出来。"""
+        try:
+            self.root.deiconify()
+            self.root.lift()
+            self.root.focus_force()
+        except Exception:
+            pass
+        for w in getattr(self, "_tray_hidden_tops", []):
+            try:
+                if w.winfo_exists():
+                    w.deiconify()
+                    w.lift()
+            except Exception:
+                pass
+        self._tray_hidden_tops = []
+
+    def _tray_quit(self):
+        """托盘菜单「退出」：与窗口 × 的退出同一条路径（会停自己的引擎）。"""
+        self._tray_hidden_tops = []
+        self._do_close("exit")
+
+    def _do_close(self, action):
+        """按 action 收尾：exit 停掉本程序拉起的引擎再销毁窗口；hide 缩到托盘。
+
+        exit 只停**本程序启动的**引擎。外部已有引擎不动它 —— 用户的服务器
+        不该因为关了一个客户端窗口就掉线。
+        """
+        if action == "hide":
+            # 缩到右下角通知区（托盘），不是留在任务栏中间。
+            # 用户的原话是"跟微信一样缩到右下角"：任务栏那一格要占用位置，
+            # 而且点开还得再找一次；托盘图标双击就直接回到窗口。
+            # 注意不能停 stop / chat_abort，否则恢复窗口后数据会僵在旧值上。
+            #
+            # 托盘建不起来（非 Windows / Shell_NotifyIcon 失败）时退回
+            # 最小化到任务栏，不能什么都不做让窗口原地不动。
+            if self._tray is None:
+                self._make_tray()
+            if self._tray is not None and self._tray.ok:
+                # 隐藏而不是最小化：最小化的窗口仍占着任务栏一格，
+                # 用户要的是"只剩右下角一个图标"。
+                try:
+                    for w in self.root.winfo_children():
+                        if isinstance(w, tk.Toplevel) and w.winfo_ismapped():
+                            self._tray_hidden_tops.append(w)
+                            w.withdraw()
+                except Exception:
+                    pass
+                try:
+                    self.root.withdraw()
+                except Exception:
+                    pass
+                self._tray_tip_once()
+                return
+            gone = []
+            try:
+                for w in self.root.winfo_children():
+                    if isinstance(w, tk.Toplevel) and w.winfo_ismapped():
+                        gone.append(w)
+                        w.withdraw()
+            except Exception:
+                pass
+            self.root.deiconify()
+            # iconify 对"还没映射过"的窗口不生效（状态会停在 normal 或
+            # withdrawn），必须先把这一帧的事件走完再最小化。
+            try:
+                self.root.update_idletasks()
+                self.root.update()
+            except Exception:
+                pass
+            self.root.iconify()
+            # 从最小化恢复时把向导还回来（主窗口 restore 后才安全）
+            if gone and not getattr(self, "_restore_hooked", False):
+                self._restore_hooked = True
+                self._hidden_tops = gone
+
+                def _on_map(ev=None):
+                    if ev is not None and ev.widget is not self.root:
+                        return
+                    try:
+                        if self.root.state() == "normal":
+                            for w in getattr(self, "_hidden_tops", []):
+                                try:
+                                    if w.winfo_exists():
+                                        w.deiconify()
+                                        w.lift()
+                                except Exception:
+                                    pass
+                            self._hidden_tops = []
+                    except Exception:
+                        pass
+
+                try:
+                    self.root.bind("<Map>", _on_map, add="+")
+                except Exception:
+                    pass
+            return
+        self.stop.set()
+        self.chat_abort.set()
+        # 托盘图标必须先摘掉：晚于 root.destroy() 时句柄已失效，
+        # 图标会一直留在右下角，直到鼠标划过去才消失。
+        try:
+            if self._tray is not None:
+                self._tray.remove()
+                self._tray = None
+        except Exception:
+            pass
+        p = getattr(self, "engine_proc", None)
+        if p is not None:
+            # 停引擎要等进程真的退出（最多 8 秒），这期间界面不能是死的。
+            # 顶栏改成"正在停止引擎…"并刷一次事件循环，用户才知道是在干活。
+            try:
+                if self._engine_mine():
+                    if hasattr(self, "stline"):
+                        self.stline.configure(text=tr("close.stopped"), fg=C.TEXT2)
+                    self.root.update_idletasks()
+                    self.root.update()
+            except Exception:
+                pass
+        try:
+            if self._engine_mine():
+                self.engine_stop()
+                if p is not None:
+                    try:
+                        p.wait(timeout=8)
+                    except Exception:
+                        try:
+                            p.kill()
+                            p.wait(timeout=3)
+                        except Exception:
+                            pass
+        except Exception:
+            pass
+        self.root.destroy()
+
+    def on_close(self):
+        """点窗口 ×。**任何情况下都要先问清楚**，不存在"静默关掉"这条路。
+
+        原来的实现有两处让用户看不懂：
+          1. 引擎不是本程序拉起的（engine_proc 为 None）时，直接 destroy，
+             一句提示都没有 —— 用户无法知道引擎是死了还是还在；
+          2. 记住过选择后也不再问，于是下次点 × 直接执行，看起来像"没提示"。
+        现在：没有可记住的显式选择时一律弹三选一；记住过就按记住的执行，
+        但那个选择本身就是用户自己点过的"退出并停止"或"保留后台"。
+        """
+        pid = self._engine_owned_alive()
+        action = self.settings.get("close_action") or "ask"
+        if action == "ask":
+            action = self._close_dialog(pid)
+            if action is None:
+                return          # 用户取消，什么都不做
+        if action == "hide":
+            self._do_close("hide")
+            return
+        self._do_close("exit")
+
+
+# ---------------------------------------------------------------- 入口
+def main():
+    global S, LANG
+    ap = argparse.ArgumentParser(description="Basalt 启动器（原生窗口）")
+    ap.add_argument("--upstream", default=None, help="引擎地址，例如 http://127.0.0.1:8080")
+    ap.add_argument("--api-key", default=None, help="引擎 API Key（引擎开启鉴权时需要）")
+    ap.add_argument("--lang", choices=("zh", "en"), default=None, help="界面语言")
+    ap.add_argument("--slots", default=None, help=f"期望的并发槽位数 {SLOTS_MIN}-{SLOTS_MAX}")
+    ap.add_argument("--config", default=None, help="指定配置文件路径")
+    ap.add_argument("--tab", choices=TAB_KEYS_ALL, default=None, help="启动后直接打开的标签页")
+    args = ap.parse_args()
+
+    settings, sources = resolve_settings(vars(args), args.config)
+    LANG = settings["lang"]
+
+    up = Upstream(settings["upstream"], settings["api_key"])
+    try:
+        root = tk.Tk()
+    except tk.TclError as e:
+        # 最常见于无图形界面的服务器：没有 DISPLAY / 没有装 tkinter
+        msg = (f"无法创建图形窗口：{e}\n\n"
+               "这个启动器是桌面窗口程序，需要图形环境。\n"
+               "· Windows / macOS：直接运行即可\n"
+               "· Linux 桌面：确认已安装 tkinter（Debian/Ubuntu: sudo apt install python3-tk）\n"
+               "· 无显示器的服务器：用 ssh -X 转发，或 Xvfb + VNC；\n"
+               "  也可以把启动器装在自己的电脑上，用 --upstream 指向服务器上的引擎。\n")
+        sys.stderr.write(msg)
+        raise SystemExit(1)
+    try:
+        dpi = float(root.winfo_fpixels("1i"))
+        S = max(1.0, dpi / 96.0)
+    except tk.TclError:
+        S = 1.0
+    # 窗口图标：打包后放在 _MEIPASS，源码运行时在脚本同目录
+    try:
+        base = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
+        ico = os.path.join(base, "basalt.ico")
+        if os.path.exists(ico):
+            root.iconbitmap(default=ico)
+    except Exception:
+        pass
+    App(root, up, args.tab, settings, sources)
+    root.mainloop()
+
+
+if __name__ == "__main__":
+    main()

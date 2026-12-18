@@ -1,0 +1,88 @@
+name: build
+
+# 推送 tag 时自动在 Windows 上打包 exe 并挂到 Release；
+# 平时推到 main 只产出 artifact，方便确认能打包成功。
+#
+# 版本号的唯一来源是 gui.py 的 APP_VERSION：
+#   · basalt-gui.spec 读它写进 exe 的 Windows 版本资源（右键 → 属性 → 详细信息）
+#   · 本文件读它用于 artifact 名、Release 标题，并在打包后校验 exe 里真的是这个号
+# 改版本只改 gui.py 那一处，不要在这里或 spec 里另写一个字符串。
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+
+# 必须显式给 contents: write。从 2023 年起公共仓库新建的 workflow 默认是只读权限，
+# 不写这一段的话 softprops/action-gh-release 会报
+#   "Resource not accessible by integration" (403)，
+# 表现是打包成功、artifact 也传上去了，只有挂 Release 那一步失败。
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Read version
+        id: ver
+        shell: bash
+        # 从 gui.py 里扫一行 APP_VERSION，不 import（导入会连带初始化 tkinter 环境）
+        run: |
+          V=$(grep -oP '^APP_VERSION\s*=\s*[\x22\x27]\K[^\x22\x27]+' gui.py | head -1)
+          if [ -z "$V" ]; then
+            echo "::error file=gui.py::找不到 APP_VERSION"
+            exit 1
+          fi
+          echo "version=$V" >> "$GITHUB_OUTPUT"
+          echo "读到版本号: $V"
+
+      - name: Install deps
+        run: |
+          python -m pip install --upgrade pip
+          pip install pillow pyinstaller
+
+      - name: Build
+        # BASALT_CONDA 留空时 spec 会用 sys.prefix；官方 runner 的 Python 不带
+        # Library/bin 下的 tcl86t.dll / ffi.dll，spec 里已做存在性判断，缺失就跳过。
+        run: python -m PyInstaller basalt-gui.spec --noconfirm --clean
+
+      - name: Verify version embedded
+        shell: pwsh
+        # 打包成功不等于版本写进去了：版本资源文件生成失败时 PyInstaller 会静默跳过，
+        # 出来的 exe 属性一片空白。这里读出来跟源码比，不一致就让 job 失败。
+        run: |
+          $v = (Get-Item dist/basalt-launcher.exe).VersionInfo
+          Write-Host "FileVersion    = $($v.FileVersion)"
+          Write-Host "ProductVersion = $($v.ProductVersion)"
+          Write-Host "FileDescription= $($v.FileDescription)"
+          $want = "${{ steps.ver.outputs.version }}"
+          if ($v.FileVersion -ne $want) {
+            throw "exe 的 FileVersion ($($v.FileVersion)) 与 gui.py 的 APP_VERSION ($want) 不一致"
+          }
+          if ($v.ProductVersion -ne $want) {
+            throw "exe 的 ProductVersion ($($v.ProductVersion)) 与 gui.py 的 APP_VERSION ($want) 不一致"
+          }
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: basalt-launcher-windows-v${{ steps.ver.outputs.version }}
+          path: dist/basalt-launcher.exe
+
+      - name: Attach to release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          # 标题与说明一律英文：仓库对外发布，使用者不限语种
+          name: Basalt Launcher v${{ steps.ver.outputs.version }}
+          files: dist/basalt-launcher.exe
+          generate_release_notes: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
