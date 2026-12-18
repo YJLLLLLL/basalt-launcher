@@ -15,6 +15,7 @@
 """
 import argparse
 import ctypes
+import ctypes.wintypes as wintypes
 import json
 import math
 import os
@@ -32,7 +33,7 @@ import webbrowser
 # 版本号的唯一来源。
 # basalt-gui.spec 会从这个变量读出来注入 exe 的文件属性（右键 → 属性 → 详细信息），
 # 界面顶栏也显示它。改版本只改这一处，别在别处再写死一个字符串。
-APP_VERSION = "1.1.4"
+APP_VERSION = "1.1.5"
 
 # PyInstaller 打包后 Tcl/Tk 脚本库被放到 _tcl_data / _tk_data，需在导入 tkinter 前指路
 if getattr(sys, "frozen", False):
@@ -126,6 +127,10 @@ DEFAULTS = {
     # 点窗口 × 时的行为。ask = 每次询问（默认）；exit = 退出并停掉本程序启动的引擎；
     # hide = 只隐藏窗口，引擎继续在后台跑。用户勾过"不再提示"后写这里。
     "close_action": "ask",
+    # ---- 设置页（外观 / 窗口与启动）----
+    "theme": "light",                 # light | dark
+    "autostart": False,               # 开机自启（写入 HKCU Run）
+    "auto_model": "",                 # 开机自启后自动运行的模型（别名），留空不自动
 }
 ENV_KEYS = {
     "upstream": "BASALT_UPSTREAM",
@@ -140,6 +145,48 @@ ENV_KEYS = {
     "watchdog_stop_cmd": "BASALT_WATCHDOG_STOP_CMD",
     "watchdog_start_cmd": "BASALT_WATCHDOG_START_CMD",
 }
+def _autostart_apply(on, exe=None):
+    """开机自启：写当前用户注册表 Run 键（HKCU，不需要管理员）。"""
+    try:
+        import winreg
+        exe = exe or sys.executable
+        if getattr(sys, "frozen", False):
+            cmd = '"%s"' % exe
+        else:
+            cmd = '"%s" "%s"' % (exe, os.path.abspath(sys.argv[0]))
+        key = winreg.OpenKey(winreg.HKEY_CURRENT_USER,
+                             r"Software\Microsoft\Windows\CurrentVersion\Run",
+                             0, winreg.KEY_SET_VALUE)
+        try:
+            if on:
+                winreg.SetValueEx(key, "BasaltLauncher", 0, winreg.REG_SZ, cmd)
+            else:
+                try:
+                    winreg.DeleteValue(key, "BasaltLauncher")
+                except FileNotFoundError:
+                    pass
+        finally:
+            winreg.CloseKey(key)
+        return True
+    except Exception:
+        return False
+
+
+def _autostart_get():
+    try:
+        import winreg
+        key = winreg.OpenKey(winreg.HKEY_CURRENT_USER,
+                             r"Software\Microsoft\Windows\CurrentVersion\Run",
+                             0, winreg.KEY_READ)
+        try:
+            v, _t = winreg.QueryValueEx(key, "BasaltLauncher")
+            return bool(v)
+        finally:
+            winreg.CloseKey(key)
+    except Exception:
+        return False
+
+
 SLOTS_MIN, SLOTS_MAX = 1, 64                # 引擎 --max-running 的取值范围
 
 LANG = "en"
@@ -197,6 +244,237 @@ def clamp_slots(v, default=DEFAULTS["slots"]):
     return max(SLOTS_MIN, min(SLOTS_MAX, n))
 
 
+# ---- 进程探测（只读，无需管理员）------------------------------------------
+class _PE32W(ctypes.Structure):
+    _fields_ = [
+        ("dwSize", wintypes.DWORD), ("cntUsage", wintypes.DWORD),
+        ("th32ProcessID", wintypes.DWORD), ("th32DefaultHeapID", ctypes.c_size_t),
+        ("th32ModuleID", wintypes.DWORD), ("cntThreads", wintypes.DWORD),
+        ("th32ParentProcessID", wintypes.DWORD), ("pcPriClassBase", ctypes.c_long),
+        ("dwFlags", wintypes.DWORD), ("szExeFile", wintypes.WCHAR * 260),
+    ]
+
+
+def _iter_pids():
+    """枚举 (pid, exe) 列表。必须用 Process32NextW 步进，否则死循环。"""
+    try:
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+        k32.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
+        snap = k32.CreateToolhelp32Snapshot(0x00000002, 0)
+        if not snap or snap == wintypes.HANDLE(-1).value:
+            return []
+        out = []
+        try:
+            pe = _PE32W()
+            pe.dwSize = ctypes.sizeof(pe)
+            first = k32.Process32FirstW
+            first.argtypes = [wintypes.HANDLE, ctypes.POINTER(_PE32W)]
+            first.restype = wintypes.BOOL
+            nxt = k32.Process32NextW
+            nxt.argtypes = [wintypes.HANDLE, ctypes.POINTER(_PE32W)]
+            nxt.restype = wintypes.BOOL
+            ok = first(snap, ctypes.byref(pe))
+            guard = 0
+            while ok and guard < 4000:
+                guard += 1
+                out.append((int(pe.th32ProcessID), pe.szExeFile))
+                ok = nxt(snap, ctypes.byref(pe))
+        except Exception:
+            pass
+        finally:
+            k32.CloseHandle(snap)
+        return out
+    except Exception:
+        return []
+
+
+def _cmdline_of(pid):
+    """读某 PID 命令行；失败返回空串。64 位系统走 PEB 兜底。"""
+    try:
+        ntdll = ctypes.WinDLL("ntdll")
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.OpenProcess.restype = wintypes.HANDLE
+        k32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        k32.ReadProcessMemory.argtypes = [wintypes.HANDLE, ctypes.c_void_p,
+                                          ctypes.c_void_p, ctypes.c_size_t,
+                                          ctypes.POINTER(ctypes.c_size_t)]
+        k32.ReadProcessMemory.restype = wintypes.BOOL
+        h = k32.OpenProcess(0x1000 | 0x0010, False, int(pid))
+        if not h:
+            return ""
+        try:
+            buf = ctypes.create_string_buffer(16)
+            ret = ctypes.c_ulong(0)
+            st = ntdll.NtQueryInformationProcess(
+                wintypes.HANDLE(h), 60, buf, 16, ctypes.byref(ret))
+            if st == 0:
+                ptr = ctypes.cast(buf, ctypes.POINTER(ctypes.c_void_p)).contents.value
+                if ptr:
+                    n = ctypes.cast(ptr, ctypes.POINTER(ctypes.c_uint16))[0] // 2
+                    return ctypes.wstring_at(ptr + 2, n)
+
+            class _PBI(ctypes.Structure):
+                _fields_ = [("Reserved1", ctypes.c_void_p),
+                            ("PebBaseAddress", ctypes.c_void_p),
+                            ("Reserved2", ctypes.c_void_p * 2),
+                            ("UniqueProcessId", ctypes.c_void_p),
+                            ("Reserved3", ctypes.c_void_p)]
+
+            class _USD(ctypes.Structure):
+                _fields_ = [("Length", ctypes.c_ushort), ("MaximumLength", ctypes.c_ushort),
+                            ("Buffer", ctypes.c_void_p)]
+
+            pbi = _PBI()
+            if ntdll.NtQueryInformationProcess(
+                    wintypes.HANDLE(h), 0, ctypes.byref(pbi),
+                    ctypes.sizeof(pbi), ctypes.byref(ret)) != 0:
+                return ""
+            peb = pbi.PebBaseAddress
+            if not peb:
+                return ""
+
+            def _rd(addr, size):
+                out = ctypes.create_string_buffer(size)
+                n = ctypes.c_size_t(0)
+                ok = k32.ReadProcessMemory(wintypes.HANDLE(h), ctypes.c_void_p(addr),
+                                           out, size, ctypes.byref(n))
+                return out.raw if ok and n.value == size else None
+
+            for off in (0x20, 0x10):
+                raw = _rd(peb + off, ctypes.sizeof(ctypes.c_void_p))
+                if not raw:
+                    continue
+                param = ctypes.c_void_p.from_buffer_copy(raw).value
+                if not param:
+                    continue
+                raw2 = _rd(param + 0x70, ctypes.sizeof(_USD))
+                if not raw2:
+                    continue
+                usd = _USD.from_buffer_copy(raw2)
+                if not usd.Buffer or usd.Length == 0:
+                    continue
+                data = _rd(usd.Buffer, usd.Length)
+                if data:
+                    return data.decode("utf-16-le", "replace")
+            return ""
+        finally:
+            k32.CloseHandle(h)
+    except Exception:
+        return ""
+
+
+def _looks_like_wd(cmd):
+    lc = (cmd or "").lower()
+    if "keep_serve.py" not in lc:
+        return False
+    if "get-ciminstance" in lc or "sys.path" in lc or "ctypes" in lc:
+        return False
+    return ("keep_serve.py" in lc.replace("\\", "/"))
+
+
+def _wd_pids():
+    """返回正在跑的守护进程 PID 列表。"""
+    me = os.getpid()
+    out = []
+    for pid, name in _iter_pids():
+        if pid == me:
+            continue
+        if "python" not in (name or "").lower():
+            continue
+        try:
+            if _looks_like_wd(_cmdline_of(pid)):
+                out.append(pid)
+        except Exception:
+            continue
+    return out
+
+
+def _eng_pids():
+    return [p for p, n in _iter_pids() if (n or "").lower() == "basalt.exe"]
+
+
+def _kill_pid(pid):
+    try:
+        r = subprocess.run(["taskkill", "/PID", str(pid), "/F", "/T"],
+                           capture_output=True, timeout=20)
+        return r.returncode == 0
+    except Exception:
+        return False
+
+
+def footprint_estimate(M=None, settings=None):
+    """返回 (vram_used, vram_total, ram_used, ram_total, disk_used, disk_total) 字节，
+    全部缺失则返回 None。数据全来自本机读数与 /metrics，不联网、不起子进程。
+    """
+    hw = (M or {}).get("hardware") or {}
+    eng = (M or {}).get("engine") or {}
+    out = {}
+    gpus = hw.get("gpus") or []
+    if gpus:
+        g = gpus[0]
+        out["vram_used"] = g.get("mem_used") or 0
+        out["vram_total"] = g.get("mem_total") or 0
+    if hw.get("ram_total"):
+        out["ram_used"] = hw.get("ram_used") or 0
+        out["ram_total"] = hw.get("ram_total") or 0
+    # 硬盘：模型目录所在盘的空闲
+    d = (settings or {}).get("models_dir") or ""
+    if not d:
+        # 没配 models_dir 时退回到引擎配置所在盘（模型文件通常与它同盘）
+        d = (settings or {}).get("engine_config") or (settings or {}).get("engine_cwd") or ""
+    if d:
+        try:
+            import shutil as _sh
+            _p = os.path.splitdrive(os.path.abspath(d))[0] or os.path.abspath(d)
+            u = _sh.disk_usage(_p)
+            out["disk_used"] = u.used
+            out["disk_total"] = u.total
+        except Exception:
+            pass
+    if not out:
+        return None
+    return out
+
+
+
+def recommend_params(M=None, settings=None):
+    """按本机硬件写推荐引擎参数。返回 dict（缺项为 None）。
+
+    依据（来自既有 fit_verdict 的同一套锚点）：
+      · 显存总量 - 2.5 GiB（KV 下限）= 可用于专家的显存
+      · 内存总量 - 6 GiB（运行时下限）= 可用于专家常驻的内存
+      · 预留：显存留 1 GiB（桌面+驱动），内存留 4 GiB（系统+其他程序）
+      · 上下文：按显存能放下的 KV 给，上限 512k（引擎能接受的常见上限）
+    """
+    hw = (M or {}).get("hardware") or {}
+    out = {"vram_reserve_mib": 1024, "ram_reserve_mib": 4096,
+           "resident_gib": 4, "max_context": 524288}
+    gpus = hw.get("gpus") or []
+    if gpus:
+        vt = (gpus[0].get("mem_total") or 0) / 1073741824.0
+        if vt:
+            # 预留 1 GiB，向上取整到 256 MiB 的倍数
+            out["vram_reserve_mib"] = int(max(512, min(4096, round(vt * 0.08) * 1024 // 256 * 256)))
+            # 显存能放专家的 GiB（扣掉 KV 下限 2.5 与预留）
+            for_exp = max(0.0, vt - _VRAM_FLOOR["kv_min"] - (out["vram_reserve_mib"] / 1024.0))
+            out["resident_gib"] = max(1, min(64, int(round(for_exp))))
+    rt = hw.get("ram_total") or 0
+    if rt:
+        rgi = rt / 1073741824.0
+        out["ram_reserve_mib"] = int(max(1024, min(16384, round(rgi * 0.12) * 1024 // 256 * 256)))
+    # 上下文：显存够就 512k，否则按比例缩到 256k / 128k
+    vt2 = 0.0
+    if gpus:
+        vt2 = (gpus[0].get("mem_total") or 0) / 1073741824.0
+    if vt2 and vt2 < 8:
+        out["max_context"] = 131072
+    elif vt2 and vt2 < 11:
+        out["max_context"] = 262144
+    return out
+
+
+
 def resolve_settings(cli, config_path=None):
     """合并四层来源，返回 (设置, 来源)。cli 为 dict（argparse 的 vars()）。"""
     global _CFG, _CFG_PATH
@@ -218,6 +496,8 @@ def resolve_settings(cli, config_path=None):
         out["lang"] = DEFAULTS["lang"]      # 非法值回落到默认语言，不写死
     if out.get("close_action") not in ("ask", "exit", "hide"):
         out["close_action"] = "ask"
+    if out.get("theme") not in ("light", "dark"):
+        out["theme"] = "light"
     if not isinstance(out.get("models"), list):
         out["models"] = []
     return out, src
@@ -841,6 +1121,83 @@ STR = {
     "tab.bench": ("基准", "Benchmark"),
     "tab.docs": ("文档", "Docs"),
     "tab.tools": ("工具", "Tools"),
+    "tab.set": ("设置", "Settings"),
+    "set.appearance": ("外观", "Appearance"),
+    "set.appearanceSub": ("主题与界面语言。修改立即生效，选择保存在配置文件里。",
+                          "Theme and interface language. Changes apply immediately and are saved."),
+    "set.theme": ("主题", "Theme"),
+    "set.themeHint": ("浅色或深色界面", "Light or dark interface"),
+    "set.themeLight": ("浅色", "Light"),
+    "set.themeDark": ("深色", "Dark"),
+    "set.lang": ("界面语言", "Language"),
+    "set.langHint": ("中文 / English", "Chinese / English"),
+    "set.langZh": ("中文", "中文"),
+    "set.langEn": ("English", "English"),
+    "set.window": ("窗口与启动", "Window & startup"),
+    "set.windowSub": ("关闭窗口时的行为与开机自启。", "What closing the window does, and starting with Windows."),
+    "set.close": ("关闭窗口时", "When closing the window"),
+    "set.closeHint": ("决定关掉窗口后引擎是否继续运行", "Whether the engine keeps running after the window closes"),
+    "set.closeAsk": ("每次询问", "Ask"),
+    "set.closeHide": ("保留后台", "Keep running"),
+    "set.closeExit": ("退出并停止", "Exit & stop"),
+    "set.autostart": ("开机自启", "Start with Windows"),
+    "set.autostartHint": ("登录后自动启动启动器（写入当前用户启动项，无需管理员）",
+                          "Launch the launcher at sign-in (current-user startup entry, no admin)"),
+    "set.conn": ("连接", "Connection"),
+    "set.connSub": ("引擎地址与 API 密钥。", "Engine address and API key."),
+    "set.upstream": ("引擎地址", "Engine address"),
+    "set.upstreamHint": ("本机 127.0.0.1 时可直接管理引擎进程", "A loopback address also lets this app manage the engine"),
+    "set.key": ("API 密钥", "API key"),
+    "set.keyHint": ("仅显示首尾，完整内容在配置里", "Only the ends are shown; the full value is in the config"),
+    "set.mode": ("使用方式", "Mode"),
+    "set.modeLocal": ("本机部署", "Local engine"),
+    "set.modeClient": ("远程客户端", "Remote client"),
+    "set.connEdit": ("编辑连接…", "Edit connection…"),
+    "set.engine": ("引擎与守护", "Engine & watchdog"),
+    "set.engineSub": ("自动拉起引擎的守护脚本（keep_serve.py）状态。", "The watchdog script (keep_serve.py) that keeps the engine running."),
+    "set.wd": ("守护进程", "Watchdog"),
+    "set.wdHint": ("守护会监测引擎健康，异常时自动重启", "The watchdog checks engine health and restarts it when it fails"),
+    "set.wdOk": ("运行中", "Running"),
+    "set.wdNa": ("未运行", "Not running"),
+    "set.wdStop": ("停止守护", "Stop watchdog"),
+    "set.wdStart": ("启动守护", "Start watchdog"),
+    "set.wdStopping": ("正在停止守护…", "Stopping watchdog…"),
+    "set.wdStarting": ("正在启动守护…", "Starting watchdog…"),
+    "set.est": ("占用预估", "Footprint estimate"),
+    "set.estSub": ("按当前模型与头寸，实时估算显存、内存与硬盘占用", "Live estimate of VRAM, RAM and disk for the loaded model"),
+    "set.estVram": ("显存", "VRAM"),
+    "set.estRam": ("内存", "RAM"),
+    "set.estDisk": ("硬盘（模型文件）", "Disk (model files)"),
+    "set.estVramHint": ("引擎会按可用显存自己收缩 KV 与上下文；显存小只降速，不否决运行。",
+                        "The engine shrinks KV and context to fit VRAM; less VRAM only lowers speed."),
+    "set.estNone": ("未加载模型，无法预估", "No model loaded — nothing to estimate"),
+    "set.params": ("启动参数与推荐值", "Engine parameters & suggestions"),
+    "set.paramsSub": ("按本机显存 / 内存 / 硬盘现算，可一键写入引擎配置", "Computed from local VRAM / RAM / disk; one click writes the engine config"),
+    "set.reserveVram": ("显存预留", "VRAM reserve"),
+    "set.reserveRam": ("内存预留", "RAM reserve"),
+    "set.resident": ("专家常驻预算", "Resident expert budget"),
+    "set.ctx": ("上下文（max-context）", "Context (max-context)"),
+    "set.mib": ("MiB", "MiB"),
+    "set.gib": ("GiB", "GiB"),
+    "set.rec": ("推荐", "Suggested"),
+    "set.applyRec": ("应用推荐值", "Apply suggestions"),
+    "set.noEngineCfg": ("未找到引擎配置文件，无法写入", "Engine config not found — cannot write"),
+    "set.recApplied": ("已写入引擎配置（重启引擎后生效）", "Written to engine config (takes effect after restart)"),
+    "set.recWhy": ("预留 = 留给桌面与其他程序的余量；预留越多，引擎能用的显存 / 内存越少。",
+                   "Reserve is headroom for the desktop and other apps; more reserve leaves less for the engine."),
+    "set.autoModel": ("启动时自动运行", "Auto-load on start"),
+    "set.autoModelHint": ("启动器连上引擎后自动加载这个模型（仅选已装好的）", "Load this model automatically once the engine is reachable"),
+    "set.autoModelNone": ("不自动", "Off"),
+    "set.autoModelDone": ("已自动加载 {m}", "Loaded {m} automatically"),
+    "set.saved": ("已保存", "Saved"),
+    "set.autostartFail": ("写入开机启动项失败", "Failed to write the startup entry"),
+    "set.wdStopped": ("已停止 {n} 个守护进程", "Stopped {n} watchdog process(es)"),
+    "set.wdNan": ("没有正在运行的守护进程", "No watchdog process is running"),
+    "set.wdNoCmd": ("未配置守护启动命令（watchdog_start_cmd）", "No watchdog start command configured (watchdog_start_cmd)"),
+    "set.note": ("这些设置保存在启动器目录的 basalt-launcher.json（与 ~/.basalt-launcher.json）中。命令行参数与环境变量（如 --upstream、BASALT_*）优先于配置文件。",
+                 "These settings are stored in basalt-launcher.json beside the launcher (or ~/.basalt-launcher.json). Command-line flags and BASALT_* environment variables take precedence."),
+
+    "nav.system": ("系统", "System"),
 
     "ov.decode": ("解码", "Decode"),
     "ov.prefill": ("预填充", "Prefill"),
@@ -1057,6 +1414,10 @@ STR = {
     # 柱子是过去 60 秒的取速率，不标清楚就成了一处自相矛盾。
     "hw.diskRead": ("磁盘读取 {v} MB/s（实时）", "Disk read {v} MB/s (now)"),
     "hw.vramFree": ("空闲显存 {f}", "Free VRAM {f}"),
+    "hw.power60": ("功耗 · 最近 60 秒", "Power · last 60 s"),
+    "hw.temp60": ("温度 · 最近 60 秒", "Temperature · last 60 s"),
+    "hw.mem60": ("显存 · 最近 60 秒", "VRAM · last 60 s"),
+    "hw.miniAvg": ("峰值 {v} · 当前 {c}", "peak {v} · now {c}"),
     "hw.disk60": ("最近 60 秒读取速率", "Read rate, last 60 s"),
     "hw.util60": ("利用率 · 最近 60 秒", "Utilization · last 60 s"),
     # 纵轴自适应时必须把上限写出来，否则"曲线突然变陡"会被误读成负载升高。
@@ -1366,6 +1727,10 @@ class C:
     # 卡片投影：Canvas 不能模糊，用两层极浅的偏移圆角矩形近似
     SH1 = "#E9E9EE"
     SH2 = "#F0F0F4"
+
+
+# 浅色主题快照：夜间主题在它上面替换少量键；回到浅色时用它整体还原。
+_C_LIGHT = dict(C.__dict__)
 
 
 # 间距与圆角（逻辑像素，按 96 dpi 设计）
@@ -4957,7 +5322,7 @@ def bench_row(fid, T):
             "len": sp["len"] if sp else None, "est": T["est"]}
 
 
-TAB_KEYS = ("ov", "slots", "hw", "models", "lib", "svc", "req", "logs", "chat", "bench", "docs", "tools")
+TAB_KEYS = ("ov", "slots", "hw", "models", "lib", "svc", "req", "logs", "chat", "bench", "docs", "tools", "set")
 # 「引擎」页只在能管到引擎进程与配置时出现（引擎在本机，或配置了 engine_cmd / engine_config）
 TAB_ENGINE = "eng"
 TAB_KEYS_ALL = TAB_KEYS[:5] + (TAB_ENGINE,) + TAB_KEYS[5:]
@@ -4967,6 +5332,7 @@ NAV_GROUPS = (
     ("nav.monitor", ("ov", "slots", "hw", "svc")),
     ("nav.engine",  ("eng", "models", "lib")),
     ("nav.tools",   ("req", "logs", "chat", "bench", "docs", "tools")),
+    ("nav.system",  ("set",)),
 )
 
 # 侧栏图标：每个键一组 SVG 风格的路径点（在 20x20 的逻辑坐标里），用 Canvas 画线。
@@ -5323,12 +5689,18 @@ class App:
 
         # 基准
         self.bench = None
+        # 按配置应用主题（首次构建界面之前生效）
+        try:
+            self._apply_theme(self.settings.get("theme") or "light")
+        except Exception:
+            pass
+
         # 配置：来源已在 main() 里解析好；直接构造 App 时（如脚本调用）就地解析
         if settings is None:
             settings, sources = resolve_settings({})
         self.settings = settings
         self.sources = sources or {}
-        self.cfg_path = _CFG_PATH
+        self.cfg_path = _CFG_PATH or CFG_LOCAL
         self.slots = clamp_slots(settings.get("slots"))
         # 滑块上"待应用"的值：用户拖动只改它，点「应用」才写进 self.slots
         self.slots_pending = self.slots
@@ -5592,6 +5964,21 @@ class App:
     def _save(self, patch):
         """把改动写回配置文件（原子写入）。
 
+        目标文件优先用"本次真正读到的那份"；本次没读到任何文件时，
+        写成 CFG_LOCAL（程序目录），而不是 ~/.basalt-launcher.json ——
+        后者往往是旧的残缺文件，一份 {theme,lang} 会把 engine_cwd 等冲掉。
+        """
+        global _CFG
+        if not self.cfg_path:
+            self.cfg_path = CFG_LOCAL
+        cfg = dict(_CFG)
+        cfg.update(patch)
+        ok = save_cfg(cfg, self.cfg_path)
+        return ok
+
+    def _save_old_unused(self, patch):
+        """旧实现保留备查。
+
         关键：写回的是"本次启动时真正读到的那份配置"，不是在用的默认值。
         曾经出现过这样的事故 —— exe 先从 ~/.basalt-launcher.json 读到
         {"slots":3}，用户一切页就 _save({"lang":...})，save_cfg 用
@@ -5802,6 +6189,7 @@ class App:
         "eng": "_page_eng", "req": "_page_req", "logs": "_page_logs",
         "chat": "_page_chat", "bench": "_page_bench", "docs": "_page_docs",
         "tools": "_page_tools",
+        "set": "_page_set",
     }
 
     def _pages(self):
@@ -11001,19 +11389,6 @@ class App:
         self.tool_msg = tk.Label(s3, text="", bg=C.CARD, fg=C.TEXT2, font=F(12), anchor="w")
         self.tool_msg.pack(fill="x", pady=(P(G.S2), 0))
 
-        # 关闭行为：勾过"不再询问"之后，用户要能在这里改回来
-        row = tk.Frame(s3, bg=C.CARD)
-        row.pack(fill="x", pady=(P(G.S3), 0))
-        tk.Label(row, text=tr("tools.closeTitle"), bg=C.CARD, fg=C.TEXT2,
-                 font=F(13)).pack(side="left", padx=(0, P(G.S2)))
-        self.close_seg = Seg(
-            row, [("ask", tr("tools.closeAsk")), ("exit", tr("tools.closeExit")),
-                  ("hide", tr("tools.closeHide"))],
-            value=self.settings.get("close_action") or "ask",
-            cmd=self._set_close_action)
-        self.close_seg.pack(side="left")
-        tk.Label(s3, text=tr("tools.closeHint"), bg=C.CARD, fg=C.TEXT3,
-                 font=F(12), anchor="w").pack(fill="x", pady=(P(G.S2), 0))
 
         # 定价
         s4 = section(tr("tools.pricing"))
@@ -11458,6 +11833,23 @@ class App:
         if detail_changed and self.tab == "req" and self.req_view == "rec":
             self._mon_draw_detail()
 
+        # 自动运行指定模型：连上引擎后若该模型没加载，就发一次 /v1/load。
+        # 只做一次（_auto_tried），避免引擎拒绝时反复重试。
+        try:
+            if got and not getattr(self, "_auto_tried", False):
+                mid = (self.settings.get("auto_model") or "").strip()
+                if mid:
+                    ms = (self.M or {}).get("models") or []
+                    cur = next((m for m in ms if m.get("id") == mid), None)
+                    if cur and (cur.get("status") or {}).get("value") != "loaded":
+                        self._auto_tried = True
+                        self._post_model("v1/load", mid)
+                        self._toast(tr("set.autoModelDone").format(m=mid))
+                    elif cur:
+                        self._auto_tried = True
+        except Exception:
+            pass
+
         if got and not getattr(self, "_prebuilding", False):
             # 预建期间 self.tab 被临时改成了别的页，此时重画会用错的 tab 去
             # 取 draw_ov/draw_slots/draw_hw，等于白画一遍当前页。等预建结束
@@ -11804,6 +12196,365 @@ class App:
             return False                  # 明确写了 unloaded
         # models 还没拉到时才看 live.state；两者都拿不到就是"没有"
         return (live.get("state") or "") in ("ready", "reading", "generating")
+
+
+    # ======================================================================
+    #  设置页：外观 / 窗口与启动 / 服务连接 / 引擎与守护
+    # ======================================================================
+    def _page_set(self):
+        f = self.pages["set"]
+        cv = tk.Canvas(f, bg=C.BG, highlightthickness=0, width=1, height=1)
+        sb = ttk.Scrollbar(f, orient="vertical", command=cv.yview)
+        cv.configure(yscrollcommand=sb.set)
+        cv.pack(side="left", fill="both", expand=True)
+        sb.pack(side="right", fill="y")
+        inner = tk.Frame(cv, bg=C.BG)
+        win = cv.create_window((0, 0), window=inner, anchor="nw")
+        inner.bind("<Configure>", lambda e: cv.configure(scrollregion=cv.bbox("all")))
+        cv.bind("<Configure>", lambda e: cv.itemconfigure(win, width=e.width))
+        cv.bind("<MouseWheel>", lambda e: cv.yview_scroll(-int(e.delta / 40), "units"))
+
+        def section(title, sub=None):
+            box = RCard(inner)
+            box.pack(fill="x", pady=(0, P(G.S3)))
+            tk.Label(box.inner, text=title, bg=C.CARD, fg=C.TEXT, font=F(17, "bold"),
+                     anchor="w").pack(fill="x", pady=(0, P(G.S2)))
+            if sub:
+                tk.Label(box.inner, text=sub, bg=C.CARD, fg=C.TEXT3, font=F(12),
+                         anchor="w", justify="left", wraplength=P(640)).pack(fill="x", pady=(0, P(G.S2)))
+            tk.Frame(box.inner, bg=C.SEP, height=1).pack(fill="x", pady=(0, P(G.S3)))
+            return box.inner
+
+        def row(parent, label, hint=None):
+            """一行设置项：左侧文字，右侧控件容器。"""
+            r = tk.Frame(parent, bg=C.CARD)
+            r.pack(fill="x", pady=(0, P(G.S3)))
+            col = tk.Frame(r, bg=C.CARD)
+            col.pack(side="left", fill="x", expand=True)
+            tk.Label(col, text=label, bg=C.CARD, fg=C.TEXT, font=F(13), anchor="w").pack(anchor="w")
+            if hint:
+                tk.Label(col, text=hint, bg=C.CARD, fg=C.TEXT3, font=F(11),
+                         anchor="w", justify="left", wraplength=P(380)).pack(anchor="w")
+            ctl = tk.Frame(r, bg=C.CARD)
+            ctl.pack(side="right")
+            return r, ctl
+
+        # ---------------- 外观 ----------------
+        s1 = section(tr("set.appearance"), tr("set.appearanceSub"))
+
+        r, ctl = row(s1, tr("set.theme"), tr("set.themeHint"))
+        Seg(ctl, [("theme_light", tr("set.themeLight")),
+                  ("theme_dark", tr("set.themeDark"))],
+            value="theme_" + self._theme(), cmd=self._set_theme, h=30).pack(side="right")
+
+        r, ctl = row(s1, tr("set.lang"), tr("set.langHint"))
+        Seg(ctl, [("lang_zh", tr("set.langZh")),
+                  ("lang_en", tr("set.langEn"))],
+            value="lang_" + LANG, cmd=self._set_lang, h=30).pack(side="right")
+
+        # ---------------- 窗口与启动 ----------------
+        s2 = section(tr("set.window"), tr("set.windowSub"))
+
+        r, ctl = row(s2, tr("set.close"), tr("set.closeHint"))
+        Seg(ctl, [("ask", tr("set.closeAsk")),
+                  ("hide", tr("set.closeHide")),
+                  ("exit", tr("set.closeExit"))],
+            value=(self.settings.get("close_action") or "ask"),
+            cmd=self._set_close_action, h=30).pack(side="right")
+
+        r, ctl = row(s2, tr("set.autostart"), tr("set.autostartHint"))
+        self._sw_auto = tk.BooleanVar(value=bool(self.settings.get("autostart")))
+        Switch(ctl, self._sw_auto,
+               cmd=lambda: self._set_autostart(self._sw_auto.get())).pack(side="right")
+
+        # 自动运行指定模型：下拉列出引擎上报的模型
+        r, ctl = row(s2, tr("set.autoModel"), tr("set.autoModelHint"))
+        _cur = (self.settings.get("auto_model") or "")
+        _opts = [""] + [m.get("id") for m in ((self.M or {}).get("models") or [])
+                        if m.get("id") and m.get("id") != _cur]
+        _shown = _cur or tr("set.autoModelNone")
+        _mb = tk.Menubutton(ctl, text=_shown, bg=C.CARD, fg=C.TEXT, font=F(12),
+                            relief="flat", bd=0, highlightthickness=0,
+                            activebackground=C.FILL, activeforeground=C.TEXT)
+        _menu = tk.Menu(_mb, tearoff=0)
+        _menu.add_command(label=tr("set.autoModelNone"),
+                          command=lambda: self._set_auto_model(""))
+        for _mid in _opts:
+            if _mid:
+                _menu.add_command(label=_mid, command=lambda v=_mid: self._set_auto_model(v))
+        _mb.configure(menu=_menu)
+        _mb.pack(side="right")
+
+        # ---------------- 连接 ----------------
+        s3 = section(tr("set.conn"), tr("set.connSub"))
+        r, ctl = row(s3, tr("set.upstream"), tr("set.upstreamHint"))
+        tk.Label(ctl, text=(self.settings.get("upstream") or "—"), bg=C.CARD, fg=C.TEXT2,
+                 font=F(12, mono=True), anchor="e").pack(side="right")
+        r, ctl = row(s3, tr("set.key"), tr("set.keyHint"))
+        k = (self.settings.get("api_key") or "")
+        shown = (k[:6] + "…" + k[-4:]) if len(k) > 12 else (k or "—")
+        tk.Label(ctl, text=shown, bg=C.CARD, fg=C.TEXT2, font=F(12, mono=True),
+                 anchor="e").pack(side="right")
+        r, ctl = row(s3, tr("set.mode"), None)
+        tk.Label(ctl, text=(tr("set.modeLocal") if self.local else tr("set.modeClient")),
+                 bg=C.CARD, fg=C.TEXT2, font=F(12), anchor="e").pack(side="right")
+
+        # ---------------- 引擎与守护 ----------------
+        s4 = section(tr("set.engine"), tr("set.engineSub"))
+        r, ctl = row(s4, tr("set.wd"), tr("set.wdHint"))
+        wd = _wd_pids()
+        wd_txt = ("%s · PID %d" % (tr("set.wdOk"), wd[0])) if wd else tr("set.wdNa")
+        tk.Label(ctl, text=wd_txt, bg=C.CARD,
+                 fg=(C.GREEN_T if wd else C.TEXT2), font=F(12),
+                 anchor="e").pack(side="right")
+        rr = tk.Frame(s4, bg=C.CARD)
+        rr.pack(fill="x")
+        self.btn(rr, tr("set.wdStop"), self._set_stop_wd, "secondary").pack(side="left")
+        self.btn(rr, tr("set.wdStart"), self._set_start_wd, "secondary").pack(side="left", padx=(P(G.S2), 0))
+
+        # ---------------- 占用预估 ----------------
+        s5 = section(tr("set.est"), tr("set.estSub"))
+        _est = footprint_estimate(getattr(self, "M", None), self.settings)
+        # 引擎还没上报硬件时（刚启动 / 离线），用本机系统接口补齐 ——
+        # 只读缓存，不在这里起 nvidia-smi 子进程。
+        # 只有硬盘一项不算"有预估"：硬盘迟早能算出来，显存 / 内存 才要本机读数补
+        if not _est or not _est.get("vram_total") or not _est.get("ram_total"):
+            try:
+                _lh = local_hw()
+                _m2 = {"hardware": _lh}
+                _est2 = footprint_estimate(_m2, self.settings) or {}
+                if _est2:
+                    _est = _est2
+            except Exception:
+                pass
+        if not _est:
+            tk.Label(s5, text=tr("set.estNone"), bg=C.CARD, fg=C.TEXT3,
+                     font=F(12), anchor="w").pack(fill="x")
+        else:
+            _rows = (("set.estVram", "vram_used", "vram_total", C.GREEN),
+                     ("set.estRam", "ram_used", "ram_total", C.TEAL),
+                     ("set.estDisk", "disk_used", "disk_total", C.ORANGE))
+            for _k, _uk, _tk, _col in _rows:
+                _u = _est.get(_uk) or 0
+                _t = _est.get(_tk) or 0
+                if not _t:
+                    continue
+                rr2, ctl2 = row(s5, tr(_k), None)
+                # 迷你进度条 + 数字
+                _bar = tk.Canvas(ctl2, width=P(160), height=P(10), bg=C.FILL,
+                                 highlightthickness=0, bd=0)
+                _bar.pack(side="right", padx=(P(G.S2), 0))
+                _frac = max(0.0, min(1.0, _u / _t))
+                _bar.create_rectangle(0, 0, P(160) * _frac, P(10), fill=_col, outline="")
+                tk.Label(ctl2, text="%s / %s" % (gib(_u), gib(_t)), bg=C.CARD,
+                         fg=C.TEXT2, font=F(12), anchor="e").pack(side="right")
+            tk.Label(s5, text=tr("set.estVramHint"), bg=C.CARD, fg=C.TEXT3,
+                     font=F(11), anchor="w", justify="left",
+                     wraplength=P(640)).pack(fill="x", pady=(P(G.S1), 0))
+
+        # ---------------- 启动参数与推荐值 ----------------
+        s6 = section(tr("set.params"), tr("set.paramsSub"))
+        _hw = None
+        try:
+            _hw = (getattr(self, "M", None) or {}).get("hardware") or {}
+        except Exception:
+            _hw = None
+        if not (_hw and _hw.get("gpus")):
+            try:
+                _hw = local_hw()
+            except Exception:
+                _hw = {}
+        _rec = recommend_params({"hardware": _hw}, self.settings)
+        _ecfg = None
+        try:
+            _ep = self.eng_cfg_path or (self.settings.get("engine_config") or "")
+            if _ep and os.path.isfile(_ep):
+                with open(_ep, encoding="utf-8") as _f:
+                    _ecfg = json.loads(self._strip_json_comments(_f.read()))
+        except Exception:
+            _ecfg = None
+        _cur_eng = ((_ecfg or {}).get("engine") or {}) if _ecfg else {}
+        _cur_model = {}
+        if _ecfg and _ecfg.get("models"):
+            _cur_model = _ecfg["models"][0]
+        _prow = (("set.reserveVram", _cur_eng.get("vram-reserve-mib"), _rec["vram_reserve_mib"], tr("set.mib")),
+                 ("set.reserveRam", _cur_eng.get("ram-reserve-mib"), _rec["ram_reserve_mib"], tr("set.mib")),
+                 ("set.resident", _cur_eng.get("resident-budget-gib"), _rec["resident_gib"], tr("set.gib")),
+                 ("set.ctx", _cur_model.get("max-context"), _rec["max_context"], ""))
+        for _k, _cur, _rc, _unit in _prow:
+            rr3, ctl3 = row(s6, tr(_k), None)
+            _txt = ("%s  →  %s" % (_cur if _cur is not None else "–", _rc)) + (" " + _unit if _unit else "")
+            tk.Label(ctl3, text=_txt, bg=C.CARD, fg=C.TEXT2, font=F(12, mono=True),
+                     anchor="e").pack(side="right")
+            tk.Label(ctl3, text=tr("set.rec"), bg=C.CARD, fg=C.TEXT3, font=F(11),
+                     anchor="e").pack(side="right", padx=(0, P(G.S2)))
+        _pr = tk.Frame(s6, bg=C.CARD)
+        _pr.pack(fill="x", pady=(P(G.S1), 0))
+        self.btn(_pr, tr("set.applyRec"), lambda: self._apply_rec_params(_rec), "primary").pack(side="left")
+        tk.Label(s6, text=tr("set.recWhy"), bg=C.CARD, fg=C.TEXT3, font=F(11),
+                 anchor="w", justify="left", wraplength=P(640)).pack(fill="x", pady=(P(G.S1), 0))
+
+        # 底部说明
+        tk.Label(inner, text=tr("set.note"), bg=C.BG, fg=C.TEXT3, font=F(11),
+                 anchor="w", justify="left", wraplength=P(680)).pack(fill="x", pady=(0, P(G.S4)))
+
+    # ---- 设置页动作 ----
+    def _theme(self):
+        return self.settings.get("theme") or "light"
+
+    def _rebuild_settings(self):
+        """设置变更后重建页面，让当前页立即生效。"""
+        try:
+            self._built_pages.discard("set")
+            if self.tab == "set":
+                for w in list(self.pages["set"].winfo_children()):
+                    w.destroy()
+        except Exception:
+            pass
+        self.build()
+
+    def _set_theme(self, v):
+        val = "dark" if v == "theme_dark" else "light"
+        self.settings["theme"] = val
+        self._save({"theme": val})
+        self._apply_theme(val)
+        self._rebuild_settings()
+
+    def _apply_theme(self, name):
+        """白天 / 夜间：整体换 C 类颜色表（浅色为源，夜间把背景与文字反转）。
+
+        注意 C.__dict__ 是 mappingproxy（只读视图），不能用 update() 改类属性，
+        必须逐项 setattr。之前写 C.__dict__.update(d) 抛 AttributeError 被
+        except 吞掉，夜间主题等于从未生效过 —— 界面一直是浅色。
+        """
+        try:
+            if name != "dark":
+                for k, v in _C_LIGHT.items():
+                    if not k.startswith("__"):
+                        setattr(C, k, v)
+                return
+            d = dict(_C_LIGHT)
+            d.update({
+                "BG": "#1C1C1E", "CARD": "#2C2C2E", "TEXT": "#F2F2F7",
+                "TEXT2": "#AEAEB2", "TEXT3": "#8E8E93",
+                "SEP": "#3A3A3C", "SEP2": "#48484A",
+                "FILL": "#3A3A3C", "FILL2": "#48484A", "HOVER": "#5A5A5E",
+                "SH1": "#1E1E20", "SH2": "#202022",
+                "BLUE_T": "#5AC8FA", "GREEN_T": "#30D158", "ORANGE_T": "#FF9F0A",
+                "RED_T": "#FF453A", "TEAL_T": "#5AC8FA", "PURPLE_T": "#BF5AF2",
+                "GRAY_T": "#AEAEB2",
+            })
+            for k, v in d.items():
+                if not k.startswith("__"):
+                    setattr(C, k, v)
+        except Exception:
+            pass
+
+    def _set_lang(self, v):
+        self.set_lang("zh" if v == "lang_zh" else "en")
+
+    def _set_autostart(self, on):
+        on = bool(on)
+        self.settings["autostart"] = on
+        self._save({"autostart": on})
+        ok = _autostart_apply(on)
+        self._toast(tr("set.saved") if ok else tr("set.autostartFail"))
+
+    def _set_stop_wd(self):
+        pids = _wd_pids()
+        if not pids:
+            self._toast(tr("set.wdNan"))
+            return
+        done = [p for p in pids if _kill_pid(p)]
+        self._toast(tr("set.wdStopped").format(n=len(done)))
+        self._refresh_set()
+
+    def _wd_default_cmd(self):
+        """没配置 watchdog_start_cmd 时，退回到引擎目录旁的 keep_serve.py。"""
+        cwd = (self.settings.get("engine_cwd") or "").strip()
+        if not cwd:
+            return ""
+        py = os.path.join(cwd, ".venv", "Scripts", "python.exe")
+        if not os.path.isfile(py):
+            py = sys.executable
+        script = os.path.join(cwd, "keep_serve.py")
+        if not os.path.isfile(script):
+            return ""
+        return '"%s" "%s"' % (py, script)
+
+    def _set_start_wd(self):
+        cmd = (self.watchdog_start_cmd or "").strip() or self._wd_default_cmd()
+        if not cmd:
+            self._toast(tr("set.wdNoCmd"))
+            return
+        self._run_cmd_sync(cmd, tr("set.wdStarting"))
+        self.root.after(3000, self._refresh_set)
+
+    def _apply_rec_params(self, rec):
+        """把推荐值写回引擎配置（只动 engine 段与第一个模型的 max-context）。"""
+        ep = self.eng_cfg_path or (self.settings.get("engine_config") or "")
+        if not ep or not os.path.isfile(ep):
+            self._toast(tr("set.noEngineCfg"))
+            return
+        try:
+            with open(ep, encoding="utf-8") as f:
+                cfg = json.loads(self._strip_json_comments(f.read()))
+        except Exception:
+            self._toast(tr("set.noEngineCfg"))
+            return
+        if not isinstance(cfg, dict):
+            self._toast(tr("set.noEngineCfg"))
+            return
+        eng = cfg.setdefault("engine", {})
+        eng["vram-reserve-mib"] = int(rec.get("vram_reserve_mib") or 1024)
+        eng["ram-reserve-mib"] = int(rec.get("ram_reserve_mib") or 4096)
+        eng["resident-budget-gib"] = int(rec.get("resident_gib") or 4)
+        ms = cfg.get("models") or []
+        if ms and isinstance(ms[0], dict):
+            ms[0]["max-context"] = int(rec.get("max_context") or 524288)
+        try:
+            with open(ep + ".bak", "wb") as g:
+                with open(ep, "rb") as f:
+                    g.write(f.read())
+            tmp = ep + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(cfg, f, ensure_ascii=False, indent=2)
+            os.replace(tmp, ep)
+            self.eng_cfg = cfg
+            self._toast(tr("set.recApplied"))
+        except Exception as e:
+            self._toast(str(e))
+        self._refresh_set()
+
+    def _set_auto_model(self, mid):
+        mid = (mid or "").strip()
+        self.settings["auto_model"] = mid
+        self._save({"auto_model": mid})
+        self._toast(tr("set.saved"))
+        self._refresh_set()
+
+    def _refresh_set(self):
+        """只重建设置页内容，保留滚动位置。"""
+        try:
+            if self.tab != "set":
+                return
+            self._built_pages.discard("set")
+            for w in list(self.pages["set"].winfo_children()):
+                w.destroy()
+            self._ensure_page("set")
+            self.pages["set"].lift()
+        except Exception:
+            pass
+
+    def _toast(self, msg, ms=2200):
+        """轻提示：底部浮一层，2 秒后自动消失。"""
+        try:
+            lab = tk.Label(self.root, text=msg, bg=C.FILL, fg=C.TEXT, font=F(12),
+                           padx=P(14), pady=P(8))
+            lab.place(relx=0.5, rely=1.0, anchor="s", y=-P(24))
+            self.root.after(ms, lab.destroy)
+        except Exception:
+            pass
 
     def redraw(self, force=False):
         now = time.time()
@@ -12742,7 +13493,7 @@ class App:
             # 叠上卡内边距就是 32px 的空带。改成 226 恰好贴着内容收边。
             hist = next((x for x in ghist if x.get("index") == g.get("index")), None)
             _drew_spark = bool(hist and hist.get("util"))
-            HG = 58 + (226 if _drew_spark else 110) + G.PAD
+            HG = 58 + (226 + (62 + 14) if _drew_spark else 110) + G.PAD
             card(cv, 0, y, W, HG, title, right=right)
             y0 = y + 58
 
@@ -12835,19 +13586,30 @@ class App:
                                anchor="w", font=F(12), fill=C.TEXT2)
 
             hist = next((x for x in ghist if x.get("index") == g.get("index")), None)
-            if hist and hist.get("util"):
-                _u = hist["util"] or []
-                # 固定 ymax=100 会把闲置期的曲线压成一条贴底直线：本机 utilization
-                # 常在 3~14% 波动，按 0–100 画出来肉眼就是"平的"，用户以为没数据。
-                # 峰值明显低于 100 时改用自适应上限（峰值上浮 15%，至少 20），
-                # 并把实际峰值写在标签里，避免纵轴被悄悄改过还不自知。
-                _peak = max([v for v in _u if v is not None] or [0])
-                _ymax = 100 if _peak > 60 else max(20, _peak * 1.15)
-                cv.create_text(P_, y0 + 172, anchor="w", font=F(12), fill=C.TEXT3,
-                               text=tr("hw.util60") +
-                               ("" if _peak > 60 else
-                                tr("hw.utilPeak", v=int(_peak), m=int(_ymax))))
-                sparkline(cv, P_, y0 + 184, W - 2 * P_, 42, _u, C.BLUE, ymax=_ymax)
+            _lines = []
+            if hist:
+                _lines = [(tr("hw.util60"), hist.get("util"), C.BLUE, 100.0, "%"),
+                          (tr("hw.power60"), hist.get("power"), C.ORANGE, None, " W"),
+                          (tr("hw.temp60"), hist.get("temp"), C.RED, None, "°C"),
+                          (tr("hw.mem60"), hist.get("mem_used"), C.GREEN, None, None)]
+                _lines = [x for x in _lines if x[1] and len(x[1]) >= 2]
+            if _lines:
+                _lw = (W - 2 * P_ - G.GAP) / 2
+                _lh = 62
+                for _i, (_lbl, _dat, _col, _ym, _unit) in enumerate(_lines):
+                    _lx = P_ + (_i % 2) * (_lw + G.GAP)
+                    _ly = y0 + 172 + (_i // 2) * (_lh + 14)
+                    _vals = [v for v in _dat if v is not None]
+                    _peak = max(_vals) if _vals else 0.0
+                    _cur = _vals[-1] if _vals else 0.0
+                    if _ym is None:
+                        _ym = max(1.0, _peak * 1.15)
+                    cv.create_text(_lx, _ly, anchor="w", font=F(12), fill=C.TEXT3, text=_lbl)
+                    cv.create_text(_lx + _lw, _ly, anchor="e", font=F(12), fill=C.TEXT2,
+                                   text=tr("hw.miniAvg",
+                                           v=(num(_peak, 0) + _unit) if _unit else gib(_peak),
+                                           c=(num(_cur, 0) + _unit) if _unit else gib(_cur)))
+                    sparkline(cv, _lx, _ly + 12, _lw, 40, _dat, _col, ymax=_ym)
             y += HG + G.GAP
 
         if not gpus:

@@ -52,13 +52,13 @@ The interface is in English by default. The language switch at the top of the wi
 
 ## Pages
 
-Thirteen pages in total; the **Engine** page is hidden in client mode.
+Fourteen pages in total; the **Engine** page is hidden in client mode.
 
 | Page | Contents |
 |---|---|
 | Overview | Run state, throughput trends, expert placement across VRAM and RAM, engine parameters |
 | Slots | Per-slot context usage, expert lookups, draft acceptance, first-token latency |
-| Hardware | GPUs, VRAM composition, PCIe traffic, CPU and memory, disk reads |
+| Hardware | GPUs, VRAM composition, PCIe traffic, CPU and memory, disk reads; four 60-second mini charts (utilization, power, temperature, VRAM) |
 | Models / Library | Load, unload and switch models; available models and download commands |
 | Service | Service state, today's request statistics, endpoint addresses for OpenAI, Anthropic and Responses |
 | Requests | Request records and live metrics |
@@ -68,8 +68,9 @@ Thirteen pages in total; the **Engine** page is hidden in client mode.
 | Docs | Search and read the engine's bundled documentation |
 | Tools | Tokenizer, endpoint inspector, diagnostics export |
 | Engine | Server mode only: process and watchdog state, configuration editing, model files |
+| Settings | Appearance (light/dark), language, window-close behaviour, start with Windows, auto-load model, connection summary, watchdog controls, footprint estimate, engine parameter suggestions |
 
-Closing the window can either stop the engine or leave it running.
+Closing the window can either stop the engine or leave it running; the behaviour is chosen on the **Settings** page.
 
 ## License
 
