@@ -47,7 +47,7 @@ def tk_plan(model_path, opts=None):
 # 版本号的唯一来源。
 # basalt-gui.spec 会从这个变量读出来注入 exe 的文件属性（右键 → 属性 → 详细信息），
 # 界面顶栏也显示它。改版本只改这一处，别在别处再写死一个字符串。
-APP_VERSION = "1.1.8"
+APP_VERSION = "1.1.9"
 
 # PyInstaller 打包后 Tcl/Tk 脚本库被放到 _tcl_data / _tk_data，需在导入 tkinter 前指路
 if getattr(sys, "frozen", False):
@@ -66,6 +66,12 @@ import tkinter.messagebox as mb
 
 
 # ---------------------------------------------------------------- DPI
+# 后台→主线程回调队列：一次最多抽这么多条。条目里可能含「后台刚算完、要交主
+# 线程的概览绘制帧」（那一刻画布还没重建，约 1.5ms 铺置），一帧几千个 item 都
+# 是随后 _ov_pump 分帧贴的，不占这个数；这里只是防止某一轮把主线程拖住。
+_DRAIN_BATCH = 256
+
+
 def _enable_dpi_awareness():
     """声明 Per-Monitor DPI Aware。
 
@@ -89,11 +95,56 @@ def _enable_dpi_awareness():
 _enable_dpi_awareness()
 
 S = 1.0   # 逻辑像素（按 96 dpi 设计）→ 物理像素的系数，main() 里按实际 DPI 赋值
+UI_SCALE = 1.0   # 用户在设置里选的额外放大倍数（1.0 = 跟随系统）
 
 
 def P(v):
     """逻辑像素 → 物理像素整数。"""
     return int(round(v * S))
+
+
+def _dpi_of_window(hwnd):
+    """窗口当前所在显示器的 DPI。取不到返回 96。
+
+    进程声明了 Per-Monitor DPI Aware 后，winfo_fpixels("1i") 只反映**主屏**，
+    窗口拖到另一块屏上不会变；而 16 寸 2K 这类高密度屏往往就是副屏。
+    GetDpiForWindow（Win10 1607+）按窗口实际所在的显示器给值，才是准的。
+    """
+    try:
+        u32 = ctypes.windll.user32
+        u32.GetDpiForWindow.argtypes = [ctypes.c_void_p]
+        u32.GetDpiForWindow.restype = ctypes.c_uint
+        d = int(u32.GetDpiForWindow(hwnd) or 0)
+        if d > 0:
+            return d
+    except Exception:
+        pass
+    return 96
+
+
+def apply_ui_scale(root, extra=1.0):
+    """按"窗口所在显示器的 DPI × 用户放大倍数"重算 S 与 Tk 字号缩放。
+
+    字体走的是 pt（见 F()），pt → px 由 tk scaling 决定；几何走 P() = v × S。
+    两者必须同步：scaling = dpi/72、S = dpi/96 时，13px 的字正好画成 13×S 物理像素，
+    版式才不会"字大了框没大"或反过来。extra 是用户在设置里选的额外倍数。
+    """
+    global S, UI_SCALE
+    UI_SCALE = float(extra or 1.0)
+    try:
+        hwnd = ctypes.windll.user32.GetAncestor(root.winfo_id(), 2)
+        dpi = _dpi_of_window(hwnd)
+    except Exception:
+        dpi = 96
+    if dpi <= 0:
+        dpi = 96
+    S = max(0.75, (dpi / 96.0) * UI_SCALE)
+    try:
+        # 让 pt 字号与 S 同比例：13px 设计字号 → 13×S 物理像素
+        root.tk.call("tk", "scaling", (dpi / 72.0) * UI_SCALE)
+    except Exception:
+        pass
+    return S
 
 
 # 滚动容器内层相对画布右侧留出的空隙（逻辑像素）。
@@ -143,10 +194,14 @@ DEFAULTS = {
     "close_action": "ask",
     # ---- 设置页（外观 / 窗口与启动）----
     "theme": "light",                 # light | dark
+    # 界面缩放倍数。1.0 = 完全跟随系统 DPI；>1 额外放大（高密度屏上系统
+    # 缩放设为 100% 时字会偏小，可在这里补回来）。
+    "ui_scale": 1.0,
     "autostart": False,               # 开机自启（写入 HKCU Run）
     "auto_model": "",                 # 开机自启后自动运行的模型（别名），留空不自动
 }
 ENV_KEYS = {
+    "ui_scale": "BASALT_UI_SCALE",
     "upstream": "BASALT_UPSTREAM",
     "api_key": "BASALT_API_KEY",
     "lang": "BASALT_LANG",
@@ -512,6 +567,10 @@ def resolve_settings(cli, config_path=None):
         out["close_action"] = "ask"
     if out.get("theme") not in ("light", "dark"):
         out["theme"] = "light"
+    try:
+        out["ui_scale"] = max(0.75, min(3.0, float(out.get("ui_scale") or 1.0)))
+    except (TypeError, ValueError):
+        out["ui_scale"] = 1.0
     if not isinstance(out.get("models"), list):
         out["models"] = []
     return out, src
@@ -1020,6 +1079,10 @@ STR = {
     "set.langZh": ("中文", "中文"),
     "set.langEn": ("English", "English"),
     "set.window": ("窗口与启动", "Window & startup"),
+    "set.scale": ("界面缩放", "Interface scale"),
+    "set.scaleHint": ("默认跟随系统缩放。字体偏小时可在此额外放大，立即生效。",
+                      "Follows the system scale by default. Increase it if text looks too small; applies immediately."),
+    "set.scaleAuto": ("跟随系统", "Follow system"),
     "set.windowSub": ("关闭窗口时的行为与开机自启。", "What closing the window does, and starting with Windows."),
     "set.close": ("关闭窗口时", "When closing the window"),
     "set.closeHint": ("决定关掉窗口后引擎是否继续运行", "Whether the engine keeps running after the window closes"),
@@ -3075,45 +3138,101 @@ def engine_latest_version(timeout=6):
     实测就出现过版本查不到、下载按钮点了没反应。github.com/releases/latest
     是 302 跳转，Location 里直接带着 tag，不占 API 配额，作为降级通道正合适。
     """
-    url = f"https://api.github.com/repos/{ENGINE_REPO}/releases/latest"
-    req = urllib.request.Request(url, headers={
-        "Accept": "application/vnd.github+json",
-        "User-Agent": "basalt-launcher/" + APP_VERSION,
-    })
-    try:
-        with _gh_opener().open(req, timeout=timeout) as r:
-            d = json.loads(r.read().decode("utf-8", "replace"))
+    d = _gh_api_latest(timeout=timeout)
+    if d:
         tag = (d.get("tag_name") or "").strip()
         if tag:
             return tag, d.get("published_at")
-    except Exception:
-        pass
-
     # 降级：/releases/latest 会 302 到 /releases/tag/vX.Y.Z，tag 就在 Location 里。
-    # **不能让它跟随跳转**：跟随会再发一次请求，实测那一次会超时；而我们要的
-    # 信息在第一个响应的头里已经有了。用不跟随的 handler 直接读 Location。
-    try:
+    tag = _gh_latest_tag_via_redirect(timeout=timeout)
+    return (tag, None) if tag else (None, None)
+
+
+def _gh_hosts():
+    """GitHub 相关域名按「镜像优先」排列。
+
+    本机实测：直连 github.com / api.github.com 时通时断，断的时候一次请求
+    要等满整个超时才报错（几十秒），而 gh-proxy.com 一直稳定。所以先把官方
+    域名改走镜像，镜像全失败再试直连 —— 与 download_engine 的 DL_MIRRORS
+    是同一个优先级顺序，只是列表放前面，保证「检测更新」不会被直连卡死。
+    """
+    return [
+        ("https://api.github.com/", "https://gh-proxy.com/https://api.github.com/"),
+        ("https://github.com/", "https://gh-proxy.com/https://github.com/"),
+        ("https://gh-proxy.com/", "https://gh-proxy.com/"),
+        ("https://api.github.com/", "https://api.github.com/"),
+        ("https://github.com/", "https://github.com/"),
+    ]
+
+
+def _mirror(url, hosts=None):
+    """把 github 域名换成镜像；其余域名原样返回。"""
+    for src, dst in (hosts or _gh_hosts()):
+        if url.startswith(src):
+            if dst != src:
+                return dst + url[len(src):]
+            return url
+    return url
+
+
+def _http_get(url, timeout=8, headers=None, method="GET", no_redirect=False):
+    """直连（绕过系统代理）的一次 HTTP 请求，返回 (status, headers, body)。
+
+    不走 _gh_opener：镜像和官方域名要分开重试，每次都是一个独立请求。
+    失败返回 (0, {}, b"")，不抛异常 —— 调用方按顺序换下一个地址。
+    """
+    handlers = [urllib.request.ProxyHandler({})]
+    if no_redirect:
         class _NoRedirect(urllib.request.HTTPRedirectHandler):
             def redirect_request(self, req, fp, code, msg, headers, newurl):
                 return None
-
-        req = urllib.request.Request(ENGINE_RELEASES_PAGE, method="HEAD", headers={
-            "User-Agent": "basalt-launcher/" + APP_VERSION,
-        })
-        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}),
-                                             _NoRedirect())
+        handlers.append(_NoRedirect())
+    opener = urllib.request.build_opener(*handlers)
+    req = urllib.request.Request(url, method=method, headers=dict(
+        {"User-Agent": "basalt-launcher/" + APP_VERSION}, **(headers or {})))
+    try:
+        with opener.open(req, timeout=timeout) as r:
+            body = b"" if method == "HEAD" else r.read()
+            return int(getattr(r, "status", 200) or 200), dict(r.headers.items()), body
+    except urllib.error.HTTPError as e:
         try:
-            with opener.open(req, timeout=timeout) as r:
-                loc = r.headers.get("Location") or r.geturl() or ""
-        except urllib.error.HTTPError as e:
-            # 302/301 被禁止跟随时会走到这里，Location 就在异常的头里
-            loc = e.headers.get("Location") or ""
+            body = b"" if method == "HEAD" else (e.read() or b"")
+        except Exception:
+            body = b""
+        return int(e.code), dict((e.headers or {}).items()), body
+    except Exception:
+        return 0, {}, b""
+
+
+def _gh_api_latest(timeout=8):
+    """拉上游最新 release 的 API 数据：先镜像，再直连。成功返回 dict，否则 None。"""
+    url = f"https://api.github.com/repos/{ENGINE_REPO}/releases/latest"
+    for u in (_mirror(url), url):
+        st, _, body = _http_get(u, timeout=timeout, headers={
+            "Accept": "application/vnd.github+json"})
+        if st == 200 and body:
+            try:
+                d = json.loads(body.decode("utf-8", "replace"))
+                if isinstance(d, dict) and (d.get("tag_name") or ""):
+                    return d
+            except Exception:
+                pass
+    return None
+
+
+def _gh_latest_tag_via_redirect(timeout=8):
+    """/releases/latest 的 302 Location 里带 tag。先镜像后直连。"""
+    for u in (_mirror(ENGINE_RELEASES_PAGE), ENGINE_RELEASES_PAGE):
+        st, hd, _ = _http_get(u, timeout=timeout, method="HEAD", no_redirect=True)
+        loc = ""
+        for k, v in hd.items():
+            if k.lower() == "location":
+                loc = v
+                break
         m = re.search(r"/releases/tag/([^/?#]+)", loc or "")
         if m:
-            return m.group(1), None
-    except Exception:
-        pass
-    return None, None
+            return m.group(1)
+    return None
 
 
 def _gh_opener():
@@ -3125,6 +3244,55 @@ def _gh_opener():
     return urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
+def _release_page_fallback(out, timeout=8):
+    """API 不可用（限流 403、断网）时，从 GitHub 页面片段补齐字段。
+
+    github.com/<repo>/releases/expanded_assets/<tag> 是 release 页面内嵌的
+    资源清单 fragment：只给文件名与体积，不占 API 配额、不需要令牌。发布日期
+    与更新正文这个页面拿不到，保持为空 —— 预览页会如实显示「未知」。
+    镜像优先、直连兜底，与其余 GitHub 请求同一顺序。
+    """
+    try:
+        tag = (out.get("tag") or "").strip()
+        if not tag:
+            tag = _gh_latest_tag_via_redirect(timeout=timeout) or ""
+            if not tag:
+                return
+            out["tag"] = tag
+        frag = f"https://github.com/{ENGINE_REPO}/releases/expanded_assets/{tag}"
+        html = ""
+        for u in (_mirror(frag), frag):
+            st, _, body = _http_get(u, timeout=timeout, headers={"Accept": "text/html"})
+            if st == 200 and body:
+                html = body.decode("utf-8", "replace")
+                break
+        if not html:
+            return
+        want = ENGINE_ASSET.format(v=tag.lstrip("v")).lower()
+        pick = None
+        for m in re.finditer(r'href="([^"]*/releases/download/([^"/]+)/([^"]+))"', html):
+            nm = m.group(3).split("?", 1)[0]
+            nl = nm.lower()
+            score = 2 if nl == want else (1 if ("windows" in nl and "x64" in nl
+                                                and nl.endswith(".zip")) else 0)
+            if score and (pick is None or score > pick[0]):
+                pick = (score, m.start(), nm)
+        if pick is None:
+            return
+        out["asset_name"] = pick[2]
+        # 体积：同一 fragment 里每个条目后面跟着 "92.4 MB" / "1.06 KB" 这样的文字，
+        # 取该条目锚点之后、下一个锚点之前的第一个体积。
+        pos = pick[1]
+        nxt = html.find('href="', html.find('</a>', pos) + 4) if html.find('</a>', pos) > 0 else -1
+        chunk = html[pos: nxt if nxt > pos else pos + 6000]
+        mm = re.search(r"(\d+(?:\.\d+)?)\s*(B|KB|MB|GB)\b", chunk)
+        if mm:
+            unit = {"B": 1, "KB": 1024, "MB": 1048576, "GB": 1073741824}[mm.group(2)]
+            out["asset_size"] = int(float(mm.group(1)) * unit)
+    except Exception:
+        pass
+
+
 def engine_release_info(timeout=8):
     """上游最新 release 的完整信息，供「更新预览」使用。
 
@@ -3134,45 +3302,42 @@ def engine_release_info(timeout=8):
     """
     out = {"tag": None, "published": None, "body": "", "asset_name": "",
            "asset_size": 0, "url": ENGINE_RELEASES_PAGE}
-    url = f"https://api.github.com/repos/{ENGINE_REPO}/releases/latest"
-    req = urllib.request.Request(url, headers={
-        "Accept": "application/vnd.github+json",
-        "User-Agent": "basalt-launcher/" + APP_VERSION,
-    })
+    d = _gh_api_latest(timeout=timeout)
     try:
-        with _gh_opener().open(req, timeout=timeout) as r:
-            d = json.loads(r.read().decode("utf-8", "replace"))
-        tag = (d.get("tag_name") or "").strip()
-        if tag:
-            out["tag"] = tag
-            out["published"] = d.get("published_at")
-            out["body"] = d.get("body") or ""
-            out["url"] = d.get("html_url") or out["url"]
-            v = tag.lstrip("v")
-            want = ENGINE_ASSET.format(v=v)
-            assets = d.get("assets") or []
-            # 必须精确匹配本机架构的包：上游同时发 x64 / arm64，
-            # 模糊匹配 "windows+zip" 会拿到 arm64，预览体积与真实下载对不上。
-            pick = None
-            for a in assets:
-                if (a.get("name") or "") == want:
-                    pick = a
-                    break
-            if pick is None:
-                arch = "arm64" if os.environ.get("PROCESSOR_ARCHITECTURE", "").lower() in ("arm64", "aarch64") else "x64"
+        if d:
+            tag = (d.get("tag_name") or "").strip()
+            if tag:
+                out["tag"] = tag
+                out["published"] = d.get("published_at")
+                out["body"] = d.get("body") or ""
+                out["url"] = d.get("html_url") or out["url"]
+                v = tag.lstrip("v")
+                want = ENGINE_ASSET.format(v=v)
+                assets = d.get("assets") or []
+                # 必须精确匹配本机架构的包：上游同时发 x64 / arm64，
+                # 模糊匹配 "windows+zip" 会拿到 arm64，预览体积与真实下载对不上。
+                pick = None
                 for a in assets:
-                    nm = (a.get("name") or "").lower()
-                    if "windows" in nm and arch in nm and nm.endswith(".zip"):
+                    if (a.get("name") or "") == want:
                         pick = a
                         break
-            if pick is not None:
-                out["asset_name"] = pick.get("name") or ""
-                out["asset_size"] = int(pick.get("size") or 0)
-            return out
+                if pick is None:
+                    arch = "arm64" if os.environ.get("PROCESSOR_ARCHITECTURE", "").lower() in ("arm64", "aarch64") else "x64"
+                    for a in assets:
+                        nm = (a.get("name") or "").lower()
+                        if "windows" in nm and arch in nm and nm.endswith(".zip"):
+                            pick = a
+                            break
+                if pick is not None:
+                    out["asset_name"] = pick.get("name") or ""
+                    out["asset_size"] = int(pick.get("size") or 0)
+                return out
     except Exception:
         pass
-    tag, _ = engine_latest_version(timeout=timeout)
-    out["tag"] = tag
+    _release_page_fallback(out, timeout)
+    if not out.get("tag"):
+        tag, _ = engine_latest_version(timeout=timeout)
+        out["tag"] = tag
     return out
 
 
@@ -3256,6 +3421,46 @@ def state_reading(live):
     return live.get("state") == "reading"
 
 
+# ---------------------------------------------------------------- 后台解释器
+# 概览页一帧要建约 570 个六边形 + 几十段文字。Tk 画布不是 GPU 加速的，
+# 这些全都进 Tk 的 canvas item 表，主线程上跑一次就是 150~300 ms；窗口
+# 失焦后系统的定时器/After 消息会被降频，重绘一旦撞在一起就会长时间不
+# 返回（用户看到的是「放着不动一会儿就卡、半边黑、未响应」）。
+# Tkinter 每个线程有独立的 Tcl 解释器：把「画」整个搬到后台线程的解释
+# 器里（常驻一个，懒创建），它只负责算出 item 记录，真正贴到真画布上仍
+# 然在主线程做（贴图必须碰主线程的 Tk），但 570 次 create_polygon 的
+# 解析与排队都在后台，不再和窗口消息抢同一把锁。
+class _BgCanvas:
+    def __init__(self, cv):
+        self.cv = cv
+
+
+_BG = {"root": None, "lock": threading.Lock(), "ok": False}
+
+
+def _bg_init():
+    """后台线程自己的 Tk 根。失败返回 None（调用方退化为同步绘制）。"""
+    if _BG["ok"]:
+        return _BG["root"]
+    try:
+        r = tk.Tk()
+        r.withdraw()
+        _BG["root"] = r
+        _BG["ok"] = True
+        return r
+    except Exception:
+        return None
+
+
+class _RecCanvas:
+    """影子画布：所有 create_* 只记录参数，不碰 Tk（跑在后台线程）。
+
+    主线程拿 ops 序列在真画布上重放（见 App._ov_replay）。
+    """
+    def __init__(self):
+        self.ops = []
+
+
 # ---------------------------------------------------------------- 缩放画布
 class SC:
     """Canvas 包装：所有坐标按 96 dpi 的逻辑像素书写，内部乘以 S。
@@ -3263,8 +3468,12 @@ class SC:
     字体用 point，tk 会随 DPI 自动放大；只有几何量需要手动缩放。
     """
 
-    def __init__(self, cv):
+    def __init__(self, cv, record=False):
         self.cv = cv
+        # record=True：不真的动 Tk，只把每次 create_*/configure 的参数记进
+        # self.ops（后台线程用它画「影子画布」，主线程把 ops 贴到真画布上）。
+        self.record = bool(record)
+        self.ops = []
 
     @staticmethod
     def _kw(kw):
@@ -3273,36 +3482,65 @@ class SC:
         return kw
 
     def create_rectangle(self, x1, y1, x2, y2, **kw):
+        if self.record:
+            self.ops.append(("create_rectangle", (x1 * S, y1 * S, x2 * S, y2 * S), self._kw(kw)))
+            return 0
         return self.cv.create_rectangle(x1 * S, y1 * S, x2 * S, y2 * S, **self._kw(kw))
 
     def create_oval(self, x1, y1, x2, y2, **kw):
+        if self.record:
+            self.ops.append(("create_oval", (x1 * S, y1 * S, x2 * S, y2 * S), self._kw(kw)))
+            return 0
         return self.cv.create_oval(x1 * S, y1 * S, x2 * S, y2 * S, **self._kw(kw))
 
     def create_arc(self, x1, y1, x2, y2, **kw):
+        if self.record:
+            self.ops.append(("create_arc", (x1 * S, y1 * S, x2 * S, y2 * S), self._kw(kw)))
+            return 0
         return self.cv.create_arc(x1 * S, y1 * S, x2 * S, y2 * S, **self._kw(kw))
 
     def create_line(self, *coords, **kw):
-        pts = []
-        for v in coordinates_flatten(coords):
-            pts.append(v * S)
+        pts = tuple(v * S for v in coordinates_flatten(coords))
+        if self.record:
+            self.ops.append(("create_line", pts, self._kw(kw)))
+            return 0
         return self.cv.create_line(*pts, **self._kw(kw))
 
     def create_polygon(self, *coordinates, **kw):
-        pts = [v * S for v in coordinates_flatten(coordinates)]
+        pts = tuple(v * S for v in coordinates_flatten(coordinates))
+        if self.record:
+            self.ops.append(("create_polygon", pts, kw))
+            return 0
         return self.cv.create_polygon(*pts, **kw)
 
     def create_text(self, x, y, **kw):
+        if self.record:
+            self.ops.append(("create_text", (x * S, y * S), kw))
+            return 0
         return self.cv.create_text(x * S, y * S, **kw)
 
     def create_image(self, x, y, **kw):
+        if self.record:
+            im = kw.get("image")
+            pil = getattr(im, "_pil", None)
+            if pil is not None:
+                kw = dict(kw)
+                kw["image"] = (pil, getattr(im, "_key", None))   # (PIL 母图, 缓存键)
+            self.ops.append(("create_image", (x * S, y * S), kw))
+            return 0
         return self.cv.create_image(x * S, y * S, **kw)
 
     def delete(self, *a):
+        if self.record:
+            return 0
         return self.cv.delete(*a)
 
     def configure(self, **kw):
         if "scrollregion" in kw and kw["scrollregion"]:
             kw["scrollregion"] = tuple(v * S for v in kw["scrollregion"])
+        if self.record:
+            self.ops.append(("configure", (), kw))
+            return None
         r = self.cv.configure(**kw)
         if "scrollregion" in kw:
             # 内容比视口矮时，Tk 仍允许把视口滑到负坐标（上面一片空白）。
@@ -3369,22 +3607,45 @@ def _aa_photo(key, wpx, hpx, painter):
     首绘 13 张卡片时差出 100 ms 以上。圆角边缘在 4× 采样下，BOX 与 LANCZOS
     的差别只在斜边灰度过渡上，肉眼不可辨；小图标仍用 LANCZOS 保质量。
     """
+    if threading.current_thread() is not threading.main_thread():
+        # 后台线程（影子画布）：不碰 Tk，返回带 _pil 的占位对象让 create_image
+        # 在 record 分支记下 PIL 母图；主线程贴图时再创建 PhotoImage。
+        im = Image.new("RGBA", (max(1, wpx * AA_SS), max(1, hpx * AA_SS)), (0, 0, 0, 0))
+        painter(ImageDraw.Draw(im), AA_SS)
+        filt = Image.BOX if (wpx >= 80 and hpx >= 16) else Image.LANCZOS
+        class _P:
+            _pil = im.resize((max(1, wpx), max(1, hpx)), filt)
+            _key = key
+        return _P()
     ph = _AA_CACHE.get(key)
-    if ph is not None:
+    if ph is not None and getattr(ph, "_pil", None) is not None:
         return ph
     im = Image.new("RGBA", (max(1, wpx * AA_SS), max(1, hpx * AA_SS)), (0, 0, 0, 0))
     painter(ImageDraw.Draw(im), AA_SS)
     # 4× 超采样下 BOX 只是把 4×4 块取平均，对圆角这种低频边缘足够；
     # 实测首绘 13 张卡片从 370 ms 降到 177 ms，小图标视觉无差别。
     filt = Image.BOX if (wpx >= 80 and hpx >= 16) else Image.LANCZOS
-    ph = ImageTk.PhotoImage(im.resize((max(1, wpx), max(1, hpx)), filt))
-    _AA_CACHE[key] = ph
-    _AA_ORDER.append(key)
-    if len(_AA_ORDER) > _AA_MAX:
-        _AA_CACHE.pop(_AA_ORDER.pop(0), None)
+    pil = im.resize((max(1, wpx), max(1, hpx)), filt)
+    ph = ImageTk.PhotoImage(pil)
+    try:
+        ph._pil = pil          # 母图：后台线程（影子画布）只拿它，不碰 Tk
+    except Exception:
+        pass
+    # 只让主线程写 Tk 贴图缓存；后台线程只做 PIL 缩放，不污染 _AA_CACHE
+    if threading.current_thread() is threading.main_thread():
+        _AA_CACHE[key] = ph
+        _AA_ORDER.append(key)
+        if len(_AA_ORDER) > _AA_MAX:
+            _AA_CACHE.pop(_AA_ORDER.pop(0), None)
     return ph
 
 
+def _aa_pil(key, wpx, hpx, painter):
+    """后台线程用：只做 PIL 缩放，返回 PIL.Image（不创建任何 Tk 对象）。"""
+    im = Image.new("RGBA", (max(1, wpx * AA_SS), max(1, hpx * AA_SS)), (0, 0, 0, 0))
+    painter(ImageDraw.Draw(im), AA_SS)
+    filt = Image.BOX if (wpx >= 80 and hpx >= 16) else Image.LANCZOS
+    return im.resize((max(1, wpx), max(1, hpx)), filt), key
 def aa_rrect(cv, x, y, w, h, r, fill=None, outline=None, ow=1):
     """抗锯齿圆角矩形（可只描边）。坐标与尺寸为逻辑像素。
 
@@ -3856,8 +4117,45 @@ def _bg_of(parent):
 _FONT_CACHE = {}
 
 
+def _bg_text_w(text, font):
+    """后台线程（影子画布）用的文本宽度估算：不碰 Tk。
+
+    后台线程没有 Tcl 解释器，tkfont.Font 会抛 RuntimeError。这里按字体
+    族 + 字号 + 字重用比例系数估宽，只用于 big()/fit_text() 的降字号与截断
+    决策；主线程真画时仍用 Tk 实测宽度。
+    """
+    fam, pt, weight = (list(font) + [None, None, None])[:3] if isinstance(font, (list, tuple)) else (str(font), 10, "normal")
+    try:
+        pt = float(pt)
+    except Exception:
+        pt = 10.0
+    px = max(6.0, pt * 1.333)
+    bold = str(weight).lower() == "bold"
+    mono = "mono" in str(fam).lower() or "consol" in str(fam).lower()
+    w = 0.0
+    for ch in str(text):
+        o = ord(ch)
+        if o > 0x2E80:              # 中日韩全角
+            w += 1.0
+        elif ch in "il.,:;'|!":
+            w += 0.28
+        elif ch in "mwMW":
+            w += 0.85
+        elif ch == " ":
+            w += 0.30
+        else:
+            w += 0.55
+    if bold:
+        w *= 1.07
+    if mono:
+        w = w * 0.6 + 0.6 * len(str(text)) * 0.0 + 0.6 * 0
+    return w * px
+
+
 def _text_w(text, font):
-    key = tuple(font)
+    key = tuple(font) if isinstance(font, (list, tuple)) else (font,)
+    if threading.current_thread() is not threading.main_thread():
+        return _bg_text_w(text, font)
     f = _FONT_CACHE.get(key)
     if f is None:
         f = tkfont.Font(font=font)
@@ -5502,7 +5800,10 @@ class TrayIcon:
         u32.PostMessageW.argtypes = [wt.HWND, ctypes.c_uint,
                                      wt.WPARAM, wt.LPARAM]
 
-        # 图标：优先用主窗口当前的图标（exe 里已嵌入），取不到就退回资源 1
+        # 图标三级取用，全部取不到才退回系统通用图标：
+        #   1) 主窗口 WM_GETICON（窗口设过图标时最省事）
+        #   2) 直接从 basalt.ico 读 32px（主窗口没设上时托盘仍是我们的 logo）
+        #   3) IDI_APPLICATION —— 兜底，表现为一个通用图标（用户反馈的"后台没 logo"）
         main = u32.GetAncestor(self.root.winfo_id(), 2)
         self._main_hwnd = main
         WM_GETICON, ICON_SMALL2, ICON_SMALL, ICON_BIG = 0x007F, 2, 0, 1
@@ -5512,6 +5813,18 @@ class TrayIcon:
             if h:
                 hicon = h
                 break
+        if not hicon:
+            try:
+                base = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
+                ico = os.path.join(base, "basalt.ico")
+                if os.path.isfile(ico):
+                    u32.LoadImageW.argtypes = [wt.HINSTANCE, wt.LPCWSTR, wt.UINT,
+                                               ctypes.c_int, ctypes.c_int, wt.UINT]
+                    u32.LoadImageW.restype = wt.HANDLE
+                    IMAGE_ICON, LR_LOADFROMFILE = 1, 0x0010
+                    hicon = u32.LoadImageW(None, ico, IMAGE_ICON, 32, 32, LR_LOADFROMFILE) or 0
+            except Exception:
+                hicon = 0
         if not hicon:
             hicon = u32.LoadIconW(None, ctypes.cast(32512, wt.LPCWSTR))
         self._hicon = hicon
@@ -5648,15 +5961,18 @@ class TrayIcon:
 class App:
     def __init__(self, root, up: Upstream, tab=None, settings=None, sources=None):
         self.root = root
-        # tk scaling 按屏幕 DPI 变（实测 150% 屏幕是 1.666），字号是点值，
-        # 它会跟着放大；而布局（P()）在 1.5 倍时只把间距放大 1.5 倍。
-        # 字号按 96dpi 的设计值定死，才能保证"1.5 倍屏上控件随尺寸缩放、
-        # 字不涨"。否则 13pt 正文在 150% 下变成 26px 行高，按钮与卡片都给
-        # 它让位，越缩越挤。1.333 = 96/72，即 1 个逻辑像素 = 0.75 点。
+        # 缩放：字体（pt → px 由 tk scaling 决定）与几何（P() = v × S）必须同比例，
+        # 否则高 DPI 屏上会出现"框变大、字不涨"，字显得小 —— 16 寸 2K 屏上最明显。
+        # apply_ui_scale 统一按"窗口所在显示器的 DPI × 用户倍数"同时设置两者：
+        # scaling = dpi/72、S = dpi/96 时，13px 设计字号正好画成 13×S 物理像素。
+        # （旧实现把 scaling 钉死在 96/72，字号物理像素不随 DPI 变。）
         try:
-            root.tk.call("tk", "scaling", 96.0 / 72.0)
+            apply_ui_scale(root, (settings or {}).get("ui_scale") or 1.0)
         except Exception:
-            pass
+            try:
+                root.tk.call("tk", "scaling", 96.0 / 72.0)
+            except Exception:
+                pass
         self.up = up
         self.M = None
         self.logs = []
@@ -5857,6 +6173,13 @@ class App:
 
     # ---------- 构建 / 重建（切换语言时整体重建） ----------
     def build(self):
+        # 每次重建都按「当前显示器 DPI × 用户倍数」重算 S 与 tk scaling：
+        # 窗口被拖到另一块屏（比如 16 寸 2K）后重建一次就适配到那块屏，
+        # 不必重启程序。apply_ui_scale 内部只读 GetDpiForWindow，开销极小。
+        try:
+            apply_ui_scale(self.root, self.settings.get("ui_scale") or 1.0)
+        except Exception:
+            pass
         if self.ui is not None:
             self.ui.destroy()
         self.ui = tk.Frame(self.root, bg=C.BG)
@@ -12808,18 +13131,31 @@ class App:
         """
         self._uiq.put((fn, a, kw))
 
-    def _drain_ui(self):
-        """主线程每帧抽一次队列（由 _pump 调用）。执行完再排下一帧。"""
-        for _ in range(64):
+    def _drain_ui(self, _from_timer=True):
+        """主线程每帧抽一次队列（启动时挂一次，自己排下一帧）。
+
+        _pump 之前每 250ms 也会调一次它 —— 那样会重复挂出多条 after 链。
+        现在只在启动时排一次；另外 _pump 每次顺手检查「距离下次排程超过
+        7.5s」就补挂一次：窗口失焦后 after 回调被降频得很厉害时，链可能
+        断在路上，这里能把它拉回来。
+        """
+        try:
+            for _ in range(_DRAIN_BATCH):
+                try:
+                    fn, a, kw = self._uiq.get_nowait()
+                except Exception:
+                    break
+                try:
+                    fn(*a, **kw)
+                except Exception:
+                    pass          # 单个回调出错不能影响后续队列
+        finally:
             try:
-                fn, a, kw = self._uiq.get_nowait()
+                gap = 16 if not self._uiq.empty() else 120
+                self.root.after(gap, self._drain_ui)
+                self._drain_due = time.time() + gap / 1000.0
             except Exception:
-                break
-            try:
-                fn(*a, **kw)
-            except Exception:
-                pass          # 单个回调出错不能影响后续队列
-        self.root.after(120, self._drain_ui)
+                self._drain_due = 0.0
 
     def _docs_default_done(self, items, text):
         # 文档页还没建过（用户没进过这一页）时，树和正文框都不存在。
@@ -13612,7 +13948,13 @@ class App:
 
     def _pump(self):
         try:
-            self._drain_ui()      # 先把后台线程排队的界面更新做完
+            now = time.time()
+            due = getattr(self, "_drain_due", 0.0)
+            if not due or now - due > 7.5:
+                # 自检重挂：把到期时间先推后（防 _pump 每 250ms 重复挂）；
+                # 补挂的那一条 7.5s 内会让 _drain_ui 自己续上并把时间刷新。
+                self._drain_due = now + 7.5
+                self.root.after(1, self._drain_ui)   # 补挂（原来那条被降频/丢了）
             self._pump_once()
         except Exception:
             # 任何一页的绘制抛错，都不能让 after(250) 的链条断掉 ——
@@ -14217,6 +14559,15 @@ class App:
             value=(self.settings.get("close_action") or "ask"),
             cmd=self._set_close_action, h=30).pack(side="right")
 
+        r, ctl = row(s2, tr("set.scale"), tr("set.scaleHint"))
+        _cur_scale = float(self.settings.get("ui_scale") or 1.0)
+        _scale_opts = [(1.0, tr("set.scaleAuto")), (1.15, "115%"), (1.3, "130%"), (1.5, "150%")]
+        # 当前值不在预设里（比如手改过配置）就把它插进去，避免 Seg 显示成未选中
+        if all(abs(_cur_scale - v) > 0.01 for v, _ in _scale_opts):
+            _scale_opts.append((_cur_scale, "%d%%" % round(_cur_scale * 100)))
+        _sel = [v for v, _ in _scale_opts if abs(_cur_scale - v) <= 0.01][0]
+        Seg(ctl, _scale_opts, value=_sel, cmd=self._set_ui_scale, h=30).pack(side="right")
+
         r, ctl = row(s2, tr("set.autostart"), tr("set.autostartHint"))
         self._sw_auto = tk.BooleanVar(value=bool(self.settings.get("autostart")))
         Switch(ctl, self._sw_auto,
@@ -14394,6 +14745,26 @@ class App:
     # ---- 设置页动作 ----
     def _theme(self):
         return self.settings.get("theme") or "light"
+
+    def _set_ui_scale(self, v):
+        """界面缩放倍数：写配置 + 立即重算 S/scaling + 重建界面。
+
+        重建是必须的：P() 的结果在控件创建时就算定死了，只改 S 不重建的话
+        已建好的页面仍是旧尺寸。
+        """
+        try:
+            val = max(0.75, min(3.0, float(v)))
+        except (TypeError, ValueError):
+            val = 1.0
+        if abs(val - float(self.settings.get("ui_scale") or 1.0)) < 0.005:
+            return
+        self.settings["ui_scale"] = val
+        self._save({"ui_scale": val})
+        try:
+            apply_ui_scale(self.root, val)
+        except Exception:
+            pass
+        self._rebuild_settings()
 
     def _rebuild_settings(self):
         """设置变更后重建页面，让当前页立即生效。"""
@@ -14827,6 +15198,220 @@ class App:
             {"ov": self.draw_ov, "slots": self.draw_slots, "hw": self.draw_hw}[self.tab]()
             self._scroll_restore(cv, top)
 
+    # ---------- 概览页后台预绘制 ----------
+    # 概览页一帧要往画布上塞 ~570 个六边形 + 几十段文字/线条（Tk 画布不是 GPU
+    # 加速的，这些都会集进 Tk 的 canvas item 表）。直接在主线程画，窗口失焦
+    # 后系统可能很久才回调一次 After 消息；这时一旦排进了重绘 + 全量重画 +
+    # 末尾的 yview_moveto（会触发一次同步的滚动重排 + 50ms 防抖的 redraw），
+    # 主线程就按分钟级卡住 —— 用户描述为「放着不动一会儿就卡、半边黑、
+    # 未响应」。解决：把绘制拆到后台线程（它有自己的 Tcl 解释器），主线程
+    # 只做「把画好的数据贴上去」，几千个 item 的建/删都不再进主线程。
+    def _draw_ov_data(self):
+        """把概览画布需要的所有数据一次快照好（全是拷贝，线程间只读）。"""
+        M = self.M or {}
+        eng = M.get("engine") or {}
+        live = M.get("live") or {}
+        best = M.get("best") or {}
+        reqs = req_list(M)
+        tt = M.get("totals") or {}
+        cv_ = M.get("conversation") or {}
+        h = M.get("history") or {}
+        models = M.get("models") or []
+        em = M.get("experts_map") or {}
+        return {
+            "eng": dict(eng), "live": dict(live), "best": dict(best),
+            "reqs": [dict(x) for x in reqs],
+            "r0": dict(reqs[0]) if reqs else None,
+            "totals": dict(tt), "conv": dict(cv_), "hist": dict(h),
+            "dec_h": list(h.get("tok_s") or []),
+            "pre_h": list(h.get("prefill_tok_s_mean") or []),
+            "models": [dict(m) for m in models],
+            "tier": list(em.get("tier") or []),
+            "routed": list(em.get("routed") or []),
+            "total": em.get("total"),
+            "weights_in": bool(self._weights_in()),
+            "connected": bool(self.connected),
+            "engine_state": getattr(self, "engine_state", "") or "",
+            "started_at": self.engine_started_at or 0,
+            "slots": self.slots,
+            "mon": list(self.mon or []),
+            "engine_ready_s": getattr(self, "engine_ready_s", None),
+            "now": time.time(),
+        }
+
+    # ---------- 概览页后台重绘：提交 / 后台计算 / 主线程贴图 ----------
+    def _ov_submit(self, W, H, D):
+        """提交一次概览重绘。返回 True 表示已走后台路径（调用方直接返回）。
+
+        后台不可用（Tk 根建不出来）时返回 False，调用方退化为同步绘制。
+        """
+        if not _BG["ok"]:
+            try:
+                r = tk.Tk()
+                r.withdraw()
+                _BG["root"] = r
+                _BG["ok"] = True
+            except Exception:
+                return False
+        self._ov_seq = getattr(self, "_ov_seq", 0) + 1
+        seq = self._ov_seq
+        # _ov_scroll_top 不在这里记：此处还没开始画，画布可能还没布局（高度 1），
+        # 要等后台结果回来、_ov_on_ready 在主线程时再取（那时画布已定型）。
+        self._ov_wh = (W, H)
+        app = self
+
+        def work():
+            try:
+                with _BG["lock"]:
+                    if seq != app._ov_seq:
+                        return                      # 已被更新的请求取代
+                    painter = SC(None, record=True)
+                    app._draw_ov_body(None, W, H, D, _ov_painter=painter)
+                app._ui(app._ov_on_ready, seq, painter.ops, W, H)
+            except Exception:
+                app._ui(app._ov_fallback_sync, seq, D)
+
+        try:
+            threading.Thread(target=work, daemon=True).start()
+            return True
+        except Exception:
+            return False
+
+    def _ov_fallback_sync(self, seq, D):
+        if seq != getattr(self, "_ov_seq", 0):
+            return
+        try:
+            cv, W, H = self.cv_ov, self._ov_wh[0], self._ov_wh[1]
+            self._draw_ov_body(cv, W, H, D, None)
+        except Exception:
+            pass
+
+    def _ov_paint_async(self, seq, ops, W, H):
+        """主线程：把后台算好的 item 记录贴到真画布（分帧续贴）。
+
+        关键：**不先 delete("all")**。旧帧留在画布上，新帧的分批 item 画在
+        越上层（同一批内按顺序，全部在旧 item 之上）；全部贴完再统一删掉旧帧。
+        这样即使续贴被降频的事件循环拖成几帧，画布上始终是「完整的上一帧」
+        而不是一块被挖空的半边黑花屏（用户截图里的症状）。
+        """
+        if seq != getattr(self, "_ov_seq", 0):
+            return                      # 已有更新的重绘排着，这份作废
+        if not App._alive(self.cv_ov):
+            return
+        try:
+            cv = self.cv_ov
+            self._ov_wh = (W, H)
+            # 旧 item 集合：贴完一轮后把本帧 id 记在 self._ov_cur_ids，下轮直接
+            # 复用；第一次（还没有记录）才查一次画布。
+            cur = getattr(self, "_ov_cur_ids", None)
+            if cur is not None:
+                self._ov_old = tuple(cur)
+            else:
+                try:
+                    self._ov_old = tuple(cv.find_all()) if hasattr(cv, "find_all") else ()
+                except Exception:
+                    self._ov_old = ()
+            self._ov_ops = ops
+            self._ov_i = 0
+            self._ov_pump(ops)
+        except Exception:
+            pass
+
+    def _ov_pump(self, ops):
+        """贴一批（≤12ms）。贴完统一设 scrollregion。"""
+        cv = self.cv_ov
+        i = self._ov_i
+        n = len(ops)
+        t0 = time.time()
+        while i < n:
+            kind, args, kw = ops[i]
+            try:
+                if kind == "create_text":
+                    cv.create_text(args[0], args[1], **kw)
+                elif kind == "create_line":
+                    cv.create_line(*args, **kw)
+                elif kind == "create_polygon":
+                    cv.create_polygon(*args, **kw)
+                elif kind == "create_rectangle":
+                    cv.create_rectangle(*args, **kw)
+                elif kind == "create_oval":
+                    cv.create_oval(*args, **kw)
+                elif kind == "create_arc":
+                    cv.create_arc(*args, **kw)
+                elif kind == "create_image":
+                    im = kw.get("image")
+                    if isinstance(im, tuple) and len(im) == 2 and hasattr(im[0], "convert"):
+                        pil, key = im
+                        cache = self.__dict__.setdefault("_ov_img_cache", {})
+                        ph = None
+                        if key is not None:
+                            ph = _AA_CACHE.get(key)
+                            if ph is not None and getattr(ph, "_pil", None) is not pil:
+                                ph = None
+                        if ph is None:
+                            ph = ImageTk.PhotoImage(pil)
+                            try:
+                                ph._pil = pil
+                            except Exception:
+                                pass
+                            if key is not None:
+                                _AA_CACHE[key] = ph
+                                _AA_ORDER.append(key)
+                                if len(_AA_ORDER) > _AA_MAX:
+                                    _AA_CACHE.pop(_AA_ORDER.pop(0), None)
+                        cache[ph.name] = ph
+                        cv.create_image(args[0], args[1], **dict(kw, image=ph))
+                    else:
+                        cv.create_image(args[0], args[1], **kw)
+            except Exception:
+                pass
+            i += 1
+            if (i & 7) == 0 and (time.time() - t0) > 0.012:
+                break
+        self._ov_i = i
+        # 新一轮重绘开始（_ov_paint_async 把 self._ov_ops 换成新列表）时，
+        # 旧批次的续贴必须中止，否则会把旧图贴到新画布上。
+        if self._ov_ops is not ops:
+            return
+        if i < n:
+            try:
+                cv.after(1, lambda: self._ov_pump(ops))
+            except Exception:
+                pass
+        else:
+            try:
+                old = getattr(self, "_ov_old", ())
+                if old:
+                    try:
+                        cv.delete(*old)
+                    except Exception:
+                        pass
+                # 记录本帧新建的 id：贴完后 find_all 一次即可（旧 item 已删，
+                # 剩下的都是这一帧的；数量与 ops 相近）。下次直接复用，不再扫描。
+                try:
+                    self._ov_cur_ids = tuple(cv.find_all()) if hasattr(cv, "find_all") else ()
+                except Exception:
+                    self._ov_cur_ids = None
+                self._ov_old = ()
+                cv.configure(scrollregion=(0, 0, self._ov_wh[0], self._ov_wh[1]))
+                # 滚动位置：用「此刻画布上真实看到的顶部坐标」——旧帧完整
+                # 留在画布上，canvasy(0) 就是用户正看着的那一屏；恢复后再读
+                # 一次并夹回合法范围，避免内容变矮时把视口留成负偏移。
+                top = self._scroll_top(cv)
+                self._scroll_restore(cv, top)
+            except Exception:
+                pass
+
+    def _ov_on_ready(self, seq, ops, W, H):
+        """后台线程完成一次概览计算后回调入口（在主线程执行）。"""
+        if seq != getattr(self, "_ov_seq", 0):
+            return
+        # 无论旧帧是没开始贴、贴到一半、还是已贴完：这一帧都直接接管。
+        # 旧帧（若在画布上）会一直保留到新帧全部贴完才删（见 _ov_paint_async），
+        # 所以不会出现空画布。旧帧若贴了一半，它的续贴因 _ov_ops 已被换掉
+        # 会自己中止（见 _ov_pump 里的 `self._ov_ops is not ops`）。
+        self._ov_paint_async(seq, ops, W, H)
+
     def _scroll_top(self, cv):
         try:
             return max(0.0, float(cv.canvasy(0)))
@@ -14960,25 +15545,40 @@ class App:
         顶部一条指标带报"此刻引擎在做什么、有多快、今天省了多少"；
         趋势与专家去向降为二级卡片。模型/运行参数在「模型」「引擎」页，
         累计在「服务」页，概览不再重复 —— 原「引擎详情」整张卡已移除。
+
+        重活拆出去：_draw_ov_body 整个函数在后台线程的「影子画布」上跑
+        （只记录 item 参数，不碰真 Tk），主线程只把记录分批贴到真画布
+        （每帧 ≤12ms）。主线程不再被 ~570 个六边形的建/删拖住。
         """
         cv = self.cv_ov
         W, H = self._canvas_size(cv)
-        cv.delete("all")
-        M = self.M or {}
-        eng = M.get("engine") or {}
-        live = M.get("live") or {}
-        best = M.get("best") or {}
-        reqs = req_list(M)
-        r0 = reqs[0] if reqs else None
-        tt = M.get("totals") or {}
-        cv_ = M.get("conversation") or {}
-        h = M.get("history") or {}
-        dec_h = h.get("tok_s") or []
-        pre_h = h.get("prefill_tok_s_mean") or []
-        P_ = G.PAD
+        D = self._draw_ov_data()
+        if self._ov_submit(W, H, D):
+            return
+        self._draw_ov_body(cv, W, H, D)
+
+    def _draw_ov_body(self, cv, W, H, D, _ov_painter=None):
+        # painter 非空：在「影子画布」上跑（后台线程）——所有 create_* 只记录
+        # 参数，不碰任何 Tk 对象（真画布由主线程 _ov_replay 按记录重放）。
+        painter = _ov_painter
+        rec = painter is not None
+        if rec:
+            cv = painter
 
         # ---------------- 一级：运行状态 ----------------
-        models = M.get("models") or []
+        models = D["models"]
+        eng = D["eng"]
+        live = D["live"]
+        best = D["best"]
+        reqs = D["reqs"]
+        r0 = D["r0"]
+        tt = D["totals"]
+        cv_ = D["conv"]
+        h = D["hist"]
+        dec_h = D["dec_h"]
+        pre_h = D["pre_h"]
+        P_ = G.PAD
+        cv.delete("all")
         loaded = next((m for m in models
                        if (m.get("status") or {}).get("value") == "loaded"), None)
         loading = next((m for m in models
@@ -14994,7 +15594,7 @@ class App:
         # "引擎到底装没装权重"统一走 _weights_in()：它把三种状态源
         # （state 流的 live.state、/v1/models 的 status、都没拿到）收敛成一个布尔。
         # 之前这里各写一遍，概览页和模型页的判定就分裂了。
-        weights_in = self._weights_in()
+        weights_in = D["weights_in"]
         state = live.get("state") or "idle"
         busy = state in ("reading", "generating")
         if loading:
@@ -15012,7 +15612,7 @@ class App:
         # engine_state 是**启动器自己的进程管理状态**（idle/starting/running/failed），
         # 与 weights_in（权重装没装）是两个维度：引擎可以在跑而模型没加载，
         # 这时用户的下一步是"加载"而不是"启动"。
-        eng_state = getattr(self, "engine_state", "") or ""
+        eng_state = D["engine_state"]
         # 右上角原本写引擎地址，但顶栏同一行已经有 http://127.0.0.1:8080，
         # 一屏之内读到两遍同一个 URL。换成"距上次请求多久"——
         # 这才是用户在这一栏真正想知道、别处又看不到的信息。
@@ -15020,7 +15620,7 @@ class App:
         # 用 weights_in 判断"有没有在跑"，语义相同且此刻已有值。
         if weights_in and r0 and r0.get("time"):
             cv.create_text(W - P_, 27, anchor="e", font=F(12), fill=C.TEXT3,
-                           text=tr("ov.lastAgo", t=dur(time.time() - r0["time"])))
+                           text=tr("ov.lastAgo", t=dur(D["now"] - r0["time"])))
         else:
             # 没发过请求就什么都不写，但也不能把整行空着像少了一块：
             # 给一个稳定的静态角标（本机接入点），与顶栏 URL 不重复。
@@ -15060,7 +15660,7 @@ class App:
         # 注意：ctx_slot 等值依赖下面的 tot，务必放在 tot 算完之后再取值。
         no_data = tr("ov.noReq") if not serving else None
         act = sl.get("active", eng.get("running", 0)) or 0
-        tot = sl.get("total") or eng.get("batch_slots") or self.slots
+        tot = sl.get("total") or eng.get("batch_slots") or D["slots"]
         # 上下文容量（每槽 × 槽数）与弹性上限，等 tot 定下来再取。
         ctx_slot = (eng.get("context") or eng.get("max_context")) if serving else None
         ctx_ceil = eng.get("elastic_kv_ceiling") if serving else None
@@ -15167,11 +15767,10 @@ class App:
         # 这时 engine_state 仍是 idle，但引擎明明在跑。
         # 之前只看 engine_state，第一格就报"未启动"，而顶栏同时写着
         # "加载中"—— 一屏之内两处打架。
-        eng_state = getattr(self, "engine_state", "") or ""
-        reachable = bool(getattr(self, "connected", False))
+        reachable = bool(D["connected"])
         if reachable and eng_state in ("starting", "restarting"):
             c1_v = tr("ov.v.engStarting")
-            sec = int(time.time() - (self.engine_started_at or time.time()))
+            sec = int(D["now"] - (D["started_at"] or D["now"]))
             c1_u, c1_s, c1_c = "", tr("ov.v.engStartingSub", s=sec), C.ORANGE_T
         elif reachable:
             # 引擎在跑不等于模型在跑。副行必须把后半句补上，否则第一格「运行中」
@@ -15181,7 +15780,7 @@ class App:
                           else tr("ov.v.engUpUnloaded")))
             c1_v, c1_u, c1_s, c1_c = tr("ov.v.engUp"), "", _sub, C.GREEN_T
         elif eng_state in ("starting", "restarting"):
-            sec = int(time.time() - (self.engine_started_at or time.time()))
+            sec = int(D["now"] - (D["started_at"] or D["now"]))
             c1_v, c1_u, c1_s, c1_c = tr("ov.v.engStarting"), "", tr("ov.v.engStartingSub", s=sec), C.ORANGE_T
         elif eng_state == "stopping":
             c1_v, c1_u, c1_s, c1_c = tr("ov.v.engStopping"), "", "", C.ORANGE_T
@@ -15191,7 +15790,7 @@ class App:
         # 今日省下（与「服务」页同一份阈值：today.money + 本地价格表）
         _savv, _savs, _savc = "–", tr("sav.noToday"), C.TEXT3
         try:
-            _sv = _tk_backend.savings_daily(self.mon or [], None, 1)
+            _sv = _tk_backend.savings_daily(D["mon"] or [], None, 1)
             _td = _sv.get("today") or {}
             _m = float(_td.get("money") or 0)
             if _td.get("reqs"):
@@ -15303,7 +15902,7 @@ class App:
 
         # ---------------- 二级：专家去向 ----------------
         y += trend_h + G.GAP
-        em = M.get("experts_map") or {}
+        em = {"tier": D["tier"], "routed": D["routed"], "total": D["total"]}
         tier = em.get("tier") or []
         routed = em.get("routed") or []
         # 576 格排成 48×12：与原版面板接近的横宽比，
@@ -15316,7 +15915,12 @@ class App:
         # 但"有格点"不等于"有权重分布"：未加载 / 加载中时引擎照样吐出 576 个
         # tier 值（全是残留配置），照画就是卡片正中横着一条灰板，什么信息都没有。
         # 这块板的语义是"权重此刻在各层怎么排"，所以必须 gate 在 serving 上。
-        has_map = serving and 0 < len(tier) <= cols_n * rows_n
+        # 阈值按「48×12 的行列容量」放宽到 16 倍：真实数据 5440 格是 48×114 排布，
+        # 原来写成 `len(tier) <= cols_n * rows_n`（576）会把整块点阵静默隐藏。
+        has_map = bool(serving) and bool(tier) and (len(tier) <= max(1, (cols_n * rows_n) * 16))
+        # 不限制上限：tier 比容量大就多排几行（cols 会自动增大），上面 max() 只是防空。
+        if has_map and len(tier) > (cols_n * rows_n) * 16:
+            has_map = True
         cell_h, cell_gap = 10, 2
 
         # 几何只有一处定义，卡片高度由内容**逐段累加**得出，不能估。
@@ -16374,16 +16978,21 @@ def main():
         sys.stderr.write(msg)
         raise SystemExit(1)
     try:
-        dpi = float(root.winfo_fpixels("1i"))
-        S = max(1.0, dpi / 96.0)
-    except tk.TclError:
+        apply_ui_scale(root, settings.get("ui_scale") or 1.0)
+    except Exception:
         S = 1.0
-    # 窗口图标：打包后放在 _MEIPASS，源码运行时在脚本同目录
+    # 窗口图标：打包后放在 _MEIPASS，源码运行时在脚本同目录。
+    #
+    # 必须两种都设：iconbitmap(default=) 只改**窗口类**图标，任务栏按钮与
+    # Alt-Tab 读的是 WM_GETICON —— 实测只设 default 时 WM_GETICON 仍返回 0，
+    # 后台/任务栏显示的是系统通用图标。iconbitmap(ico)（不带 default）才会
+    # 发 WM_SETICON，两者都设才能覆盖窗口、任务栏、Alt-Tab 三处。
     try:
         base = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
         ico = os.path.join(base, "basalt.ico")
         if os.path.exists(ico):
             root.iconbitmap(default=ico)
+            root.iconbitmap(ico)
     except Exception:
         pass
     App(root, up, args.tab, settings, sources)
