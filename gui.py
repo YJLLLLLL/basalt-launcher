@@ -38,6 +38,17 @@ except Exception:                     # 源码目录不在 sys.path 时兜底
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     import toolkit as _tk_backend
 
+# 单实例守卫（命名互斥量）。同样随 gui.py 同目录发布、由 spec 的 pathex 带入。
+# 缺失时退回「允许多开」，不影响正常使用。
+try:
+    import single_instance
+except Exception:
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    try:
+        import single_instance
+    except Exception:
+        single_instance = None
+
 
 def tk_plan(model_path, opts=None):
     """planner 入口：给 gui.py 用（延迟到调用时再解析，便于测试时替换）。"""
@@ -47,7 +58,7 @@ def tk_plan(model_path, opts=None):
 # 版本号的唯一来源。
 # basalt-gui.spec 会从这个变量读出来注入 exe 的文件属性（右键 → 属性 → 详细信息），
 # 界面顶栏也显示它。改版本只改这一处，别在别处再写死一个字符串。
-APP_VERSION = "1.1.10"
+APP_VERSION = "1.1.0"
 
 # PyInstaller 打包后 Tcl/Tk 脚本库被放到 _tcl_data / _tk_data，需在导入 tkinter 前指路
 if getattr(sys, "frozen", False):
@@ -184,6 +195,11 @@ DEFAULTS = {
     # 留空则启动器只做客户端，不碰引擎进程。
     "engine_cmd": "",                       # 启动引擎的命令，例如 bash /opt/basalt/start.sh
     "engine_cwd": "",                       # 命令的工作目录，留空用当前目录
+    # 「引擎版本」卡里切换到的那个引擎根目录（含 bin\ 与 .venv\）。
+    # 必须列在 DEFAULTS 里：resolve_settings 是按 DEFAULTS 的键逐项从配置文件里
+    # 取的，没列在这里的键会被静默丢掉 —— 于是切换写入 engine_dir 后，启动时
+    # settings 里永远拿不到它，切换等于没切（实测踩过）。
+    "engine_dir": "",
     "engine_stop_cmd": "",                  # 停止命令；留空则直接结束启动器拉起的进程
     "engine_config": "",                    # basalt_config.json 路径；留空则自动探测
     "models_dir": "",                       # 模型文件目录；留空则扫配置同目录与 models/
@@ -964,6 +980,15 @@ STR = {
                        "The engine is online but the model is not resident in VRAM yet; incoming requests will queue"),
     "eng.readyIn": ("已就绪 · 本次加载耗时 {sec} 秒", "Ready; this load took {sec}s"),
     "eng.exited": ("引擎进程已退出，退出码 {code}", "Engine process exited with code {code}"),
+    # 启动失败时给用户的三句人话：分别对应三种最常见的「起不来」。
+    "eng.failCublas": ("引擎已安装，但缺少 CUDA 13 的 cuBLAS 库（cublasLt64_13.dll）。请把它放到引擎 bin 目录后再启动。",
+                          "The engine is installed but CUDA 13 cuBLAS (cublasLt64_13.dll) is missing. Put it beside basalt.exe and start again."),
+    "eng.failPython": ("引擎的 Python 环境缺少依赖包。请在引擎目录运行 uv sync 后重试。",
+                          "The engine's Python environment is missing dependencies. Run `uv sync` in the engine folder and try again."),
+    "eng.failPort": ("引擎端口已被占用，无法启动。请先释放该端口。",
+                        "The engine port is already in use. Free the port and try again."),
+    "eng.failWhy": ("引擎启动失败：{why}", "Engine failed to start: {why}"),
+    "eng.failCode": ("引擎启动失败（退出码 {code}）", "Engine failed to start (exit code {code})"),
     "eng.stopping": ("执行停止命令：{cmd}", "Running stop command: {cmd}"),
     "eng.stoppingProc": ("正在结束引擎进程…", "Terminating engine process…"),
     "eng.stoppingNow": ("正在停止引擎，等待端口释放…", "Stopping the engine, waiting for the port to be released…"),
@@ -1163,6 +1188,7 @@ STR = {
     "ev.none": ("未发现已安装的引擎目录", "No installed engine folder found"),
     "ev.scanning": ("正在扫描已安装的引擎版本…", "Scanning for installed engine versions…"),
     "ev.active": ("当前使用", "In use"),
+    "ev.switched": ("已切换到 {v}", "Switched to {v}"),
     "ev.newest": ("最新", "Newest"),
     "ev.use": ("设为当前", "Use this"),
     "ev.useTag": ("切换到此版本", "Switch to this version"),
@@ -5735,6 +5761,11 @@ class TrayIcon:
     """
 
     WM_TRAY = 0x0400 + 20      # WM_USER + 20
+    WM_WAKE = 0x0400 + 21      # 第二个实例唤回本窗口（托盘隐藏时）
+    WM_FIND = 0x0400 + 22      # 第二个实例探活（FindWindow 命中这个隐藏窗口）
+    # 隐藏宿主窗口的类名固定（不掺 PID）：第二个实例要能按类名找到它并探活。
+    # 同一台机器只允许一个实例，类名唯一不会冲突；多实例模式见 main()。
+    CLS = "BasaltTrayWnd"
     NIM_ADD, NIM_MODIFY, NIM_DELETE = 0, 1, 2
     NIF_MESSAGE, NIF_ICON, NIF_TIP = 0x01, 0x02, 0x04
     WM_LBUTTONUP, WM_LBUTTONDBLCLK, WM_RBUTTONUP = 0x0202, 0x0203, 0x0205
@@ -6104,6 +6135,7 @@ class App:
         self.engine_ready_s = 0.0     # 上次启动到就绪用了多久
         self._ready_at = 0.0          # 就绪落地时刻（按钮宽限期用）
         self.engine_last_cmd = ""     # 最近一次实际执行的启动命令（已遮 api-key）
+        self._eng_last_err = ""       # 上次启动失败的可见原因（状态卡显示用）
         self._cfg_override = None     # 切换模型时临时指向「单模型配置」
         self.eng_exe = ""             # 引擎二进制路径，eng_detect() 填入
         self.eng_engine_dir = ""      # 引擎根目录（含 bin\ 与 .venv\）
@@ -6656,7 +6688,7 @@ class App:
         # 子页条：多段主键在页面顶部显示分段器
         self._subbar_paint(key, sub)
         self.redraw(force=True)
-        if sub in ("ov", "slots", "hw"):
+        if sub in ("ov", "slots", "hw", "eng"):
             # 切页时回到顶部，不要沿用上一页的滚动位置
             try:
                 getattr(self, "cv_" + sub).yview_moveto(0)
@@ -9990,6 +10022,9 @@ class App:
         self.eng_proc_lbl = tk.Label(s1, text="", bg=C.CARD, fg=C.TEXT2, font=F(13), anchor="w",
                                      justify="left", wraplength=P(860))
         self.eng_proc_lbl.pack(fill="x")
+        # 上次启动失败的原因（默认不显示；失败后在 _eng_paint_status 里 pack 出来）
+        self.eng_err_lbl = tk.Label(s1, text="", bg=C.CARD, fg=C.RED_T, font=F(13), anchor="w",
+                                    justify="left", wraplength=P(860))
         # 完整启动命令：11 号等宽、TEXT3 灰。它不是给人"读"的，是给人"核对"的
         # （--config 指到哪、--python 用的哪个解释器），所以缩到最小字号、压成灰色，
         # 与上面那句人话正文形成明确的主次。
@@ -10231,6 +10266,10 @@ class App:
         if cv is None or not App._alive(cv):
             return
         self._ev_scanning = True
+        try:
+            self._ev_top = float(cv.canvasy(0))
+        except Exception:
+            self._ev_top = 0.0
         active = getattr(self, "eng_engine_dir", "") or ""
         parents = []
         try:
@@ -10272,6 +10311,14 @@ class App:
             self.ev_info = info
         self._ev_paint()
         self._ev_refresh_conclusion()
+        # 重画后按绝对位置还原视口：只靠比例的话，列表从 3 行变 2 行、画布
+        # 变矮，同一比例会落到更上面，用户看到的就是「界面往上抬了一下」。
+        try:
+            cv = getattr(self, "ev_cv", None)
+            if cv is not None and App._alive(cv):
+                self._scroll_restore(cv, getattr(self, "_ev_top", 0.0))
+        except Exception:
+            pass
 
     # ---- 结论行 / 动作行：卡片里唯一一处说「现在该怎么办」的地方 ----
     def _ev_verdict(self):
@@ -10359,6 +10406,15 @@ class App:
                 b.pack(side="left")
             tk.Label(box, text=tr("ev.newerLocalSub"), bg=C.CARD, fg=C.TEXT3,
                      font=F(12)).pack(side="left", padx=(P(G.S2), 0))
+        try:
+            # 按钮行重建后把视口钉在原来的位置；idle 回调里再量一次，等布局结算完
+            if box is not None and App._alive(box):
+                self.root.update_idletasks()
+            cv0 = getattr(self, "ev_cv", None)
+            if cv0 is not None and App._alive(cv0):
+                self._scroll_restore(cv0, getattr(self, "_ev_top", 0.0))
+        except Exception:
+            pass
 
     def _ev_check(self):
         """「检测更新」：显式联网查上游 release，给出结果反馈。
@@ -10423,10 +10479,12 @@ class App:
         self._save({"engine_dir": path, "engine_cwd": path})
         self.settings["engine_dir"] = path
         self.settings["engine_cwd"] = path
+        self.eng_exe = ""          # 置空让 engine_argv 从新的 engine_dir 重新取 exe
         self.eng_reload()
         self._ev_rescan()
         self._chk_rerun()
-        self._toast(tr("ev.active") + " → " + os.path.basename(path.rstrip("\\/")))
+        self._sync_engine_btns()
+        self._toast(tr("ev.switched", v=os.path.basename(path.rstrip("\\/"))), 2600)
 
     def _ev_install(self):
         """安装上游最新引擎：先给更新预览，由用户决定是否更新。
@@ -10988,6 +11046,15 @@ class App:
         self.eng_proc_lbl.configure(text="\n".join(x for x in lines if x))
         if hasattr(self, "eng_cmd_lbl"):
             self.eng_cmd_lbl.configure(text=getattr(self, "eng_cmd_full", "") or "")
+        # 上次启动失败的原因：一直挂在状态卡下，直到下一次启动成功
+        el = getattr(self, "eng_err_lbl", None)
+        if el is not None and App._alive(el):
+            msg = getattr(self, "_eng_last_err", "") or ""
+            if msg and self.engine_state in ("failed", "idle") and not self.engine_alive():
+                el.configure(text=msg, fg=C.RED_T)
+                el.pack(fill="x", pady=(P(4), 0))
+            else:
+                el.pack_forget()
 
     # 模型条目表格的列定义：(配置键, 表头, 逻辑像素宽度)，按顺序分两行排。
     # 第一行是"身份"（别名 + 文件），第二行是"参数"。挤一行放不下：
@@ -14192,6 +14259,16 @@ class App:
         cfg = (getattr(self, "_cfg_override", None)
                or getattr(self, "eng_cfg_path", None)
                or (getattr(self, "settings", None) or {}).get("engine_config") or "")
+        pref = str(((getattr(self, "settings", None) or {}).get("engine_dir")
+                    or getattr(self, "eng_engine_dir", "") or "")).strip()
+        if pref and os.path.isdir(pref):
+            # 用户显式切换的版本优先：exe / venv python / 根目录全部从这一个根取。
+            # 之后再按「同根覆盖 exe」时 exe 与 engine_dir 的语义就对齐了。
+            pex = os.path.join(pref, "bin", "basalt.exe")
+            if not os.path.isfile(pex):
+                pex = os.path.join(pref, "basalt.exe")
+            if os.path.isfile(pex):
+                exe = pex
         if not exe:
             # exe 还没探测到（没进过引擎页）时现场探一次
             try:
@@ -14206,23 +14283,19 @@ class App:
         # 「引擎版本」卡里显式设为当前的版本优先于自动探测的「目录里最新的那个」：
         # 用户切回旧版排查问题时，_newest_engine_bin 会固执地挑新版，切换等于无效。
         # 仅当显式目录与当前配置同根、且其中确有可执行文件时才采用。
+        # 配置里的 models/ 是相对 cwd 解析的，工作目录必须是配置所在目录，
+        # 不能改成 exe 所在目录，否则新进程找不到模型而秒退。
+        # 若显式 engine_dir 与配置同根（引擎目录里就放着 basalt_config.json），
+        # 用 engine_dir 作为 cwd：与该根下 exe 的预期布局一致。
+        cwd = self.engine_cwd or os.path.dirname(cfg) or None
         try:
-            pref = str((self.settings or {}).get("engine_dir") or "").strip()
-            if pref and os.path.isdir(pref):
+            if pref and os.path.isdir(pref) and cfg and os.path.isfile(cfg):
                 cfg_root = os.path.normcase(os.path.realpath(os.path.dirname(cfg)))
                 pref_norm = os.path.normcase(os.path.realpath(pref))
                 if pref_norm == cfg_root or pref_norm.startswith(cfg_root + os.sep):
-                    pexe = os.path.join(pref, "bin", "basalt.exe")
-                    if not os.path.isfile(pexe):
-                        pexe = os.path.join(pref, "basalt.exe")
-                    if os.path.isfile(pexe):
-                        exe = pexe
+                    cwd = pref
         except Exception:
             pass
-
-        # 配置里的 models/ 是相对 cwd 解析的，工作目录必须是配置所在目录，
-        # 不能改成 exe 所在目录，否则新进程找不到模型而秒退。
-        cwd = self.engine_cwd or os.path.dirname(cfg) or None
 
         argv = [exe, "serve", "--config", cfg]
         # venv python：<engine root>\.venv\Scripts\python.exe
@@ -14284,9 +14357,11 @@ class App:
             self.engine_tree = False
         except Exception as e:
             self.engine_state = "failed"
+            self._eng_last_err = tr("eng.startFailed", err=str(e))
             self._eng_log(tr("eng.startFailed", err=str(e)), "error")
             return
         self.engine_state = "running"
+        self._eng_last_err = ""
         threading.Thread(target=self._engine_reader, daemon=True).start()
         threading.Thread(target=self._engine_watch, args=(self.engine_proc,),
                          daemon=True).start()
@@ -14325,6 +14400,7 @@ class App:
 
     def _engine_reader(self):
         p = self.engine_proc
+        last_line = ""
         try:
             for line in (p.stdout or []):
                 if self.stop.is_set():
@@ -14332,6 +14408,7 @@ class App:
                 line = line.rstrip("\n")
                 if line:
                     self._eng_log(line)
+                    last_line = line.strip()
         except Exception:
             pass
         code = p.wait()
@@ -14343,8 +14420,37 @@ class App:
         # 改为读 engine_stop() 一开始就置位的停止意图标志，与谁先抢到无关。
         stopped = self.engine_stop_req.is_set() or self.engine_state == "stopping"
         self.engine_state = "idle" if (code == 0 or stopped) else "failed"
+        if not (code == 0 or stopped):
+            self._eng_last_err = self._engine_exit_hint(last_line, code)
+        else:
+            self._eng_last_err = ""
         self._eng_log(tr("eng.exited", code=code),
                       "info" if (code == 0 or stopped) else "warn")
+        # 引擎起不来（缺 cuBLAS DLL / 缺 Python 依赖 / 端口被占）时，子进程
+        # 打印一行 "basalt serve: error: ..." 就退出。以前这条只落在日志页里，
+        # 用户点「启动」后界面只闪一句"正在启动"、然后什么都没发生 —— 看起来
+        # 就是"点启动没响应"。这里把最后那条错误行捞出来弹给用户看。
+        if not (code == 0 or stopped):
+            msg = self._engine_exit_hint(last_line, code)
+            if msg:
+                # toast 保留 5 秒并把窗口提到最显眼处；同时 _eng_last_err 已经
+                # 记下，状态卡里会一直显示原因直到下次启动
+                self._ui(lambda m=msg: self._toast(m, 5200, kind="warn"))
+
+    def _engine_exit_hint(self, last_line, code):
+        """把子进程最后一行翻成人话；没有可用信息时返回通用失败句。"""
+        ln = (last_line or "").strip()
+        if "cublas" in ln.lower():
+            return tr("eng.failCublas")
+        if "python environment" in ln.lower() or "lacks " in ln.lower():
+            return tr("eng.failPython")
+        if "address" in ln.lower() and "use" in ln.lower():
+            return tr("eng.failPort")
+        if ln.startswith("basalt serve: error:"):
+            ln = ln.split("error:", 1)[1].strip()
+        if ln:
+            return tr("eng.failWhy", why=ln[:180])
+        return tr("eng.failCode", code=code)
 
     def engine_stop(self):
         self._port_pid_cache = None
@@ -15172,15 +15278,41 @@ class App:
         need = int(y + 6)
         cv.configure(height=P(need), scrollregion=(0, 0, W, need))
 
-    def _toast(self, msg, ms=2200):
-        """轻提示：底部浮一层，2 秒后自动消失。"""
+    def _toast(self, msg, ms=2200, kind="info"):
+        """轻提示：底部浮一层，定时自动消失。
+
+        旧实现是「浅底(FILL #EFEFF1) + 深字」，页面底色也是浅灰 #F2F2F7，
+        框本身几乎融进背景，又是 12pt，用户反馈「弹出来了字看不清」。
+        现在统一用深底白字（#3A3A3C / #FFFFFF），浅色与暗色主题下都保证对比度。
+        同一条消息只留最新一条：连点几次不会叠一摞标签互相遮挡。
+        """
         try:
-            lab = tk.Label(self.root, text=msg, bg=C.FILL, fg=C.TEXT, font=F(12),
-                           padx=P(14), pady=P(8))
-            lab.place(relx=0.5, rely=1.0, anchor="s", y=-P(24))
+            old = getattr(self, "_toast_lab", None)
+            if old is not None:
+                try:
+                    if old.winfo_exists():
+                        old.destroy()
+                except Exception:
+                    pass
+                self._toast_lab = None
+            bg = "#3A3A3C" if kind != "warn" else "#B3261E"
+            lab = tk.Label(self.root, text=msg, bg=bg, fg="#FFFFFF", font=F(13),
+                           padx=P(16), pady=P(9), justify="left",
+                           wraplength=P(520))
+            lab.place(relx=0.5, rely=1.0, anchor="s", y=-P(28))
+            lab.lift()
+            self._toast_lab = lab
             # 切语言会 build() 销毁整棵树，定时器到点时这个 Label 可能已经
             # 被父容器一起销毁了，直接 lab.destroy 会抛 TclError。
-            self.root.after(ms, lambda w=lab: (w.winfo_exists() and w.destroy()))
+            def _gone(w=lab):
+                try:
+                    if w.winfo_exists():
+                        w.destroy()
+                    if getattr(self, "_toast_lab", None) is w:
+                        self._toast_lab = None
+                except Exception:
+                    pass
+            self.root.after(ms, _gone)
         except Exception:
             pass
 
@@ -16959,10 +17091,46 @@ def main():
     ap.add_argument("--slots", default=None, help=f"期望的并发槽位数 {SLOTS_MIN}-{SLOTS_MAX}")
     ap.add_argument("--config", default=None, help="指定配置文件路径")
     ap.add_argument("--tab", choices=TAB_KEYS_ALL, default=None, help="启动后直接打开的标签页")
+    ap.add_argument("--multi-instance", action="store_true",
+                    help="跳过单实例检查（调试 / 自动化测试用）")
+    ap.add_argument("--si-test", type=float, default=0.0,
+                    help="测试用：拿到互斥量后等待 N 秒再退出（0=不启用）")
     args = ap.parse_args()
+    if args.si_test > 0:
+        g2 = single_instance.InstanceGuard() if single_instance is not None else None
+        ok2 = g2.acquire() if g2 else True
+        sys.stdout.write("SI_OK=%d\n" % (1 if ok2 else 0))
+        sys.stdout.flush()
+        import time as _t
+        _t.sleep(args.si_test)
+        if g2:
+            g2.release()
+        return
 
     settings, sources = resolve_settings(vars(args), args.config)
     LANG = settings["lang"]
+
+    # ---- 单实例：同一用户下只允许一个启动器 ----
+    # 双击多少次 exe 都只会把已有窗口唤到前台，而不是再开一个。
+    # 互斥量在内核里，进程被强杀也会自动释放，没有「陈旧锁」误判。
+    guard = None
+    if single_instance is not None and "--multi-instance" not in sys.argv:
+        guard = single_instance.InstanceGuard()
+        if not guard.acquire():
+            # 已有实例在跑：把它的窗口拿到最前，本次进程退出
+            try:
+                hwnd = single_instance.find_running(tr("app.title"))
+                if not hwnd:
+                    # 主窗口可能正藏在托盘（withdrawn，不可见）：找隐藏宿主窗口，
+                    # 发 WM_WAKE 让已有实例自己把窗口还原出来。
+                    hwnd = single_instance.find_tray_window()
+                    if hwnd:
+                        single_instance.post_wake(hwnd)
+                if hwnd:
+                    single_instance.activate(hwnd, tr("app.title"))
+            except Exception:
+                pass
+            return
 
     up = Upstream(settings["upstream"], settings["api_key"])
     try:
@@ -16995,8 +17163,12 @@ def main():
             root.iconbitmap(ico)
     except Exception:
         pass
-    App(root, up, args.tab, settings, sources)
-    root.mainloop()
+    try:
+        App(root, up, args.tab, settings, sources)
+        root.mainloop()
+    finally:
+        if guard is not None:
+            guard.release()
 
 
 if __name__ == "__main__":
