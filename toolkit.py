@@ -463,6 +463,15 @@ def engine_probe(path):
         info["version"] = ver
     else:
         info["error"] = "cannot determine version"
+    # 能否直接启动：serve 需要自己的 .venv 和 CUDA 13 cuBLAS DLL。
+    # 缺任何一个，切过去点「启动」都会立刻失败 —— 在列表里就把这个事实
+    # 标出来（pymissing / cublasmissing），不让用户切完才在报错里发现。
+    info["pymissing"] = not (p / ".venv" / "Scripts" / "python.exe").is_file() and \
+        not (p / ".venv" / "bin" / "python").is_file()
+    bindir = p / "bin"
+    has_cublas = any((bindir / n).is_file() for n in ("cublasLt64_13.dll", "libcublasLt.so.13",
+                                                       "libcublasLt.so"))
+    info["cublasmissing"] = (not has_cublas) if os.name == "nt" else False
     return info
 
 

@@ -162,6 +162,10 @@ def apply_ui_scale(root, extra=1.0):
 # 8 够让卡片右边框、按钮右缘完整可见，又不会明显浪费横向空间。
 _SCROLL_GUTTER = 8
 
+# 各页面滚动容器的画布 → 页面 key。滚轮事件用「从指针下的控件一路往上找
+# *同页* 的滚动容器」来定位（`_wheel_for`），这样卡片、标签、按钮上滚动都能生效。
+_SCROLL_PARENT = {}
+
 
 # ---------------------------------------------------------------- 配置
 # 优先级：命令行 > 环境变量 > 配置文件 > 内置默认。
@@ -981,10 +985,12 @@ STR = {
     "eng.readyIn": ("已就绪 · 本次加载耗时 {sec} 秒", "Ready; this load took {sec}s"),
     "eng.exited": ("引擎进程已退出，退出码 {code}", "Engine process exited with code {code}"),
     # 启动失败时给用户的三句人话：分别对应三种最常见的「起不来」。
-    "eng.failCublas": ("引擎已安装，但缺少 CUDA 13 的 cuBLAS 库（cublasLt64_13.dll）。请把它放到引擎 bin 目录后再启动。",
-                          "The engine is installed but CUDA 13 cuBLAS (cublasLt64_13.dll) is missing. Put it beside basalt.exe and start again."),
-    "eng.failPython": ("引擎的 Python 环境缺少依赖包。请在引擎目录运行 uv sync 后重试。",
-                          "The engine's Python environment is missing dependencies. Run `uv sync` in the engine folder and try again."),
+    "eng.failCublas": ("这个引擎版本缺少 CUDA 13 的 cuBLAS 库（cublasLt64_13.dll）。\n把 cublas64_13.dll 和 cublasLt64_13.dll 放到引擎的 bin 目录（{d}\\bin），或安装 CUDA 13 toolkit 后重试；也可以在上方「引擎版本」列表里切到自带这些 DLL 的旧版本。",
+                          "This engine version is missing the CUDA 13 cuBLAS libraries (cublasLt64_13.dll).\nCopy cublas64_13.dll and cublasLt64_13.dll into the engine's bin folder ({d}\\bin), or install the CUDA 13 toolkit, then try again; you can also switch to an older version that ships these DLLs in the version list above."),
+    "eng.failPython": ("这个引擎版本没有自己的 Python 环境（缺少 .venv，或里面的包不全）。\n在引擎目录（{d}）运行 `uv sync` 建好依赖后再启动；或者在上方「引擎版本」列表里切到自带 .venv 的旧版本。",
+                          "This engine version has no Python environment of its own (no .venv, or its packages are incomplete).\nRun `uv sync` in the engine folder ({d}) and start again; or switch to an older version that ships a working .venv in the version list above."),
+    "eng.failBoth": ("这个引擎版本同时缺两样东西：\n· CUDA 13 的 cuBLAS 库（cublas64_13.dll / cublasLt64_13.dll）—— 放到 {d}\\bin 或装 CUDA 13 toolkit\n· 自己的 Python 环境（.venv）—— 在 {d} 运行 `uv sync`\n也可以在上方「引擎版本」列表里切到自带这些的旧版本。",
+                          "This engine version is missing two things://n· CUDA 13 cuBLAS libraries (cublas64_13.dll / cublasLt64_13.dll) — put them in {d}\\bin or install the CUDA 13 toolkit\n· its own Python environment (.venv) — run `uv sync` in {d}\nOr switch to an older version that ships both in the version list above."),
     "eng.failPort": ("引擎端口已被占用，无法启动。请先释放该端口。",
                         "The engine port is already in use. Free the port and try again."),
     "eng.failWhy": ("引擎启动失败：{why}", "Engine failed to start: {why}"),
@@ -1188,9 +1194,14 @@ STR = {
     "ev.none": ("未发现已安装的引擎目录", "No installed engine folder found"),
     "ev.scanning": ("正在扫描已安装的引擎版本…", "Scanning for installed engine versions…"),
     "ev.active": ("当前使用", "In use"),
+    "ev.switchedBroken": ("已切到 {v}，但它缺：{miss} —— 点启动前请先补齐", "Switched to {v}, but it lacks: {miss} — fix this before starting"),
     "ev.switched": ("已切换到 {v}", "Switched to {v}"),
     "ev.newest": ("最新", "Newest"),
+    "ev.missPy": ("缺少 .venv", "no .venv"),
+    "ev.missCuBLAS": ("缺少 cuBLAS 13 DLL", "no cuBLAS 13 DLL"),
+    "ev.missHint": ("切换后需先补齐：{miss}", "Fix after switching: {miss}"),
     "ev.use": ("设为当前", "Use this"),
+    "ev.switchBtn": ("切换", "Switch"),
     "ev.useTag": ("切换到此版本", "Switch to this version"),
     "ev.unknown": ("未知", "unknown"),
     "ev.install": ("安装 {v}", "Install {v}"),
@@ -1200,6 +1211,7 @@ STR = {
     "ev.newerLocalSub": ("本机已有此版本，可直接切换使用", "This version is already on this machine; switch to it directly"),
     "ev.cardLatest": ("上游最新：{v}", "Latest upstream: {v}"),
     "ev.cardLocal": ("当前：{cur}", "Current: {cur}"),
+    "ev.newerLocalBroken": ("上游最新 {v} 已在本机，但缺运行依赖，切过去起不来", "Latest {v} is on this machine but lacks runtime dependencies; it will not start"),
     "ev.newerLocalLine": ("上游最新 {v} 已在本机，可直接切换",
                           "Latest upstream release {v} is already on this machine; switch to it directly"),
     "ev.unknownLine": ("当前 {cur} · 暂未查到上游版本号", "Current {cur} · upstream version not available"),
@@ -4900,25 +4912,18 @@ class EngineUpdateDialog(tk.Toplevel):
         self.cv = tk.Canvas(pad, bg=C.BG, highlightthickness=0, width=P(self.W - 2 * self.PAD))
         self.cv.pack(fill="both", expand=True)
         self.cv.bind("<Configure>", lambda e: self._paint())
-        # 预览正文可能很长：滚轮滚动，底部按钮始终可见
-        self.cv.bind("<MouseWheel>", self._on_wheel)
+        # 预览正文可能很长：滚轮滚动，底部按钮始终可见。
+        # 走 App 的全局路由（同样支持在标题/说明文字上滚）；旧的自绑 _on_wheel
+        # 只在画布自身生效，落在画布内 label 上滚不动。
+        try:
+            _SCROLL_PARENT[self.cv] = "evdlg"
+        except Exception:
+            pass
 
         self.bar = tk.Frame(pad, bg=C.BG)
         self.bar.pack(fill="x", pady=(P(G.S3), 0))
         self._build_bar()
         self._paint()
-
-    def _on_wheel(self, e):
-        try:
-            reg = self.cv.cget("scrollregion")
-            total = float(reg.split()[3]) if reg else 0
-            view = float(self.cv.winfo_height())
-            if total <= view:
-                return
-            step = -1 if e.delta > 0 else 1
-            self.cv.yview_scroll(step * 3, "units")
-        except Exception:
-            pass
 
     # ---------- 底部按钮 ----------
     def _build_bar(self):
@@ -6224,6 +6229,10 @@ class App:
         self._topbar()
         self._shell()
         self._pages()
+        # 全局滚轮分发（窗口级只绑一次；之后 build() 重建控件树不再重绑，避免同一事件被处理多次）
+        if not getattr(self, "_wheel_bound", False):
+            self.root.bind_all("<MouseWheel>", self._on_any_wheel)
+            self._wheel_bound = True
         # 启动时显示：记忆的主键 + 子段（self.tab 是逻辑页 key）
         self.show(self.tab if self.tab in self.tab_keys else "ov")
         # 重建后把缓存的文本放回去
@@ -6842,10 +6851,104 @@ class App:
                 return "break"
             if e.delta < 0 and top >= total - view - 0.5:
                 return "break"
+            if e.delta > 0 and top <= 0.5:
+                return "break"
+        except Exception:
+            return "break"
+        # 一次滚动的像素量：Windows 每格 delta=120 → 约 3 行（~110px）；
+        # 触控板/高精度滚轮会给 ±40 这种小 delta，原样按比例走。用 canvasy
+        # 直接设偏移，比 yview_scroll("units") 的默认步长（随画布尺寸变化，
+        # 125% 缩放下一次跳了 214px）更好预测。
+        #
+        # 坑：yview_moveto 的分数是相对**当前 scrollregion 归一化后**的
+        # bbox 算的 —— 一旦画布被 moveto(0) 过（把 scrollregion 重置成
+        # (0,0,W,view)），total 变量还是旧值、bbox 已经变了，再按
+        # total-view 算出来的比值会把画面按比例缩小（125% 缩放下 110px
+        # 实际只走 40px）。所以用「总长 / (总长 - 视口)」里当前视口
+        # 真正可见的高度来换算，并在滚动后主动刷新 scrollregion。
+        try:
+            step = (-e.delta / 120.0) * 110.0
+            if abs(step) < 1:
+                step = -1 if e.delta > 0 else 1
+            new_top = max(0.0, min(total - view, top + step))
+            # Tk 的 yview_moveto(f) 等价于 yview moveto：它把 f 当作「相对当前
+            # bbox 的占比」来设偏移。之前只要滚动过一次、bbox 被重置成归一化值，
+            # 再拿绝对分数当比例就会错 —— 先显式把 scrollregion 还原成完整
+            # 范围（原地不动），再按 (new_top / total) 设。
+            cv.configure(scrollregion=(0, 0, cv.cget("width"), total))
+            cv.yview_moveto(new_top / total if total > 0 else 0.0)
+            return "break"
         except Exception:
             pass
         cv.yview_scroll(-int(e.delta / 40), "units")
         return "break"
+
+    def _register_scroll(self, cv, key):
+        """把某页的滚动画布登记进全局滚轮路由表（旧名，等价于 _bind_scroll）。"""
+        self._bind_scroll(cv, key)
+
+    def _tk_parent(self, w):
+        try:
+            par = w.winfo_parent()
+            return self.root.nametowidget(par) if par else None
+        except Exception:
+            return None
+
+    def _on_any_wheel(self, e):
+        """全局滚轮分发：不管指针停在页面哪个控件上（卡片、标签、按钮、
+        自绘圈），都让*当前页*的滚动容器跟着滚；表格 / 多行文本这类
+        自带滚动条的控件优先自己滚；下拉框保持静默不改值。"""
+        w = e.widget
+        win = self.root
+        # 1) 指针在另一个顶层窗口里（更新对话框、对话框）：用同一个向上
+        #    查找逻辑在那个窗口里找滚动容器（对话框的画布也登记在表里）。
+        try:
+            in_main = w.winfo_toplevel() is win
+        except Exception:
+            in_main = True
+        # 2) 下拉框：滚轮不改变选项（否则在页面上滚一下就把表单值改了）
+        try:
+            if w.winfo_class() in ("TCombobox", "TSpinbox"):
+                return "break"
+        except Exception:
+            pass
+        # 3) 从指针下的控件往上找：先找自带滚动条的列表/表格/文本框（它们自己滚），
+        #    再找页面的滚动容器；遇到 content 容器说明已经出了当前页，停。
+        cur = w
+        page_scroll = None
+        while cur is not None:
+            if in_main:
+                try:
+                    if cur is self.content:
+                        break
+                except Exception:
+                    pass
+            if isinstance(cur, (ttk.Treeview, tk.Text, tk.Listbox)):
+                # 表格/多行文本自带滚动条：能滚就自己滚；内容不足一屏时不滚，
+                # 继续往外找页面滚动容器（让页面跟着滚，而不是卡死）。
+                try:
+                    first, last = cur.yview()
+                    if first > 0.0 or last < 1.0:
+                        step = -3 if e.delta > 0 else 3
+                        cur.yview_scroll(step, "units")
+                        return "break"
+                except Exception:
+                    pass
+                cur = self._tk_parent(cur)
+                continue
+            if cur in _SCROLL_PARENT:
+                page_scroll = cur
+                break
+            cur = self._tk_parent(cur)
+        if page_scroll is None:
+            return None
+        # 滚动容器被隐藏（不是当前页）时不动作
+        try:
+            if not page_scroll.winfo_ismapped():
+                return None
+        except Exception:
+            pass
+        return self._wheel(page_scroll, e)
 
     def _make_canvas(self, f, key):
         """在给定容器里放一个可滚动的自绘画布，并挂到 self.cv_<key>。"""
@@ -6854,9 +6957,43 @@ class App:
         cv.configure(yscrollcommand=sb.set)
         cv.pack(side="left", fill="both", expand=True)
         sb.pack(side="right", fill="y")
-        cv.bind("<MouseWheel>", lambda e, c=cv: self._wheel(c, e))
         cv.bind("<Configure>", lambda e: self.redraw(force=True))
         setattr(self, "cv_" + key, SC(cv))
+        self._register_scroll(cv, key)
+
+    def _bind_scroll(self, cv, key, gum=0):
+        """登记一页的滚动容器，并给它挂一个窗口级滚轮兜底（见 _on_any_wheel）。
+
+        `gum` 是自定义栏距（页面容器时内层预留的右边距，逻辑像素）；缺省
+        沿用 _SCROLL_GUTTER。这里只做登记，滚轮事件由全局 bind_all 转发。
+        """
+        _SCROLL_PARENT[cv] = key
+        setattr(self, "cv_" + key, cv)
+
+    def _wrap_scroll_page(self, f, key):
+        """给整页套一个纵向滚动容器（与 _scroll_host 同一套骨架），返回内层 Frame。
+
+        模型 / 聊天 / 基准 / 文档这四页原来不滚：内容比窗口高时底部直接
+        被裁掉、没有滚动条，滚轮也没反应。统一收进这个容器后，滚轮走
+        _on_any_wheel，滚动条自己画。
+        """
+        cv = tk.Canvas(f, bg=C.BG, highlightthickness=0, width=1, height=1)
+        sb = ttk.Scrollbar(f, orient="vertical", command=cv.yview)
+        cv.configure(yscrollcommand=sb.set)
+        cv.pack(side="left", fill="both", expand=True)
+        sb.pack(side="right", fill="y")
+        inner = tk.Frame(cv, bg=C.BG)
+        win = cv.create_window((0, 0), window=inner, anchor="nw")
+        inner.bind("<Configure>",
+                   lambda e: cv.configure(scrollregion=cv.bbox("all")))
+        def _resize(e, c=cv, i=win):
+            c.itemconfigure(i, width=max(1, e.width - P(_SCROLL_GUTTER)))
+            bbox = c.bbox("all")
+            if bbox and bbox[3] <= e.height:
+                c.yview_moveto(0)
+        cv.bind("<Configure>", _resize)
+        self._bind_scroll(cv, key)
+        return inner
 
     def _scroll_host(self, parent, key):
         """给普通控件页套一个纵向滚动容器，返回可以往里 pack 的内层 Frame。
@@ -6886,12 +7023,10 @@ class App:
             if bbox and bbox[3] <= e.height:
                 c.yview_moveto(0)
         cv.bind("<Configure>", _resize)
-        # 鼠标在内层控件上时也能滚（滚轮事件默认不冒泡到画布）。
-        # 走统一的 _wheel：内容不足一屏时吃掉事件，避免滑进负坐标留出空白。
-        cv.bind("<MouseWheel>", lambda e, c=cv: self._wheel(c, e))
-        for w in (inner,):
-            w.bind("<MouseWheel>", lambda e, c=cv: self._wheel(c, e))
+        # 鼠标在内层控件上时也能滚：靠窗口级 bind_all 的全局处理函数转发
+        # （Tk 的滚轮事件不冒泡到父画布，只在绑定的那个控件上触发一次）。
         setattr(self, "cv_" + key, cv)
+        self._register_scroll(cv, key)
         return inner
 
     def _page_slots(self):
@@ -7032,7 +7167,7 @@ class App:
 
     # ---------- 模型页 ----------
     def _page_models(self):
-        f = self.pages["models"]
+        f = self._wrap_scroll_page(self.pages["models"], "models")
         head = tk.Frame(f, bg=C.BG)
         head.pack(fill="x", pady=(0, P(G.S2)))
         tk.Label(head, text=tr("tab.models"), bg=C.BG, fg=C.TEXT,
@@ -8001,11 +8136,8 @@ class App:
         self.lib_tv.pack(side="left", fill="x", anchor="n")
         sb.pack(side="right", fill="y")
         self.lib_tv.bind("<<TreeviewSelect>>", self._lib_select)
-        # Treeview 会吃掉滚轮事件，这页本身已是滚动容器，转发给外层画布更符合预期。
-        # 走 _wheel 而不是裸 yview_scroll：内容不足一屏时不允许滑进负坐标。
-        self.lib_tv.bind("<MouseWheel>",
-                         lambda e: self._wheel(getattr(self, "cv_lib", None), e)
-                         if getattr(self, "cv_lib", None) is not None else "break")
+        # 滚轮：交给窗口级 _on_any_wheel 统一分发 —— 表格自己有纵向滚动条时
+        # 由表格自己滚（行多时），行少时滚动不了也不会把整页卡住。
         # Treeview 的 tag 只能整行着色，无法只染一个单元格。
         # 所以不用前景色区分档位（整行变绿反而让人以为整行都是"可运行"），
         # 改为：只有"不可行"用红字警示（这是需要用户停下看的），其余保持正文色。
@@ -8921,16 +9053,7 @@ class App:
 
     def _page_svc(self):
         f = self.pages["svc"]
-        cv = tk.Canvas(f, bg=C.BG, highlightthickness=0, width=1, height=1)
-        sb = ttk.Scrollbar(f, orient="vertical", command=cv.yview)
-        cv.configure(yscrollcommand=sb.set)
-        cv.pack(side="left", fill="both", expand=True)
-        sb.pack(side="right", fill="y")
-        inner = tk.Frame(cv, bg=C.BG)
-        win = cv.create_window((0, 0), window=inner, anchor="nw")
-        inner.bind("<Configure>", lambda e: cv.configure(scrollregion=cv.bbox("all")))
-        cv.bind("<Configure>", lambda e: cv.itemconfigure(win, width=e.width))
-        cv.bind("<MouseWheel>", lambda e, c=cv: self._wheel(c, e))
+        inner = self._wrap_scroll_page(f, "svc")
 
         def section(title, sub=None):
             box = RCard(inner)
@@ -9965,16 +10088,7 @@ class App:
     # ---------- 引擎页界面 ----------
     def _page_eng(self):
         f = self.pages["eng"]
-        cv = tk.Canvas(f, bg=C.BG, highlightthickness=0, width=1, height=1)
-        sb = ttk.Scrollbar(f, orient="vertical", command=cv.yview)
-        cv.configure(yscrollcommand=sb.set)
-        cv.pack(side="left", fill="both", expand=True)
-        sb.pack(side="right", fill="y")
-        inner = tk.Frame(cv, bg=C.BG)
-        win = cv.create_window((0, 0), window=inner, anchor="nw")
-        inner.bind("<Configure>", lambda e: cv.configure(scrollregion=cv.bbox("all")))
-        cv.bind("<Configure>", lambda e: cv.itemconfigure(win, width=e.width))
-        cv.bind("<MouseWheel>", lambda e, c=cv: self._wheel(c, e))
+        inner = self._wrap_scroll_page(f, "eng")
         self.eng_inner = inner
 
         def section(title, sub=None):
@@ -10137,6 +10251,8 @@ class App:
         self.ev_cv = tk.Canvas(sv, bg=C.CARD, highlightthickness=0, height=P(56), width=1)
         self.ev_cv.pack(fill="x")
         self.ev_cv.bind("<Configure>", lambda e: self._ev_paint())
+        self.ev_cv.bind("<Button-1>", self._ev_row_click)
+        self.ev_cv.bind("<Motion>", self._ev_row_hover)
         self.ev_ver = None                   # {"latest": "v0.9.0", "ver": "0.9.0"}
         self.ev_inst = None                  # 已装列表（toolkit.engine_scan 的结果）
         self.ev_busy = False
@@ -10277,18 +10393,36 @@ class App:
         except Exception:
             pass
         for p in (os.path.join(APP_HOME, "engine"), os.path.join(os.path.expanduser("~"), "Basalt"),
-                  os.path.join(os.path.dirname(active), "engine")):
+                  os.path.join(os.path.dirname(active), "engine"),
+                  os.path.join(APP_HOME, "..", "Basalt", "basalt-launcher", "engine")):
             if p and p not in parents:
                 parents.append(p)
+        # 已装版本里也要包含上一次/其它配置记得的引擎目录的父目录：
+        # 用户当前指着 v0.8.0 时，v0.10.0 装在 basalt-launcher/engine/ 下，
+        # 只按 active 的父目录（D://Basalt）会扫不到它 —— 版本列表就少了
+        # 一个明明装着的版本，也就没法在列表里切回去。
+        try:
+            saved = [str((self.settings or {}).get("engine_dir") or ""),
+                     str(getattr(self, "eng_engine_dir", "") or "")]
+            for sv in saved:
+                par = os.path.dirname(sv.rstrip("\\/")) if sv else ""
+                if par and par not in parents:
+                    parents.append(par)
+        except Exception:
+            pass
         parents = [p for p in parents if p and os.path.isdir(p)]
 
         def work():
+            # 先只做本地扫描并立刻回填界面：版本列表不依赖网络，
+            # 联网查上游是 1~10 秒的量级（网络抖动时更久）。旧实现把两件事
+            # 绑在一个 work 里，网慢时列表会一直停在「正在扫描」。
             try:
                 found = _tk_backend.engine_scan(parents, active=active)
             except Exception:
                 found = []
-            # 上游版本每次扫描都刷新（结果 3 秒量级，且在后台线程）；
-            # 联网失败时退回上一次的缓存，不让卡片停在「查不到」上。
+            self._ui(lambda: self._ev_done(found, None, None, local_only=True))
+            # 上游版本每次扫描都刷新；联网失败时退回上一次的缓存，
+            # 不让卡片停在「查不到」上。
             info = None
             try:
                 info = engine_release_info()
@@ -10303,10 +10437,16 @@ class App:
 
         threading.Thread(target=work, daemon=True).start()
 
-    def _ev_done(self, found, tag, info=None):
+    def _ev_done(self, found, tag, info=None, local_only=False):
         self._ev_scanning = False
         self.ev_inst = found or []
-        self.ev_ver = {"latest": tag, "ver": (tag or "").lstrip("v")}
+        if local_only:
+            # 本地扫描先回填：版本号沿用上一轮的缓存（ev_ver），
+            # 联网结果回来后再走一次 _ev_done 更新「上游最新」。
+            if not getattr(self, "ev_ver", None):
+                self.ev_ver = {"latest": "", "ver": ""}
+        else:
+            self.ev_ver = {"latest": tag or "", "ver": (tag or "").lstrip("v")}
         if info:
             self.ev_info = info
         self._ev_paint()
@@ -10374,8 +10514,21 @@ class App:
         if kind == "up_to_date":
             lbl.configure(text=tr("ev.upToDateLine", v=v["latest"]), fg=C.GREEN_T)
         elif kind == "newer_local":
-            lbl.configure(text=tr("ev.newerLocalLine", v=v["latest"]),
-                          fg=C.BLUE)
+            # 命中版本缺 .venv / cuBLAS 时，别写「可直接切换」——切过去起不来。
+            hit0 = None
+            for it in (getattr(self, "ev_inst", None) or []):
+                try:
+                    if _ver_tuple(it.get("version") or "") == _ver_tuple(v["latest"]):
+                        hit0 = it
+                        break
+                except Exception:
+                    continue
+            if hit0 is not None and (hit0.get("pymissing") or hit0.get("cublasmissing")):
+                lbl.configure(text=tr("ev.newerLocalBroken", v=v["latest"], cur=v["cur"]),
+                              fg=C.ORANGE_T)
+            else:
+                lbl.configure(text=tr("ev.newerLocalLine", v=v["latest"]),
+                              fg=C.BLUE)
         elif kind == "outdated":
             lbl.configure(text=tr("ev.latestLine", v=v["latest"], cur=v["cur"]), fg=C.TEXT2)
         elif kind == "unknown":
@@ -10400,12 +10553,29 @@ class App:
                         break
                 except Exception:
                     continue
+            _miss = []
             if hit is not None:
-                b = Btn(box, tr("ev.switchOnly"), lambda p=hit.get("path") or "": self._ev_use(p),
-                        "primary", h=28)
-                b.pack(side="left")
-            tk.Label(box, text=tr("ev.newerLocalSub"), bg=C.CARD, fg=C.TEXT3,
-                     font=F(12)).pack(side="left", padx=(P(G.S2), 0))
+                if hit.get("pymissing"):
+                    _miss.append(tr("ev.missPy"))
+                if hit.get("cublasmissing"):
+                    _miss.append(tr("ev.missCuBLAS"))
+            if hit is not None:
+                if _miss:
+                    # 上游最新已装在本机，但缺 .venv / cuBLAS：切过去也起不来。
+                    # 不给「直接切换」主按钮 —— 那会让人以为点一下就能用，
+                    # 结果换来一句"Python 环境缺少依赖包"。改为说明必须先补什么。
+                    tk.Label(box, text=tr("ev.missHint", miss="、".join(_miss)),
+                             bg=C.CARD, fg=C.ORANGE_T, font=F(12, "bold"),
+                             justify="left", anchor="w").pack(side="left")
+                    b = Btn(box, tr("ev.useTag"), lambda p=hit.get("path") or "": self._ev_use(p),
+                            "secondary", h=28)
+                    b.pack(side="left", padx=(P(G.S2), 0))
+                else:
+                    b = Btn(box, tr("ev.switchOnly"), lambda p=hit.get("path") or "": self._ev_use(p),
+                            "primary", h=28)
+                    b.pack(side="left")
+                    tk.Label(box, text=tr("ev.newerLocalSub"), bg=C.CARD, fg=C.TEXT3,
+                             font=F(12)).pack(side="left", padx=(P(G.S2), 0))
         try:
             # 按钮行重建后把视口钉在原来的位置；idle 回调里再量一次，等布局结算完
             if box is not None and App._alive(box):
@@ -10480,11 +10650,31 @@ class App:
         self.settings["engine_dir"] = path
         self.settings["engine_cwd"] = path
         self.eng_exe = ""          # 置空让 engine_argv 从新的 engine_dir 重新取 exe
+        # 上一次启动失败的原因是上一个版本报的（比如 v0.10.0 缺依赖）；
+        # 留在状态卡上会让人以为新切的版本也有同样问题。清掉。
+        self._eng_last_err = ""
+        if self.engine_state == "failed":
+            self.engine_state = "idle"
         self.eng_reload()
         self._ev_rescan()
         self._chk_rerun()
         self._sync_engine_btns()
-        self._toast(tr("ev.switched", v=os.path.basename(path.rstrip("\\/"))), 2600)
+        nm = os.path.basename(path.rstrip("\\/"))
+        # 切到的版本缺 .venv / cuBLAS 时，toast 不能说「已切换」就完事 ——
+        # 用户下一步点启动必然失败。这里直接把缺什么讲清楚。
+        miss = []
+        try:
+            _pr = _tk_backend.engine_probe(path)
+            if _pr.get("pymissing"):
+                miss.append(tr("ev.missPy"))
+            if _pr.get("cublasmissing"):
+                miss.append(tr("ev.missCuBLAS"))
+        except Exception:
+            pass
+        if miss:
+            self._toast(tr("ev.switchedBroken", v=nm, miss="、".join(miss)), 5200, kind="warn")
+        else:
+            self._toast(tr("ev.switched", v=nm), 2600)
 
     def _ev_install(self):
         """安装上游最新引擎：先给更新预览，由用户决定是否更新。
@@ -10573,26 +10763,123 @@ class App:
         g.create_text(x0, 6, text=tr("ev.groupInstalled"), anchor="w",
                       fill=C.TEXT3, font=F(12, "bold"))
         y = 26
+        # 每行都是一条可点的切换入口：旧版页面上「已安装的版本」只是死列表，
+        # 用户想用本机已装的老版本（比如 0.8.0 有 .venv 能跑）时只能去上层
+        # 结论行碰运气 —— 上游最新装上了、本机又装了旧版时，结论行只给
+        # 「已安装·直接切换」到*最新*，老版本永远点不到。现在行本身可点：
+        # 非当前版本的行右端挂「切换」按钮，点整行或按钮都会切过去。
         for it in inst:
             ver = it.get("version") or "–"
             name = it.get("name") or ""
             size_mb = it.get("size_mb") or 0
+            path = it.get("path") or ""
+            active = bool(it.get("active"))
+            tag = "evrow_" + str(ver)
+            # 行底：当前使用行淡绿底；其它行 hover 时由绑定换底
+            cv.create_rectangle(x0 * S, (y - 8) * S, x1 * S, (y + 16) * S,
+                                fill=(mix(C.GREEN, C.CARD, 0.86) if active else C.CARD),
+                                outline="", tags=(tag, "evrow"))
+            if not active and path:
+                # 整行都可点：透明矩形只在事件上生效
+                cv.create_rectangle(x0 * S, (y - 8) * S, x1 * S, (y + 16) * S,
+                                    fill="", outline="",
+                                    tags=(tag, "evrow", "evclick"))
             g.create_text(x0, y + 4, text="v" + str(ver), anchor="w",
-                          fill=C.TEXT, font=F(14, "bold"))
-            g.create_text(x0 + 64, y + 4, text=name, anchor="w", fill=C.TEXT3, font=F(12))
+                          fill=C.TEXT, font=F(14, "bold"), tags=(tag, "evrow"))
+            g.create_text(x0 + 64, y + 4, text=name, anchor="w", fill=C.TEXT3, font=F(12),
+                          tags=(tag, "evrow"))
             tx = x0 + 64 + tw(name, 12) + 12
-            if it.get("active"):
+            if active:
                 g.create_text(tx, y + 4, text="● " + tr("ev.active"), anchor="w",
-                              fill=C.GREEN_T, font=F(12, "bold"))
+                              fill=C.GREEN_T, font=F(12, "bold"), tags=(tag, "evrow"))
             elif it.get("newest"):
                 g.create_text(tx, y + 4, text=tr("ev.newest"), anchor="w",
-                              fill=C.BLUE, font=F(12))
+                              fill=C.BLUE, font=F(12), tags=(tag, "evrow"))
+            # 缺件提示：这个版本连 serve 都起不来（缺 .venv / cuBLAS），
+            # 必须在列表里就看见，否则用户切过去点启动才被报错打脸。
+            miss = []
+            if it.get("pymissing"):
+                miss.append(tr("ev.missPy"))
+            if it.get("cublasmissing"):
+                miss.append(tr("ev.missCuBLAS"))
+            if miss and it.get("valid"):
+                mx = tx + (tw("● " + tr("ev.active"), 12, "bold") + 12 if active
+                           else (tw(tr("ev.newest"), 12) + 12 if it.get("newest") else 0))
+                g.create_text(mx, y + 4, text=" · ".join(miss), anchor="w",
+                              fill=C.ORANGE_T, font=F(12), tags=(tag, "evrow"))
             if size_mb:
-                g.create_text(x1 - 4, y + 4, text="%.0f MB" % size_mb, anchor="e",
-                              fill=C.TEXT3, font=F(12))
-            y += 26
+                # 有切换按钮的话体积往左挪一点，给按钮留位
+                bx = x1 - (66 if (path and not active) else 4)
+                g.create_text(bx, y + 4, text="%.0f MB" % size_mb, anchor="e",
+                              fill=C.TEXT3, font=F(12), tags=(tag, "evrow"))
+            if path and not active:
+                # 「切换」小胶囊：只作视觉提示，点击由整行 evclick 统一处理。
+                # 缺 .venv/cuBLAS 的行不写「设为当前」——它设成当前也起不来，
+                # 写「设为当前」会让人以为点完就能用。统一用中性的「切换」。
+                bx1, bx2 = x1 - 56, x1 - 4
+                cv.create_rectangle(bx1 * S, (y - 4) * S, bx2 * S, (y + 12) * S,
+                                    fill=C.FILL2, outline="", tags=(tag, "evrow", "evclick"))
+                g.create_text((bx1 + bx2) / 2, y + 4, text=tr("ev.switchBtn"), anchor="center",
+                              fill=C.BLUE_T, font=F(12, "bold"),
+                              tags=(tag, "evrow", "evclick"))
+            y += 30
         need = int(y + 4)
         cv.configure(height=P(need), scrollregion=(0, 0, W, need))
+
+    def _ev_row_click(self, e):
+        """点「已安装的版本」列表里的某一行 → 切到这个版本（_ev_use）。
+
+        整行是一个点击区：画布上被点中的 item 有 evrow_<ver> tag，
+        再按版本号回查 ev_inst 拿到路径。
+        """
+        cv = getattr(self, "ev_cv", None)
+        if cv is None or not App._alive(cv):
+            return
+        try:
+            x = cv.canvasx(e.x)
+            y = cv.canvasy(e.y)
+        except Exception:
+            return
+        hit = None
+        for it in (cv.find_overlapping(x - 1, y - 1, x + 1, y + 1) or ()):
+            tags = cv.gettags(it) or ()
+            if "evclick" in tags:
+                hit = it
+                break
+        if hit is None:
+            return
+        ver = ""
+        for t in (cv.gettags(hit) or ()):
+            if str(t).startswith("evrow_"):
+                ver = str(t)[len("evrow_"):]
+                break
+        if not ver:
+            return
+        for it in (getattr(self, "ev_inst", None) or []):
+            if str(it.get("version") or "") == ver:
+                p = it.get("path") or ""
+                if p:
+                    self._ev_use(p)
+                return
+
+    def _ev_row_hover(self, e):
+        """已装列表 hover：把光标换成手型，提示整行可点。"""
+        cv = getattr(self, "ev_cv", None)
+        if cv is None or not App._alive(cv):
+            return
+        try:
+            x = cv.canvasx(e.x)
+            y = cv.canvasy(e.y)
+            over = False
+            for it in (cv.find_overlapping(x - 1, y - 1, x + 1, y + 1) or ()):
+                if "evclick" in (cv.gettags(it) or ()):
+                    over = True
+                    break
+            want = "hand2" if over else ""
+            if str(cv.cget("cursor") or "") != want:
+                cv.configure(cursor=want)
+        except Exception:
+            pass
 
     def _ev_paint_buttons(self, inst):
         """兼容旧调用：切换入口已并入 _ev_refresh_conclusion，这里不再单独放按钮。"""
@@ -10687,7 +10974,8 @@ class App:
         res = self.plan_result
         if not res or not res.get("ok"):
             cv.configure(height=P(56))
-            cv.create_text(12, 22, text=tr("plan.pick"), anchor="w", fill=C.TEXT3, font=F(13))
+            g0 = SC(cv)
+            g0.create_text(12, 22, text=tr("plan.pick"), anchor="w", fill=C.TEXT3, font=F(13))
             self.plan_verdict.configure(text="")
             return
         W = max(cv.winfo_width() / S if cv.winfo_width() > 1 else 760, 420)
@@ -10699,19 +10987,33 @@ class App:
             "ram":  [C.BLUE, C.TEAL, C.INDIGO, C.SEP2],
             "disk": [C.ORANGE, C.TEAL],
         }
+        # 每层（显卡 / 内存 / 硬盘）的纵向排版必须**逐层推进**：
+        # 旧代码三层共用「y += 30」，而图例最多会折成两行（ly 又 +18），
+        # 于是下一层的标题会直接压在上一层的图例行上 —— 用户截图里
+        # 「内存」砸在「fixed weights 3.0」上、就是这条规则没落实到每一层。
+        # 现在：标题行 22px → 条 12px → 图例逐行 18px，画完再 +14 间隔。
+        HEAD_H = 22          # 标题/副标题行高
+        BAR_H = 12           # 堆叠条高
+        BAR_GAP = 8          # 标题行底到条顶
+        LEG_TOP = 6          # 条底到第一行图例
+        LEG_H = 18           # 每行图例高
+        SEC_GAP = 12         # 层与层之间
         for t in (res.get("tiers") or []):
             key = t.get("key")
             label = {"gpu": tr("plan.gpu"), "ram": tr("plan.ram"),
                      "disk": tr("plan.disk")}.get(key, t.get("label"))
             total = float(t.get("total_gib") or 0)
             parts = t.get("parts") or []
-            cv.create_text(x0, y + 8, text=label, anchor="w", fill=C.TEXT, font=F(13, "bold"))
-            cv.create_text(x1, y + 8, anchor="e", fill=C.TEXT2, font=F(12),
-                           text="%s / %s GiB  ·  %s" % (num(t.get("used_gib"), 1), num(total, 1),
-                                                       tr("plan.used")))
-            by = y + 26
+            # 注意：标题/用量行必须走 g（SC 包装，坐标乘 S），
+            # 与下面的堆叠条/图例保持同一坐标系；否则 125% 缩放下标题落在
+            # 逻辑坐标（未乘 S）、图例落在物理坐标（已乘 S）→ 文字互相叠压。
+            g.create_text(x0, y + 9, text=label, anchor="w", fill=C.TEXT, font=F(13, "bold"))
+            g.create_text(x1, y + 9, anchor="e", fill=C.TEXT2, font=F(12),
+                          text="%s / %s GiB  ·  %s" % (num(t.get("used_gib"), 1), num(total, 1),
+                                                      tr("plan.used")))
+            by = y + HEAD_H + BAR_GAP
             bar_w = x1 - x0
-            g.create_rectangle(x0, by, x1, by + 12, fill=C.FILL2, outline="")
+            g.create_rectangle(x0, by, x1, by + BAR_H, fill=C.FILL2, outline="")
             cx = x0
             denom = total if total > 0 else max(float(t.get("used_gib") or 0), 0.01)
             seg_colors = colors.get(key, [C.BLUE])
@@ -10723,10 +11025,10 @@ class App:
                 if w <= 0.5:
                     continue
                 col = seg_colors[pi % len(seg_colors)]
-                g.create_rectangle(cx, by, cx + w - 1, by + 12, fill=col, outline="")
+                g.create_rectangle(cx, by, cx + w - 1, by + BAR_H, fill=col, outline="")
                 cx += w
-            # 图例（换行排列）
-            ly = by + 20
+            # 图例（换行排列）：每行都按实际的 ly 递增，层高由最后一行决定
+            ly = by + BAR_H + LEG_TOP
             lx = x0
             for pi, p in enumerate(parts):
                 col = seg_colors[pi % len(seg_colors)]
@@ -10734,11 +11036,11 @@ class App:
                 item_w = 13 + tw(txt, 12) + 22
                 if lx > x0 and lx + item_w - 22 > x1:
                     lx = x0
-                    ly += 18
+                    ly += LEG_H
                 g.create_rectangle(lx, ly + 2, lx + 8, ly + 10, fill=col, outline="")
                 g.create_text(lx + 13, ly + 6, text=txt, anchor="w", fill=C.TEXT2, font=F(12))
                 lx += item_w
-            y = ly + 30
+            y = ly + LEG_H + SEC_GAP
         need = int(y + 8)
         cv.configure(height=P(need), scrollregion=(0, 0, W, need))
         v = res.get("verdict") or {}
@@ -12270,7 +12572,7 @@ class App:
 
     # ---------- 对话页 ----------
     def _page_chat(self):
-        f = self.pages["chat"]
+        f = self._wrap_scroll_page(self.pages["chat"], "chat")
         # 这一条原来是一排裸标签 + 裸开关，直接铺在页面底色上：
         # 「Salty 助手」开关是开、紧挨着的「思考」开关是关，两个 26px 的胶囊
         # 颜色不同（绿 / 灰），读起来像"两个控件样式不统一"，而实际是
@@ -12803,7 +13105,7 @@ class App:
 
     # ---------- 基准页 ----------
     def _page_bench(self):
-        f = self.pages["bench"]
+        f = self._wrap_scroll_page(self.pages["bench"], "bench")
         head = tk.Frame(f, bg=C.BG)
         head.pack(fill="x")
         tk.Label(head, text=tr("bench.title"), bg=C.BG, fg=C.TEXT, font=F(22, "bold")).pack(side="left")
@@ -13009,7 +13311,7 @@ class App:
 
     # ---------- 文档页 ----------
     def _page_docs(self):
-        f = self.pages["docs"]
+        f = self._wrap_scroll_page(self.pages["docs"], "docs")
         top = tk.Frame(f, bg=C.BG)
         top.pack(fill="x", pady=(0, P(G.S3)))
         self.docs_in = self.field(top, placeholder=tr("docs.placeholder"))
@@ -13444,16 +13746,7 @@ class App:
     # ---------- 工具页 ----------
     def _page_tools(self):
         f = self.pages["tools"]
-        cv = tk.Canvas(f, bg=C.BG, highlightthickness=0, width=1, height=1)
-        sb = ttk.Scrollbar(f, orient="vertical", command=cv.yview)
-        cv.configure(yscrollcommand=sb.set)
-        cv.pack(side="left", fill="both", expand=True)
-        sb.pack(side="right", fill="y")
-        inner = tk.Frame(cv, bg=C.BG)
-        win = cv.create_window((0, 0), window=inner, anchor="nw")
-        inner.bind("<Configure>", lambda e: cv.configure(scrollregion=cv.bbox("all")))
-        cv.bind("<Configure>", lambda e: cv.itemconfigure(win, width=e.width))
-        cv.bind("<MouseWheel>", lambda e, c=cv: self._wheel(c, e))
+        inner = self._wrap_scroll_page(f, "tools")
 
         def section(title):
             box = RCard(inner)
@@ -14362,6 +14655,10 @@ class App:
             return
         self.engine_state = "running"
         self._eng_last_err = ""
+        try:
+            self._eng_start_dir = os.path.dirname(os.path.dirname(argv[0]))
+        except Exception:
+            self._eng_start_dir = ""
         threading.Thread(target=self._engine_reader, daemon=True).start()
         threading.Thread(target=self._engine_watch, args=(self.engine_proc,),
                          daemon=True).start()
@@ -14401,6 +14698,7 @@ class App:
     def _engine_reader(self):
         p = self.engine_proc
         last_line = ""
+        err_lines = []          # 子进程打印过的所有 "error:" 行（一次可能有多条）
         try:
             for line in (p.stdout or []):
                 if self.stop.is_set():
@@ -14409,6 +14707,10 @@ class App:
                 if line:
                     self._eng_log(line)
                     last_line = line.strip()
+                    if "error" in line.lower():
+                        err_lines.append(line.strip())
+                        if len(err_lines) > 20:
+                            err_lines = err_lines[-20:]
         except Exception:
             pass
         code = p.wait()
@@ -14420,8 +14722,10 @@ class App:
         # 改为读 engine_stop() 一开始就置位的停止意图标志，与谁先抢到无关。
         stopped = self.engine_stop_req.is_set() or self.engine_state == "stopping"
         self.engine_state = "idle" if (code == 0 or stopped) else "failed"
+        edir = getattr(self, "_eng_start_dir", "") or getattr(self, "eng_engine_dir", "") or ""
         if not (code == 0 or stopped):
-            self._eng_last_err = self._engine_exit_hint(last_line, code)
+            self._eng_last_err = self._engine_exit_hint(last_line, code, edir,
+                                                        err_lines=err_lines)
         else:
             self._eng_last_err = ""
         self._eng_log(tr("eng.exited", code=code),
@@ -14431,21 +14735,39 @@ class App:
         # 用户点「启动」后界面只闪一句"正在启动"、然后什么都没发生 —— 看起来
         # 就是"点启动没响应"。这里把最后那条错误行捞出来弹给用户看。
         if not (code == 0 or stopped):
-            msg = self._engine_exit_hint(last_line, code)
+            msg = self._eng_last_err or self._engine_exit_hint(last_line, code, edir,
+                                                               err_lines=err_lines)
             if msg:
                 # toast 保留 5 秒并把窗口提到最显眼处；同时 _eng_last_err 已经
                 # 记下，状态卡里会一直显示原因直到下次启动
                 self._ui(lambda m=msg: self._toast(m, 5200, kind="warn"))
 
-    def _engine_exit_hint(self, last_line, code):
-        """把子进程最后一行翻成人话；没有可用信息时返回通用失败句。"""
-        ln = (last_line or "").strip()
-        if "cublas" in ln.lower():
-            return tr("eng.failCublas")
-        if "python environment" in ln.lower() or "lacks " in ln.lower():
-            return tr("eng.failPython")
-        if "address" in ln.lower() and "use" in ln.lower():
+    def _engine_exit_hint(self, last_line, code, engine_dir=None, err_lines=None):
+        """把子进程最后一行翻成人话；没有可用信息时返回通用失败句。
+
+        两种「缺东西」的提示都要带上可执行步骤：引擎的 `basalt serve` 在
+        真正启动前会先跑一遍 doctor，缺啥会打印 `error: ...` 一行。
+        v0.10.0 同时缺 cuBLAS 和 Python 环境时会打两行 error —— 只看 last_line
+        只知道后一行（Python），漏掉 cuBLAS，用户照提示修完 Python 再点启动
+        还是失败。所以这里把整段 err_lines 一起看，两类都命中就用 failBoth。
+        """
+        pool = list(err_lines or [])
+        if last_line:
+            pool.append(last_line)
+        low = "\n".join(pool).lower()
+        # 缺 cuBLAS / 缺 Python 环境是同一次检查里的两个 error 行，
+        # 末尾那行不一定是用户在意的那个：两类都命中时两条都带上。
+        has_cublas = "cublas" in low
+        has_py = ("python environment" in low) or ("lacks " in low)
+        if has_cublas and has_py:
+            return tr("eng.failBoth", d=(engine_dir or tr("ev.p.unknown")))
+        if has_cublas:
+            return tr("eng.failCublas", d=(engine_dir or tr("ev.p.unknown")))
+        if has_py:
+            return tr("eng.failPython", d=(engine_dir or tr("ev.p.unknown")))
+        if "address" in low and "use" in low:
             return tr("eng.failPort")
+        ln = (last_line or "").strip()
         if ln.startswith("basalt serve: error:"):
             ln = ln.split("error:", 1)[1].strip()
         if ln:
@@ -14616,16 +14938,7 @@ class App:
     # ======================================================================
     def _page_set(self):
         f = self.pages["set"]
-        cv = tk.Canvas(f, bg=C.BG, highlightthickness=0, width=1, height=1)
-        sb = ttk.Scrollbar(f, orient="vertical", command=cv.yview)
-        cv.configure(yscrollcommand=sb.set)
-        cv.pack(side="left", fill="both", expand=True)
-        sb.pack(side="right", fill="y")
-        inner = tk.Frame(cv, bg=C.BG)
-        win = cv.create_window((0, 0), window=inner, anchor="nw")
-        inner.bind("<Configure>", lambda e: cv.configure(scrollregion=cv.bbox("all")))
-        cv.bind("<Configure>", lambda e: cv.itemconfigure(win, width=e.width))
-        cv.bind("<MouseWheel>", lambda e, c=cv: self._wheel(c, e))
+        inner = self._wrap_scroll_page(f, "set")
 
         def section(title, sub=None):
             box = RCard(inner)
