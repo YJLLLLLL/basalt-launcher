@@ -1211,6 +1211,8 @@ STR = {
     "ev.newerLocalSub": ("本机已有此版本，可直接切换使用", "This version is already on this machine; switch to it directly"),
     "ev.cardLatest": ("上游最新：{v}", "Latest upstream: {v}"),
     "ev.cardLocal": ("当前：{cur}", "Current: {cur}"),
+    "ev.switchUsable": ("先切到 v{v}", "Switch to v{v} instead"),
+    "ev.switchUsableSub": ("本机还有带完整运行环境的旧版本，可先用它启动", "An older version with a complete runtime is available and can start now"),
     "ev.newerLocalBroken": ("上游最新 {v} 已在本机，但缺运行依赖，切过去起不来", "Latest {v} is on this machine but lacks runtime dependencies; it will not start"),
     "ev.newerLocalLine": ("上游最新 {v} 已在本机，可直接切换",
                           "Latest upstream release {v} is already on this machine; switch to it directly"),
@@ -1221,6 +1223,7 @@ STR = {
     "ev.checking": ("正在检查更新…", "Checking for updates…"),
     "ev.checkFail": ("无法连接版本服务器，请稍后重试", "Could not reach the release server; try again later"),
     "ev.latestLine": ("上游最新：{v} · 当前：{cur}", "Latest upstream: {v} · current: {cur}"),
+    "ev.upToDateBroken": ("已是最新 {v}，但当前这份缺：{miss} —— 修好前启动会失败", "Up to date ({v}) but this copy lacks: {miss} — starting will fail until fixed"),
     "ev.upToDateLine": ("已是最新版本 {v}", "Up to date ({v})"),
     "ev.previewTitle": ("引擎更新预览", "Engine update preview"),
     "ev.p.ver": ("版本", "Version"),
@@ -9530,6 +9533,19 @@ class App:
                 if cfg:
                     break
         cfg_dir = os.path.dirname(cfg) if cfg else (self.engine_cwd or APP_HOME)
+        # 用户/版本卡显式设过的 engine_dir 是最高优先：切换版本 = 改写这个字段，
+        # 若 eng_detect 仍按「配置目录里最新的那个 basalt-v*」挑，切换后一重载
+        # 又被挑回新版 —— 「切换旧引擎无效」就是这个原因。
+        # （engine_argv 早就会优先读它；这里把 eng_detect 也对齐。）
+        pref = str(((getattr(self, "settings", None) or {}).get("engine_dir")
+                    or getattr(self, "engine_cwd", "") or "")).strip()
+        if pref and os.path.isdir(pref):
+            pex = os.path.join(pref, "bin", "basalt.exe")
+            if not os.path.isfile(pex):
+                pex = os.path.join(pref, "basalt.exe")
+            if os.path.isfile(pex):
+                # engine_dir 语义就是「含 bin/ 的那层」，直接用
+                return cfg, pref, pex
         # 引擎二进制有三种常见落位，必须按顺序全试：
         #   1. 配置同目录的 bin\basalt.exe（配置就放在引擎根里）
         #   2. 配置同目录的 basalt-v<ver>-windows-x64\bin\basalt.exe
@@ -10394,7 +10410,12 @@ class App:
             pass
         for p in (os.path.join(APP_HOME, "engine"), os.path.join(os.path.expanduser("~"), "Basalt"),
                   os.path.join(os.path.dirname(active), "engine"),
-                  os.path.join(APP_HOME, "..", "Basalt", "basalt-launcher", "engine")):
+                  os.path.join(APP_HOME, "..", "Basalt", "basalt-launcher", "engine"),
+                  # 引擎常装在 <盘>/Basalt/ 或 <盘>/Basalt/basalt-launcher/ 下
+                  # （如 D://Basalt//basalt-v0.8.0-windows-x64）：当 active 指向
+                  # basalt-launcher\engine\... 时，active 的父目录只是那个 engine 目录，
+                  # 扫不到同盘 Basalt 下的其它版本。补上两级祖先。
+                  os.path.dirname(os.path.dirname(os.path.dirname(active.rstrip("\\/"))))):
             if p and p not in parents:
                 parents.append(p)
         # 已装版本里也要包含上一次/其它配置记得的引擎目录的父目录：
@@ -10512,7 +10533,25 @@ class App:
             return
         kind = v["kind"]
         if kind == "up_to_date":
-            lbl.configure(text=tr("ev.upToDateLine", v=v["latest"]), fg=C.GREEN_T)
+            # 版本号确实最新，但当前这份若缺 .venv / cuBLAS，绿色「已是最新」
+            # 是在骗人（点启动必然失败）。这时改成橙色提示缺什么。
+            cur_hit = None
+            for it in (getattr(self, "ev_inst", None) or []):
+                if it.get("active"):
+                    cur_hit = it
+                    break
+            _m2 = []
+            if cur_hit is not None:
+                if cur_hit.get("pymissing"):
+                    _m2.append(tr("ev.missPy"))
+                if cur_hit.get("cublasmissing"):
+                    _m2.append(tr("ev.missCuBLAS"))
+            if _m2:
+                lbl.configure(text=tr("ev.upToDateBroken", v=v["latest"],
+                                      miss="、".join(_m2)),
+                              fg=C.ORANGE_T)
+            else:
+                lbl.configure(text=tr("ev.upToDateLine", v=v["latest"]), fg=C.GREEN_T)
         elif kind == "newer_local":
             # 命中版本缺 .venv / cuBLAS 时，别写「可直接切换」——切过去起不来。
             hit0 = None
@@ -10537,6 +10576,28 @@ class App:
             lbl.configure(text=tr("ev.none"), fg=C.TEXT3)
         if box is None or not App._alive(box):
             return
+        if kind == "up_to_date":
+            # 当前这份缺 .venv/cuBLAS：给出「切到可用的旧版」的可点路径，
+            # 而不是让用户自己去列表里逐行看。
+            _usable = None
+            try:
+                for it in (getattr(self, "ev_inst", None) or []):
+                    if it.get("active"):
+                        continue
+                    if it.get("pymissing") or it.get("cublasmissing"):
+                        continue
+                    if it.get("version"):
+                        _usable = it
+                        break
+            except Exception:
+                _usable = None
+            if _usable is not None:
+                _ok = _usable
+                Btn(box, tr("ev.switchUsable", v=_ok.get("version")),
+                    lambda p=_ok.get("path") or "": self._ev_use(p),
+                    "primary", h=28).pack(side="left")
+                tk.Label(box, text=tr("ev.switchUsableSub"), bg=C.CARD, fg=C.TEXT3,
+                         font=F(12)).pack(side="left", padx=(P(G.S2), 0))
         if kind == "outdated" and v["latest"]:
             b = Btn(box, tr("ev.install", v=v["latest"]), self._ev_install,
                     "primary", h=28)
