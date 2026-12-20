@@ -21,6 +21,7 @@ import math
 import os
 import queue
 import re
+import shutil
 import subprocess
 import sys
 import threading
@@ -58,7 +59,7 @@ def tk_plan(model_path, opts=None):
 # 版本号的唯一来源。
 # basalt-gui.spec 会从这个变量读出来注入 exe 的文件属性（右键 → 属性 → 详细信息），
 # 界面顶栏也显示它。改版本只改这一处，别在别处再写死一个字符串。
-APP_VERSION = "1.2.0"
+APP_VERSION = "1.2.1"
 
 # PyInstaller 打包后 Tcl/Tk 脚本库被放到 _tcl_data / _tk_data，需在导入 tkinter 前指路
 if getattr(sys, "frozen", False):
@@ -745,9 +746,12 @@ STR = {
     "lib.pullHint": ("owner/repo，如 jesdga/Qwen4-35B-A3B-Basalt", "owner/repo, e.g. jesdga/Qwen4-35B-A3B-Basalt"),
     "lib.pullBtn": ("拉取", "Pull"),
     "lib.pullSources": ("依次尝试 Hugging Face 镜像、Hugging Face 官方、ModelScope", "Tries HF mirror, Hugging Face, then ModelScope"),
-    "lib.masks": ("没有 Mask，全部显示", "No mask, show all"),
-    "lib.mask.installed": ("只看已安装", "Installed only"),
-    "lib.mask.community": ("只看社区", "Community only"),
+    # 三段筛选与「本机体检摘要 + 上次更新 + 刷新」挤在同一行：实测整行请求 980px、
+    # 容器只有 907px，最后 pack 的分段控件被压掉 93px，「只看社区」整段被裁在画布外。
+    # 标签收成两个字的短词（全部 / 已安装 / 社区）后整行降到 750px 左右。
+    "lib.masks": ("全部", "All"),
+    "lib.mask.installed": ("已安装", "Installed"),
+    "lib.mask.community": ("社区", "Community"),
     "lib.mask.none": ("清除筛选", "Clear filter"),
     "lib.mask.on": ("筛选：{name}", "Filter: {name}"),
     "lib.mask.empty": ("无符合筛选条件的条目", "No entries match this filter"),
@@ -838,7 +842,35 @@ STR = {
     "eng.deleteAsk": ("确定删除模型文件 {n}？此操作不可撤销。", "Delete model file {n}? This cannot be undone."),
     "eng.deleted": ("已删除模型文件 {n}", "Deleted model file {n}"),
     "eng.deleteErr": ("删除失败：{e}", "Delete failed: {e}"),
+    "eng.deleteLoaded": ("{n} 正被引擎加载，删不掉。\n先在「模型」页卸载它，或停止引擎。",
+                         "{n} is loaded by the engine and cannot be deleted.\nUnload it on the Models page first, or stop the engine."),
     "eng.noFiles": ("未扫描到 .basalt 文件", "No .basalt files found"),
+    # 写进日志页的启动器自述行。原来是写死的中文，切到英文界面后日志里仍是中文。
+    "lg.switchFallback": ("引擎内切换失败（{w}），改为重启引擎加载 {m}",
+                          "In-engine switch failed ({w}); restarting the engine to load {m}"),
+    "lg.noRestart": ("无法重启引擎：cfg={c} exe={e} exists={x}",
+                     "Cannot restart the engine: cfg={c} exe={e} exists={x}"),
+    "lg.cfgReadErr": ("读配置失败：{e}", "Failed to read the configuration: {e}"),
+    "lg.noAlias": ("配置里没有 alias={m} 的模型条目", "No model entry with alias={m} in the configuration"),
+    "lg.tmpWriteErr": ("写临时配置失败：{e}", "Failed to write the temporary configuration: {e}"),
+    "lg.portBusy": ("旧引擎未能停止，8080 端口仍被占用，已放弃切换",
+                    "The old engine did not stop and port 8080 is still in use; switch aborted"),
+    "lg.exitedAtOnce": ("引擎进程启动后立即退出（code={c}）",
+                        "The engine process exited immediately after start (code={c})"),
+    "lg.needModels": ('需要 {"models": {...}}', 'Expected {"models": {...}}'),
+    "eng.reveal": ("定位", "Show"),
+    "eng.modelNoFile": ("未填权重文件", "no weights file"),
+    "eng.removeAsk": ("从配置中删除模型条目「{a}」？保存后引擎将不再加载它。",
+                      "Remove model entry “{a}” from the configuration? Once saved, the engine will no longer load it."),
+    "eng.alreadyInCfg": ("{n} 已在配置中，未重复添加", "{n} is already in the configuration"),
+    "eng.deleteInCfgAsk": ("{n} 正被配置里的条目「{a}」使用。删除文件会连这些条目一起从配置中移除并保存，此操作不可撤销。确定继续？",
+                           "{n} is used by configuration entries “{a}”. Deleting the file also removes those entries from the configuration and saves it. This cannot be undone. Continue?"),
+    "eng.saveMissing": ("{n} 个模型条目的权重文件在本机找不到：{l}", "{n} model entries point to files that are not on this machine: {l}"),
+    "eng.saveMissingAsk": ("有 {n} 个模型条目的权重文件在本机找不到：\n\n{l}\n\n引擎按这些路径加载会失败。仍然保存配置吗？",
+                           "{n} model entries point to weights files that are not on this machine:\n\n{l}\n\nThe engine will fail to load them. Save the configuration anyway?"),
+    "eng.unsaved": ("配置未保存", "Unsaved configuration"),
+    "eng.unsavedAsk": ("引擎配置有未保存的改动。\n\n是：保存后关闭\n否：不保存直接关闭\n取消：留在窗口里",
+                       "The engine configuration has unsaved changes.\n\nYes: save and close\nNo: close without saving\nCancel: stay"),
     "eng.cfgMissing": ("未找到 basalt_config.json，请使用「浏览…」指定路径", "basalt_config.json not found; use Browse… to set the path"),
     "eng.cfgBad": ("配置文件解析失败", "Failed to parse the configuration file"),
     "eng.cfgSaved": ("已保存配置 {p}（原文件备份为 .bak）", "Saved {p} (previous file kept as .bak)"),
@@ -1022,9 +1054,11 @@ STR = {
     "models.offIdle": ("引擎未运行", "Engine stopped"),
     "models.offNote": ("以下为本机扫描到的模型权重文件 · 引擎启动后显示加载状态",
                        "Model weights found on this machine · load status appears once the engine runs"),
-    "models.offNote2": ("本机权重文件未写入引擎配置，可复制以下路径手动加入：",
-                        "These files are not in the engine config. Paths to add:"),
+    "models.offNote2": ("还有 {n} 个权重文件没写进引擎配置，点该行的「加入引擎配置」把它们加进去。",
+                        "{n} weights files are not in the engine config yet. Use “Add to engine config” on those rows."),
     "models.offUse": ("加入引擎配置", "Add to engine config"),
+    "models.onMissTitle": ("还有 {n} 个本机权重文件没写进引擎配置（现在就能加，重启引擎后生效）",
+                           "{n} local weights files are not in the engine config yet (you can add them now; they take effect after an engine restart)"),
     "models.offUsed": ("已加入引擎配置", "In engine config"),
     "models.offDone": ("已写入 {name}，下次启动引擎时生效", "{name} was added; it takes effect the next time the engine starts"),
     "models.offFail": ("写入引擎配置失败：{e}", "Could not write the engine config: {e}"),
@@ -1143,11 +1177,13 @@ STR = {
     "set.wdStart": ("启动守护", "Start watchdog"),
     "set.wdStopping": ("正在停止守护…", "Stopping watchdog…"),
     "set.wdStarting": ("正在启动守护…", "Starting watchdog…"),
-    "set.est": ("占用预估", "Footprint estimate"),
-    "set.estSub": ("按当前模型与配置参数，实时估算显存、内存与硬盘占用", "Live estimate of VRAM, RAM and disk for the loaded model"),
+    "set.est": ("当前占用", "Current usage"),
+    "set.estSub": ("本机显存、内存与模型所在盘此刻的实际占用", "Live VRAM, RAM and model-drive usage on this machine"),
     "set.estVram": ("显存", "VRAM"),
     "set.estRam": ("内存", "RAM"),
-    "set.estDisk": ("硬盘（模型文件）", "Disk (model files)"),
+    # 这一行量的是模型所在那块盘整盘已用空间，不是模型文件加起来的大小 ——
+    # 写成「模型文件」会让人以为 693 GiB 全是模型。
+    "set.estDisk": ("硬盘（模型所在盘）", "Disk (model drive)"),
     "set.estVramHint": ("引擎会按可用显存自动缩减 KV 缓存与上下文；显存较小仅降低生成速度，不影响运行。",
                         "The engine shrinks KV cache and context to fit available VRAM; less VRAM only lowers speed, it does not prevent running."),
     "set.estNone": ("模型未加载，无法估算", "No model loaded; nothing to estimate"),
@@ -1186,6 +1222,27 @@ STR = {
     "chk.rerun": ("重新检测", "Check again"),
     "chk.again": ("重新检测", "Re-check"),
     "chk.wait": ("正在检测…", "Checking…"),
+    "chk.k.engine": ("推理引擎", "Inference engine"),
+    "chk.k.python": ("引擎依赖 · Python", "Engine dependency · Python"),
+    "chk.k.gpu": ("显卡", "GPU"),
+    "chk.k.memory": ("显存 + 内存", "VRAM + RAM"),
+    "chk.k.port": ("服务端口", "Service port"),
+    "chk.d.noEngineDir": ("未配置引擎目录", "No engine directory configured"),
+    "chk.h.installEngine": ("在「引擎」页安装或指向 basalt-v*-windows-x64 目录",
+                            "Install one on the Engine page, or point at a basalt-v*-windows-x64 folder"),
+    "chk.d.noPython": ("找不到可用的 Python", "No usable Python found"),
+    "chk.h.installPython": ("安装 Python 3.12+ 并装好引擎依赖",
+                            "Install Python 3.12+ and the engine dependencies"),
+    "chk.d.noGpu": ("nvidia-smi 不可用或没有 NVIDIA 显卡",
+                    "nvidia-smi is unavailable or there is no NVIDIA GPU"),
+    "chk.d.gpuLine": ("{name} · 显存 {mib} MiB · 驱动 {drv}",
+                      "{name} · VRAM {mib} MiB · driver {drv}"),
+    "chk.d.freeMem": ("显存空闲 {v} GiB · 内存可用 {r} GiB",
+                      "{v} GiB VRAM free · {r} GiB RAM available"),
+    "chk.d.portFree": ("{p} 空闲", "{p} is free"),
+    "chk.d.portBasalt": ("{p} 由 Basalt 占用（{m}）", "{p} is used by Basalt ({m})"),
+    "chk.d.portBusy": ("{p} 被别的程序占用", "{p} is used by another program"),
+    "chk.h.changePort": ("在启动参数里换一个端口", "Pick another port in the engine parameters"),
 
     # ---- 引擎版本（installed list + latest）----
     "ev.title": ("引擎版本", "Engine versions"),
@@ -1202,6 +1259,19 @@ STR = {
     "ev.missHint": ("切换后需先补齐：{miss}", "Fix after switching: {miss}"),
     "ev.use": ("设为当前", "Use this"),
     "ev.switchBtn": ("切换", "Switch"),
+    "ev.del": ("卸载", "Uninstall"),
+    "ev.delAsk": ("确定卸载 {n}？整个目录会被删除，此操作不可撤销。",
+                  "Uninstall {n}? The whole folder is deleted and this cannot be undone."),
+    "ev.delActive": ("{n} 是当前使用的版本，卸载前会自动切换到 {to}。",
+                     "{n} is the version in use. The launcher will switch to {to} before uninstalling."),
+    "ev.delOnly": ("{n} 是本机唯一已装的引擎，卸载后就没有引擎可用了。请先安装另一个版本。",
+                   "{n} is the only engine installed on this machine. Install another version first."),
+    "ev.delRunning": ("引擎正在运行（来自 {n}）。请先停止引擎再卸载。",
+                      "The engine is running from {n}. Stop it before uninstalling."),
+    "ev.deleted": ("已卸载 {n}", "Uninstalled {n}"),
+    "ev.delErr": ("卸载 {n} 失败：{e}", "Uninstalling {n} failed: {e}"),
+    "ev.startBroken": ("{v} 缺少 {miss}，启动会立刻失败。请先补齐运行依赖，或在「引擎版本」里切到带完整环境的版本。",
+                       "{v} lacks {miss} and would fail to start. Fix the runtime dependencies first, or switch to a version with a complete runtime in “Engine versions”."),
     "ev.useTag": ("切换到此版本", "Switch to this version"),
     "ev.unknown": ("未知", "unknown"),
     "ev.install": ("安装 {v}", "Install {v}"),
@@ -1317,6 +1387,36 @@ STR = {
     "plan.ram": ("内存", "RAM"),
     "plan.disk": ("硬盘 · 按需读取", "Disk · on demand"),
     "plan.used": ("已占", "used"),
+    # toolkit.plan() 的英文原文按模板翻成中文，模板见 _PLAN_T。
+    "plan.lbl.weights": ("固定权重", "fixed weights"),
+    "plan.lbl.expertCache": ("专家缓存 · {n}", "expert cache · {n}"),
+    "plan.lbl.kv": ("KV（{kv} · {ctx} 上下文）", "KV ({kv} · {ctx} ctx)"),
+    "plan.lbl.otherGraph": ("其他程序 / 计算图", "other programs / graph"),
+    "plan.lbl.resident": ("常驻专家 · {n}", "resident experts · {n}"),
+    "plan.lbl.kvStream": ("KV 流式读取", "KV streaming"),
+    "plan.lbl.reserve": ("系统预留", "system reserve"),
+    "plan.lbl.other": ("其他程序", "other programs"),
+    "plan.lbl.onDisk": ("硬盘上的专家 · {n}", "experts on disk · {n}"),
+    "plan.lbl.ple": ("n-gram 表（PLE）", "n-gram table (PLE)"),
+    "plan.v.failT": ("重启后显存装不下固定权重", "VRAM cannot fit fixed weights after restart"),
+    "plan.v.warnT": ("还有 {n} 个专家要回读文件", "{n} experts left to read from file"),
+    "plan.v.okT": ("全部专家都放得进显存 + 内存", "all experts fit in VRAM + RAM"),
+    "plan.v.failM": ("需要 {need} GiB（权重 {w} + KV {kv}），只剩 {free} GiB",
+                     "need {need} GiB (weights {w} + KV {kv}), only {free} GiB free"),
+    "plan.v.warnM": ("显存放 {vg} 个、内存放 {rg} 个，另有 {dg} 个（{dgib} GiB）只能放硬盘",
+                     "VRAM holds {vg}, RAM holds {rg}, {dg} ({dgib} GiB) only fit on disk"),
+    "plan.v.okM": ("显存 {vg} 个、内存 {rg} 个，运行时不回读文件",
+                   "VRAM {vg}, RAM {rg}, no expert file reads at run time"),
+    "plan.t.lowerCtx": ("调小上下文，或把 KV 换成 int8 / nvfp4",
+                        "lower context or switch KV to int8/nvfp4"),
+    "plan.t.closeVram": ("关掉占显存的程序（浏览器、别的推理服务）",
+                         "close programs holding VRAM (browsers, other servers)"),
+    "plan.t.closeRam": ("关掉占内存 / 显存的程序，或调小内存预留（现在 {m} MiB）",
+                        "close programs using RAM/VRAM, or lower RAM reserve (now {m} MiB)"),
+    "plan.t.lowerCtx2": ("调小上下文（现在 {ctx}）给专家腾显存",
+                         "lower context (now {ctx}) to free VRAM for more experts"),
+    "plan.t.cacheCap": ("专家缓存想要 {want} 个，显存只容得下 {cap} 个，实际用 {use} 个",
+                        "expert cache {want} exceeds VRAM capacity {cap}; using {use}"),
     "plan.ctxUnit": ("上下文（k tokens）", "ctx (k tokens)"),
     "plan.pick": ("选一个 .basalt 模型文件开始预估", "Pick a .basalt model file to estimate"),
 
@@ -1330,7 +1430,10 @@ STR = {
     # 命中率已经由"新增 vs 总长"隐含表达，不再单列百分比。
     "ov.lastFresh": ("{s} s，新增 {n} tok",
                      "{s} s, {n} new tok"),
-    # 超长 prompt（>32k）的单次预填吞吐远高于日常，必须标出来源，
+    # 命中缓存的样本里，副行只能讲**新增**量；超过 32k 的新增量再标「单次值」。
+    "ov.freshOneShot": ("新增 {n} tok · 单次值", "{n} new tok · one-shot"),
+    # 新增量太少（实测 4 tok / 4.8 ms）算出来的速率没有意义，主值留空。
+    "ov.preTiny": ("新增仅 {n} tok · 样本过短", "only {n} new tok · sample too short"),    # 超长 prompt（>32k）的单次预填吞吐远高于日常，必须标出来源，
     # 否则用户会拿这个极限值去估"发一句话要等多久"。
     "ov.preLong": ("{n} tok 一次读完用 {s} s · 单次值", "{n} tok in one pass, {s} s · single shot"),
     "ov.preLongS": ("{n} tok 一次读完 · 单次值", "{n} tok in one pass · single shot"),
@@ -1346,11 +1449,15 @@ STR = {
     # 现在把冗余的"上次"和"读了…用…s"压到最短，只保住首字。
     "ov.preNoFresh": ("{n} tok，首字 {t} s", "{n} tok, first {t} s"),
     "ov.win60": ("近 60 秒采样", "last 60 s"),
-    # 趋势面板的空态：面板只有 62px 高，一行说明就够了，不要再叠基线。
+    # 趋势面板的空态：一行说明 + 一条极淡的基线（基线画在曲线本该落的
+    # 位置上，空面板才不会读成"图坏了"）。
     # "近 60 秒无采样"这一种不能写成"没有生成" —— 右上角可能正挂着 70.6，
     # 句子一旦否认生成，与那个数就直接对撞。
     "ov.trendIdleNoHist": ("近 60 秒无采样 · 当前值见右上",
-                           "no samples in the last 60 s · see the value above"),
+                           "no samples in the last 60 s · see the value at top right"),
+    # 主值本身也是「–」时不能说"见右上"：那里根本没有数。实测预填充格
+    # 在样本过短（58 tok）时就是这种状态，两句对撞过。
+    "ov.trendIdleNoVal": ("近 60 秒无采样", "no samples in the last 60 s"),
     "ov.trendIdle": ("尚无请求 · 发送请求后显示 60 秒速度曲线",
                      "No requests yet · the 60 s speed curve appears after the first request"),
     "ov.trendNeedLoad": ("加载模型后开始记录速度",
@@ -1377,7 +1484,8 @@ STR = {
     "ov.spillNoVram": ("固态盘 {c} 个（{g}）",
                        "{c} on SSD ({g})"),
     "ov.lastAgo": ("上次请求 {t}前", "last request {t} ago"),
-    "ov.heroHint": ("本机接入点 · 端口 8080", "local endpoint · port 8080"),
+    "ov.heroHint": ("尚未收到请求", "No requests yet"),
+    "ov.heroBusy": ("当前请求进行中", "a request is running"),
     # ---- 专家卡：六边形点阵（与原版控制台同一形态） ----
     # 形态照原版保留，重点是**标注不能错**：
     #   · 图例的数字与右上角同一口径（都数专家，不数格）；
@@ -1486,7 +1594,12 @@ STR = {
     "ov.v.slotsNow": ("现有 {n} · 配置 {m}", "{n} now · {m} configured"),
     # 上下文格：主值是每槽容量，副行给弹性上限（KV 能涨到的天花板）。
     "ov.ctxCeil": ("可弹性扩到 {v}", "expands to {v}"),
+    # 弹性上限等于当前容量时（实测本机两个字段都是 262144），上面那句会变成
+    # 「256k，可弹性扩到 256k」—— 同一个数在一格里说两遍。这时换一句。
+    "ov.ctxAtCeil": ("已到弹性上限", "at the elastic ceiling"),
     # 概览信息层级：一级「运行状态」→ 二级「性能趋势 / 专家去向」→ 三级「引擎详情」
+    "ov.status": ("运行状态", "Run status"),
+    "ov.statusSub": ("引擎与吞吐的当前读数", "Current engine and throughput readings"),
     "ov.trend": ("性能趋势", "Performance trend"),
     "ov.trendSub": ("最近请求的速度变化", "Speed across recent requests"),
     "ov.detail": ("引擎详情", "Engine details"),
@@ -1670,7 +1783,11 @@ STR = {
     "logs.wrapHintOn": ("长行自动折行。切换为单行以按列对齐", "Long lines wrap; click for single-line column view"),
     "logs.wrapHintOff": ("长行不折行，需横向滚动。切换为折行显示", "Long lines are single-line; scroll right, or click to wrap"),
 
-    "chat.salty": ("Salty 助手（可读取本机状态与文档）", "Salty (reads live state and docs)"),
+    # 「可读取本机状态与文档」原来接在标签后面：整行请求 871px、容器只有 867px，
+    # 最后 pack 的推理强度分段被压掉 94px，「xhigh / max」两段整段裁在画布外。
+    # 标签收成「Salty 助手」，说明另起一行放在设置条下面。
+    "chat.salty": ("Salty 助手", "Salty"),
+    "chat.saltyHint": ("可读取本机状态与文档", "Reads live state and docs"),
     "chat.think": ("思考", "Thinking"),
     "chat.effort": ("推理强度", "Reasoning effort"),
     "chat.send": ("发送", "Send"),
@@ -1683,6 +1800,7 @@ STR = {
     "chat.export": ("导出", "Export"),
     "chat.exportTitle": ("Basalt 对话", "Basalt conversation"),
     "chat.params": ("参数", "Params"),
+    "chat.paramsClose": ("收起参数", "Hide params"),
     "chat.sampling": ("采样参数（当前生效值取自 /props，留空则用引擎默认）", "Sampling (defaults shown by /props)"),
     "chat.exported": ("已导出 {p}", "Exported {p}"),
     "chat.attachTooBig": ("图片超过 20 MB，引擎通常不予接受：{n}", "Image over 20 MB: {n}"),
@@ -1826,6 +1944,88 @@ def tr(key, **kw):
     return s
 
 
+# toolkit.plan() 的返回值是英文的（toolkit 是命令行与界面共用的后端，
+# 契约不变）。界面里按固定模板翻成当前语言，匹配不上就原样显示。
+_PLAN_T = (
+    (r"^fixed weights$", "plan.lbl.weights", ()),
+    (r"^expert cache · (\d+)$", "plan.lbl.expertCache", ("n",)),
+    (r"^KV \((.+) · (.+) ctx\)$", "plan.lbl.kv", ("kv", "ctx")),
+    (r"^other programs / graph$", "plan.lbl.otherGraph", ()),
+    (r"^resident experts · (\d+)$", "plan.lbl.resident", ("n",)),
+    (r"^KV streaming$", "plan.lbl.kvStream", ()),
+    (r"^system reserve$", "plan.lbl.reserve", ()),
+    (r"^other programs$", "plan.lbl.other", ()),
+    (r"^experts on disk · (\d+)$", "plan.lbl.onDisk", ("n",)),
+    (r"^n-gram table \(PLE\)$", "plan.lbl.ple", ()),
+    (r"^VRAM cannot fit fixed weights after restart$", "plan.v.failT", ()),
+    (r"^(\d+) experts left to read from file$", "plan.v.warnT", ("n",)),
+    (r"^all experts fit in VRAM \+ RAM$", "plan.v.okT", ()),
+    (r"^need ([\d.]+) GiB \(weights ([\d.]+) \+ KV ([\d.]+)\), only ([\d.]+) GiB free$",
+     "plan.v.failM", ("need", "w", "kv", "free")),
+    (r"^VRAM holds (\d+), RAM holds (\d+), (\d+) \(([\d.]+) GiB\) only fit on disk$",
+     "plan.v.warnM", ("vg", "rg", "dg", "dgib")),
+    (r"^VRAM (\d+), RAM (\d+), no expert file reads at run time$",
+     "plan.v.okM", ("vg", "rg")),
+    (r"^lower context or switch KV to int8/nvfp4$", "plan.t.lowerCtx", ()),
+    (r"^close programs holding VRAM \(browsers, other servers\)$", "plan.t.closeVram", ()),
+    (r"^close programs using RAM/VRAM, or lower RAM reserve \(now (\d+) MiB\)$",
+     "plan.t.closeRam", ("m",)),
+    (r"^lower context \(now (.+)\) to free VRAM for more experts$",
+     "plan.t.lowerCtx2", ("ctx",)),
+    (r"^expert cache (\d+) exceeds VRAM capacity (\d+); using (\d+)$",
+     "plan.t.cacheCap", ("want", "cap", "use")),
+)
+
+
+def tr_plan(s):
+    """把 toolkit.plan() 的英文文案翻成当前语言。
+
+    check_env 把多条建议用两个空格拼成一行传过来，所以先按两个空格拆开，
+    逐条翻完再拼回去。
+    """
+    if not s or LANG == "en":
+        return s
+    if "  " in s:
+        return "  ".join(tr_plan(x) for x in s.split("  "))
+    for pat, key, names in _PLAN_T:
+        m = re.match(pat, s)
+        if m:
+            kw = dict(zip(names, m.groups()))
+            return tr(key, **kw) if kw else tr(key)
+    return s
+
+
+# toolkit.check_env() 的标题与说明是写死的中文（toolkit 与命令行共用）。
+# 英文界面下按 key / 模板翻回去，匹配不上就原样显示。
+_CHK_TITLE = {"engine": "chk.k.engine", "python": "chk.k.python", "gpu": "chk.k.gpu",
+              "memory": "chk.k.memory", "port": "chk.k.port"}
+_CHK_T = (
+    (r"^未配置引擎目录$", "chk.d.noEngineDir", ()),
+    (r"^在「引擎」页安装或指向 basalt-v\*-windows-x64 目录$", "chk.h.installEngine", ()),
+    (r"^找不到可用的 Python$", "chk.d.noPython", ()),
+    (r"^安装 Python 3\.12\+ 并装好引擎依赖$", "chk.h.installPython", ()),
+    (r"^nvidia-smi 不可用或没有 NVIDIA 显卡$", "chk.d.noGpu", ()),
+    (r"^(.+) · 显存 (\d+) MiB · 驱动 (.+)$", "chk.d.gpuLine", ("name", "mib", "drv")),
+    (r"^显存空闲 ([\d.]+) GiB · 内存可用 ([\d.]+) GiB$", "chk.d.freeMem", ("v", "r")),
+    (r"^(\d+) 空闲$", "chk.d.portFree", ("p",)),
+    (r"^(\d+) 由 Basalt 占用（(.+)）$", "chk.d.portBasalt", ("p", "m")),
+    (r"^(\d+) 被别的程序占用$", "chk.d.portBusy", ("p",)),
+    (r"^在启动参数里换一个端口$", "chk.h.changePort", ()),
+)
+
+
+def tr_chk(s):
+    """把 toolkit.check_env() 的中文文案翻成当前语言。"""
+    if not s or LANG == "zh":
+        return s
+    for pat, key, names in _CHK_T:
+        m = re.match(pat, s)
+        if m:
+            kw = dict(zip(names, m.groups()))
+            return tr(key, **kw) if kw else tr(key)
+    return s
+
+
 # 引擎的日志体里自带一行开头的时间戳（"12-12 20:25:53 " 或 "2026-12-12 20:25:53.123 "）。
 # 日志页左侧已经单独渲染了本地时间列，这里把消息体开头那份剥掉，
 # 否则每行会看到两个时间，而且两个时间不一定相等（一个是本机接收时间，
@@ -1879,15 +2079,29 @@ class C:
     GREEN_T = "#0E7C34"   # 4.63–5.31
     ORANGE_T = "#A34700"  # 5.29–6.07
     RED_T = "#D70015"     # 4.25–5.38
+    # 危险按钮：底色与文字分开取，浅色靠加深红字达标，暗色靠压暗底色达标。
+    # 原来的做法是「FILL2 底 + RED 原色字」——浅色下 2.80:1、暗色下 2.67:1，
+    # 两套都不够 4.5:1。
+    DANGER_BG = "#E4E4E8"
+    DANGER_BG_H = "#DCDCE1"
+    DANGER_TXT = "#C4000F"   # 4.94:1 on DANGER_BG / 4.58:1 on hover
+    # 主按钮底色：白字压在上面要过 4.5:1。系统蓝 #007AFF 只有 4.02:1，
+    # 按钮文字是 10pt 粗体、算不上"大号文字"，所以用加深版。
+    BTN_PRIMARY = "#0062CC"  # 白字 5.86:1
+    BTN_PRIMARY_H = "#00509E"
     TEAL_T = "#0A6E8C"    # 5.05–5.80
     PURPLE_T = "#8E3BB0"  # 4.87–6.17
     GRAY_T = "#6B6B70"
+    INDIGO_T = "#4B49C4"  # 6.17–6.89
     # 卡片投影：Canvas 不能模糊，用两层极浅的偏移圆角矩形近似
     SH1 = "#E9E9EE"
     SH2 = "#F0F0F4"
     # 表格选中行底色（浅色 systemBlue 8% 合成；暗色用深蓝，避免高亮成一片白）
     SEL = "#E8F1FF"
     SEL_PILL = "#FFFFFF"     # 分段控件选中胶囊（暗色下用浅灰，否则与轨道 FILL 分不开）
+    # 选中胶囊的下沿暗边：白色胶囊压在 #EFEFF1 轨道上只有 1.07:1，
+    # 不垫这一层边就看不出哪一段被选中。
+    SEG_PILL_EDGE = "#C6C6C8"
     CARD_EDGE = ""           # RCard 描边：浅色无描边（靠投影），暗色用 1px 发丝线勾出卡片
     # 专家点阵板面配色（随主题换，避免暗色卡片里嵌一块浅色板）
     MAP_BG = "#F7F7FA"
@@ -3148,6 +3362,55 @@ def hms(t):
     return f"{d.tm_hour:02d}:{d.tm_min:02d}:{d.tm_sec:02d}"
 
 
+def reveal(path):
+    """在资源管理器里定位一个文件；失败就退回到打开它所在的文件夹。"""
+    try:
+        if os.path.isfile(path):
+            subprocess.Popen(["explorer", "/select," + os.path.normpath(path)])
+        else:
+            os.startfile(os.path.dirname(path) or path)
+    except Exception:
+        try:
+            os.startfile(os.path.dirname(path) or path)
+        except Exception:
+            pass
+
+
+def path_key(p):
+    """比较两个路径是否指同一个文件用的键。
+
+    引擎配置里的相对路径、启动器扫出来的绝对路径、用户手打的反斜杠路径，
+    写法各不相同却是同一个文件 —— 一律归一成「真实路径 + 小写」再比。
+    """
+    try:
+        return os.path.normcase(os.path.realpath(p))
+    except Exception:
+        return os.path.normcase(str(p))
+
+
+def wrap_path(p, width, size=12):
+    """把长路径按目录分隔符折行。
+
+    Label 的 wraplength 只在空格处断行，一个没有空格的长路径会被从单词中间
+    劈开 —— 截图里 ".basalt" 断成了 "ba / salt"。这里自己量宽度，
+    断点只落在反斜杠 / 斜杠后面。
+    """
+    if not p or tw(p, size) <= width:
+        return p
+    out, cur = [], ""
+    for part in re.split(r"(?<=[\\/])", p):
+        if not part:
+            continue
+        if cur and tw(cur + part, size) > width:
+            out.append(cur)
+            cur = part
+        else:
+            cur += part
+    if cur:
+        out.append(cur)
+    return "\n".join(out)
+
+
 # ---------------------------------------------------------------- 引擎版本检测
 ENGINE_REPO = "jesdga95/basalt"
 ENGINE_RELEASES_PAGE = f"https://github.com/{ENGINE_REPO}/releases/latest"
@@ -3641,18 +3904,22 @@ def _rgba(c, a=255):
     return (int(c[0:2], 16), int(c[2:4], 16), int(c[4:6], 16), a)
 
 
-def _aa_photo(key, wpx, hpx, painter):
+def _aa_photo(key, wpx, hpx, painter, ss=None):
     """按 key 缓存贴图。painter(draw, ss) 在超采样画布上作画。
 
     大尺寸的纯色圆角块用 BOX 缩放：实测 LANCZOS 13.2 ms/张、BOX 4.9 ms/张，
     首绘 13 张卡片时差出 100 ms 以上。圆角边缘在 4× 采样下，BOX 与 LANCZOS
     的差别只在斜边灰度过渡上，肉眼不可辨；小图标仍用 LANCZOS 保质量。
+
+    ss：超采样倍数，缺省用全局 AA_SS。20px 的线性图标用 4× ——
+    2× 只有两档灰度过渡，斜线还是能看出台阶。
     """
+    ss = ss or AA_SS
     if threading.current_thread() is not threading.main_thread():
         # 后台线程（影子画布）：不碰 Tk，返回带 _pil 的占位对象让 create_image
         # 在 record 分支记下 PIL 母图；主线程贴图时再创建 PhotoImage。
-        im = Image.new("RGBA", (max(1, wpx * AA_SS), max(1, hpx * AA_SS)), (0, 0, 0, 0))
-        painter(ImageDraw.Draw(im), AA_SS)
+        im = Image.new("RGBA", (max(1, wpx * ss), max(1, hpx * ss)), (0, 0, 0, 0))
+        painter(ImageDraw.Draw(im), ss)
         filt = Image.BOX if (wpx >= 80 and hpx >= 16) else Image.LANCZOS
         class _P:
             _pil = im.resize((max(1, wpx), max(1, hpx)), filt)
@@ -3661,8 +3928,8 @@ def _aa_photo(key, wpx, hpx, painter):
     ph = _AA_CACHE.get(key)
     if ph is not None and getattr(ph, "_pil", None) is not None:
         return ph
-    im = Image.new("RGBA", (max(1, wpx * AA_SS), max(1, hpx * AA_SS)), (0, 0, 0, 0))
-    painter(ImageDraw.Draw(im), AA_SS)
+    im = Image.new("RGBA", (max(1, wpx * ss), max(1, hpx * ss)), (0, 0, 0, 0))
+    painter(ImageDraw.Draw(im), ss)
     # 4× 超采样下 BOX 只是把 4×4 块取平均，对圆角这种低频边缘足够；
     # 实测首绘 13 张卡片从 370 ms 降到 177 ms，小图标视觉无差别。
     filt = Image.BOX if (wpx >= 80 and hpx >= 16) else Image.LANCZOS
@@ -4008,17 +4275,19 @@ def big(cv, x, y, val, unit=None, color=None, size=34, maxw=None):
     右侧分隔线或相邻列（四列均分时最容易撞）。
     """
     val, unit = str(val), (unit or "")
+    # 数值与单位之间留 10px：6px 时「512k」+「tok」读成一个词「512ktok」——
+    # 值以字母结尾、单位以字母开头，两边都是窄字母，6px 的缝肉眼等于没有。
     if maxw:
-        while size > 18 and tw(val, size, "bold") + (6 + tw(unit, 13) if unit else 0) > maxw:
+        while size > 18 and tw(val, size, "bold") + (10 + tw(unit, 13) if unit else 0) > maxw:
             size -= 2
-        room = maxw - (6 + tw(unit, 13) if unit else 0)
+        room = maxw - (10 + tw(unit, 13) if unit else 0)
         if tw(val, size, "bold") > room > 0:
             val = fit_text(val, room, size)
     cv.create_text(x, y, text=val, anchor="w", font=F(size, "bold"), fill=color)
     rx = x + tw(val, size, "bold")
     if unit:
-        cv.create_text(rx + 6, y + size * 0.28, text=unit, anchor="w", font=F(13), fill=C.TEXT2)
-        rx += 6 + tw(unit, 13)
+        cv.create_text(rx + 10, y + size * 0.28, text=unit, anchor="w", font=F(13), fill=C.TEXT2)
+        rx += 10 + tw(unit, 13)
     return rx
 
 
@@ -4122,17 +4391,29 @@ def chip(cv, x, y, text, color, size=12, padx=9, h=20, anchor="w"):
     _dark = C.CARD == "#2C2C2E"
     # 浅色：白色 + 16% 语义色的浅底；暗色：卡片色 + 30% 语义色，否则浅底在暗页上像贴纸
     pill(cv, x, y, w, h, mix(C.CARD, color, 0.30 if _dark else 0.16))
-    # 文字取加深版；暗色下 *_T 本身已是亮色，直接使用
-    fg = _TEXT_COLOR.get(color, color)
+    # 文字取加深/提亮版，再往正文色靠一档：暗色下语义亮色直接压在同色浅底上
+    # 只有 3.4–4.4:1，往白提亮 30% 才过 4.5:1。
+    fg = _text_color_of(color)
     cv.create_text(x + w / 2, y + h / 2, text=text, font=F(size, "bold"),
-                   fill=fg if _dark else mix(fg, C.TEXT, 0.22))
+                   fill=mix(fg, "#FFFFFF", 0.30) if _dark else mix(fg, C.TEXT, 0.22))
     return x
 
 
-# 语义原值 → 可读文字色（对比度实测见 C 类注释）
-_TEXT_COLOR = {C.GREEN: C.GREEN_T, C.ORANGE: C.ORANGE_T, C.RED: C.RED_T,
-               C.BLUE: C.BLUE_T, C.TEAL: C.TEAL_T, C.PURPLE: C.PURPLE_T,
-               C.GRAY: C.GRAY_T, C.INDIGO: C.INDIGO}
+# 语义原值 → 可读文字色（对比度实测见 C 类注释）。
+#
+# 必须按当前主题现取：早先写成导入时建好的字典，夜间主题把 C.*_T 覆盖成亮色
+# 之后，字典里留的还是浅色那套深色值 —— 暗色页上「已在配置」这类胶囊就成了
+# 暗绿字压暗绿底，等于看不见。
+_TEXT_COLOR_NAMES = (("GREEN", "GREEN_T"), ("ORANGE", "ORANGE_T"), ("RED", "RED_T"),
+                     ("BLUE", "BLUE_T"), ("TEAL", "TEAL_T"), ("PURPLE", "PURPLE_T"),
+                     ("GRAY", "GRAY_T"), ("INDIGO", "INDIGO_T"))
+
+
+def _text_color_of(color):
+    for name, tname in _TEXT_COLOR_NAMES:
+        if color == getattr(C, name, None):
+            return getattr(C, tname, color)
+    return color
 
 
 def legend(cv, x, y, items, size=12, gap=22, dot=8):
@@ -4157,14 +4438,59 @@ def _bg_of(parent):
 
 _FONT_CACHE = {}
 
+# 后台线程（概览页的影子画布）没有 Tcl 解释器，不能调 tkfont.measure。
+# 原来按比例估宽，实测系统性偏窄 12~20%，概览页所有"先量宽再定位"的地方
+# 全算错：数值与单位之间 10px 的缝被吃成负数（「256k」和「tok」粘成一个词）、
+# 胶囊底比字窄、fit_text 把本来放得下的字截掉。
+#
+# 改成主线程按字体逐字符实测建表，后台线程查表求和。逐字符求和与整串
+# measure 完全一致（实测 0 误差：Tk 不做字距调整）。
+_ADV = {}
+_ADV_CHARS = None
+_ADV_SCRIPT = ("set out {}; foreach c $_adv_chars "
+               "{lappend out [font measure %s $c]}; return $out")
+# 「中」是全角代表字：全角字符一律按它的宽度算（比假设 pt*1.333 准，
+# 实测 Segoe UI Variable 的中文回退字宽是 pt*1.714）。
+_ADV_EXTRA = "·—–…×≈¥•→←↑↓℃％“”‘’°±³√≠≤≥─┌┐└┘△▾●✓✗›−中"
 
-def _bg_text_w(text, font):
-    """后台线程（影子画布）用的文本宽度估算：不碰 Tk。
 
-    后台线程没有 Tcl 解释器，tkfont.Font 会抛 RuntimeError。这里按字体
-    族 + 字号 + 字重用比例系数估宽，只用于 big()/fit_text() 的降字号与截断
-    决策；主线程真画时仍用 Tk 实测宽度。
+def _adv_chars():
+    """建表要量的字符：ASCII 全集 + 界面文案里出现的非全角符号。
+
+    从 STR 现取，以后加了新符号不用再改这里。全角字不进表（数量太大），
+    一律按「中」的宽度算。
     """
+    global _ADV_CHARS
+    if _ADV_CHARS is None:
+        chars, seen = [], set()
+        for ch in [chr(c) for c in range(32, 127)] + list(_ADV_EXTRA):
+            if ch not in seen:
+                seen.add(ch)
+                chars.append(ch)
+        for ch in str(STR):
+            if 127 < ord(ch) <= 0x2E80 and ch not in seen:
+                seen.add(ch)
+                chars.append(ch)
+        _ADV_CHARS = tuple(chars)
+    return _ADV_CHARS
+
+
+def _adv_build(f):
+    """主线程：量出这个字体每个字符的真实宽度（设备像素）。返回 (表, 全角宽)。
+
+    整表用一次 Tcl 循环量完：逐个 Python 调用要 230µs/字符，114 个字符就是
+    26ms；放进 Tcl 里一次跑完只要 11ms。
+    """
+    chars = _adv_chars()
+    tk = f._tk
+    tk.call("set", "_adv_chars", chars)
+    res = tk.splitlist(tk.eval(_ADV_SCRIPT % f.name))
+    tbl = {ch: int(w) for ch, w in zip(chars, res)}
+    return tbl, tbl["中"]
+
+
+def _est_text_w(text, font):
+    """没有宽度表时的兜底估算（偏窄 12~20%，只用于后台线程的首次绘制）。"""
     fam, pt, weight = (list(font) + [None, None, None])[:3] if isinstance(font, (list, tuple)) else (str(font), 10, "normal")
     try:
         pt = float(pt)
@@ -4189,8 +4515,24 @@ def _bg_text_w(text, font):
     if bold:
         w *= 1.07
     if mono:
-        w = w * 0.6 + 0.6 * len(str(text)) * 0.0 + 0.6 * 0
+        w = w * 0.6
     return w * px
+
+
+def _bg_text_w(text, font):
+    """后台线程（影子画布）用的文本宽度：查主线程预建的逐字符宽度表。"""
+    key = tuple(font) if isinstance(font, (list, tuple)) else (font,)
+    ent = _ADV.get(key)
+    if ent is None:
+        return _est_text_w(text, font)
+    tbl, em = ent
+    w = 0
+    for ch in str(text):
+        v = tbl.get(ch)
+        if v is None:
+            v = em if ord(ch) > 0x2E80 else em * 0.55
+        w += v
+    return w
 
 
 def _text_w(text, font):
@@ -4201,18 +4543,31 @@ def _text_w(text, font):
     if f is None:
         f = tkfont.Font(font=font)
         _FONT_CACHE[key] = f
+    if key not in _ADV:
+        # 主线程顺手把宽度表建了：后台线程能不能画准全靠这张表。
+        try:
+            _ADV[key] = _adv_build(f)
+        except Exception:
+            pass
     return f.measure(text)
 
 
 class Btn(tk.Canvas):
     """胶囊按钮。primary 蓝底白字，secondary 灰底，plain 无底，danger 红字。"""
 
-    KINDS = {
-        "primary": (C.BLUE, "#FFFFFF", C.BLUE_D, C.BLUE_D),
-        "secondary": (C.FILL2, C.TEXT, C.HOVER, C.HOVER),
-        "plain": (C.BG, C.BLUE, C.FILL, C.FILL2),
-        "danger": (C.FILL2, C.RED, C.HOVER, C.HOVER),
-    }
+    @staticmethod
+    def _kinds():
+        """按当前主题取色。
+
+        原来写成类属性，import 时就求值了 —— 切到深色后按钮仍是浅色那套底色，
+        深色界面里一排浅灰按钮。必须每次画的时候现取。
+        """
+        return {
+            "primary": (C.BTN_PRIMARY, "#FFFFFF", C.BTN_PRIMARY_H, C.BTN_PRIMARY_H),
+            "secondary": (C.FILL2, C.TEXT, C.HOVER, C.HOVER),
+            "plain": (C.BG, C.BLUE_T, C.FILL, C.FILL2),
+            "danger": (C.DANGER_BG, C.DANGER_TXT, C.DANGER_BG_H, C.DANGER_BG_H),
+        }
 
     def __init__(self, parent, text, cmd, kind="secondary", h=30, padx=14, font=None):
         self.kind = kind
@@ -4234,7 +4589,9 @@ class Btn(tk.Canvas):
         self._draw()
 
     def _tw(self):
-        return _text_w(self.text, self.font) + self.padx * 2
+        # _text_w 给的是设备像素，SC 按逻辑像素作画：这里必须除回 S，
+        # 否则高缩放下按钮宽度被放大两遍（S=1.5 时宽 1.5 倍），侧栏里放不下。
+        return _text_w(self.text, self.font) / S + self.padx * 2
 
     def _set(self, hover=None, press=None):
         if hover is not None:
@@ -4262,7 +4619,7 @@ class Btn(tk.Canvas):
 
     def _draw(self):
         self.delete("all")
-        base, fg, hover, press = self.KINDS.get(self.kind, self.KINDS["secondary"])
+        base, fg, hover, press = self._kinds().get(self.kind, self._kinds()["secondary"])
         if not self._enabled:
             fill, fg = C.FILL, C.TEXT3
         elif self._press:
@@ -4347,7 +4704,9 @@ class Seg(tk.Canvas):
         self.font = font or F(13)
         self._hover = None
         self._anim_id = 0
-        self.widths = [_text_w(lbl, self.font) + padx * 2 for _, lbl in self.options]
+        # _text_w 给的是设备像素，SC 按逻辑像素作画（_hit 也先除 S），
+        # 这里必须除回 S，否则高缩放下分段器被放大两遍。
+        self.widths = [_text_w(lbl, self.font) / S + padx * 2 for _, lbl in self.options]
         total = sum(self.widths) + 4
         self._sel_i = self._index_of(self.value)
         self._sel_x = self._x_of(self._sel_i)
@@ -4438,7 +4797,10 @@ class Seg(tk.Canvas):
             round_rect(cv, hx, 2, hx + self.widths[self._hover], self.h - 2,
                        (self.h - 4) / 2, C.FILL2)
         sx, sw = self._sel_x, self._sel_w
-        round_rect(cv, sx - 0.5, 1.5, sx + sw + 0.5, self.h - 1.5, (self.h - 3) / 2, C.SEP)
+        # 白色胶囊压在 #EFEFF1 轨道上只有 1.07:1 —— 原来的发丝边（SEP）同样太浅，
+        # 不换掉就看不出哪一段被选中。垫一层深一档的边把胶囊"抬"起来。
+        round_rect(cv, sx - 0.5, 2.5, sx + sw + 0.5, self.h - 0.5,
+                   (self.h - 3) / 2, C.SEG_PILL_EDGE)
         round_rect(cv, sx, 2, sx + sw, self.h - 2, (self.h - 4) / 2, C.SEL_PILL)
         for i, (key, label) in enumerate(self.options):
             x = self._x_of(i)
@@ -4647,27 +5009,32 @@ class RCard(tk.Frame):
             cv.create_polygon(_round_pts(0, dy, w, h + dy, r),
                               fill=col, outline=col, smooth=1, splinesteps=10)
         if self._outline:
-            cv.create_polygon(_round_pts(0, 0, w, h, r),
-                              fill="", outline=self._outline, width=max(1, round(S)),
-                              smooth=1, splinesteps=10)
+            self._stroke(cv, w, h, r, self._outline)
         elif C.CARD_EDGE:
             # 暗色：投影几乎看不见（SH1/SH2 与 BG 只差 2/255），改用 1px 发丝描边分层。
-            # 描边不能用 smooth=1 的空心多边形 —— Tk 只对奇数个点做端点样条，
-            # 这条闭合轮廓的直边会被拉成白色弧。改为密集顶点（每角 14 点）不用样条。
-            _c, _w = C.CARD_EDGE, max(1, round(S))
-            x1, y1, x2, y2 = 0.5 * S, 0.5 * S, w - 0.5 * S, h - 0.5 * S
-            rr = max(0.0, min(r - 0.5 * S, (x2 - x1) / 2, (y2 - y1) / 2))
-            if rr <= 0:
-                cv.create_rectangle(x1, y1, x2, y2, outline=_c, width=_w)
-            else:
-                cv.create_line(x1 + rr, y1, x2 - rr, y1, fill=_c, width=_w)
-                cv.create_line(x1 + rr, y2, x2 - rr, y2, fill=_c, width=_w)
-                cv.create_line(x1, y1 + rr, x1, y2 - rr, fill=_c, width=_w)
-                cv.create_line(x2, y1 + rr, x2, y2 - rr, fill=_c, width=_w)
-                for _cx, _cy, _st in ((x1 + rr, y1 + rr, 90), (x2 - rr, y1 + rr, 0),
-                                      (x2 - rr, y2 - rr, 270), (x1 + rr, y2 - rr, 180)):
-                    cv.create_arc(_cx - rr, _cy - rr, _cx + rr, _cy + rr, start=_st,
-                                  extent=90, style="arc", outline=_c, width=_w)
+            self._stroke(cv, w, h, r, C.CARD_EDGE)
+
+    @staticmethod
+    def _stroke(cv, w, h, r, color):
+        """圆角描边：四段直线 + 四个圆弧。
+
+        不能用 smooth=1 的空心多边形 —— Tk 只对奇数个点做端点样条，
+        这条闭合轮廓的直边会被拉成弧，每个输入框右下角就多出一个灰三角。
+        """
+        _w = max(1, round(S))
+        x1, y1, x2, y2 = 0.5 * S, 0.5 * S, w - 0.5 * S, h - 0.5 * S
+        rr = max(0.0, min(r - 0.5 * S, (x2 - x1) / 2, (y2 - y1) / 2))
+        if rr <= 0:
+            cv.create_rectangle(x1, y1, x2, y2, outline=color, width=_w)
+            return
+        cv.create_line(x1 + rr, y1, x2 - rr, y1, fill=color, width=_w)
+        cv.create_line(x1 + rr, y2, x2 - rr, y2, fill=color, width=_w)
+        cv.create_line(x1, y1 + rr, x1, y2 - rr, fill=color, width=_w)
+        cv.create_line(x2, y1 + rr, x2, y2 - rr, fill=color, width=_w)
+        for _cx, _cy, _st in ((x1 + rr, y1 + rr, 90), (x2 - rr, y1 + rr, 0),
+                              (x2 - rr, y2 - rr, 270), (x1 + rr, y2 - rr, 180)):
+            cv.create_arc(_cx - rr, _cy - rr, _cx + rr, _cy + rr, start=_st,
+                          extent=90, style="arc", outline=color, width=_w)
 
 
 class Chip(tk.Canvas):
@@ -4739,6 +5106,7 @@ class ConnectDialog(tk.Toplevel):
             side="right", padx=(0, P(G.S2)))
         Btn(bar, tr("dlg.cancel"), self.destroy, kind="plain").pack(side="right",
                                                                     padx=(0, P(G.S2)))
+        self.bind("<Escape>", lambda _e: self.destroy())
 
     def _state_text(self):
         mode = tr("set.modeLocal") if self.app.local else tr("set.modeClient")
@@ -4900,6 +5268,7 @@ class EngineUpdateDialog(tk.Toplevel):
         self.resizable(False, False)
         self.transient(master)
         self.protocol("WM_DELETE_WINDOW", self._on_close)
+        self.bind("<Escape>", lambda _e: self._on_close())
 
         pad = tk.Frame(self, bg=C.BG)
         pad.pack(fill="both", expand=True, padx=P(self.PAD), pady=P(self.PAD))
@@ -5145,19 +5514,42 @@ class EngineUpdateDialog(tk.Toplevel):
 # 一台 12GB 卡跑 35B MoE，绝大多数专家必然在盘/内存上，
 # 若用纯红(FF3B30)、纯橙去描 573 个格子，整块板会变成一片"报警墙"，
 # 而实际上这是这台机器的正常形态，不是故障。
-# 所以从外到内选暖-冷-中性三档，只有"对卡"这一层用紫（真正罕见的情形）：
-#   显存  绿  —— 最好的位置
-#   对卡  紫  —— 需要跨卡取数，最该被注意
+#
+# 四层的"墨量"必须拉平 —— 这是这块板好不好读的关键。实测原配色里
+# 固态盘（棕 #A0785A）描边在板面上是 3.69:1，而显存（绿）只有 2.08:1；
+# 填充同样是棕最重（1.32 对 1.13）。结果**最该安静的常态层画得最重**，
+# 整块板读成一片米黄，读者第一眼看到的是"盘上那一堆"而不是"显存里有多少"。
+#
+# 现在：
+#   显存  绿  —— 最好的位置，也是占比最大的一层
+#   对卡  紫  —— 需要跨卡取数，罕见；描边故意留重（3.86:1），出现即被看见
 #   内存  橙  —— 次优
-#   固态  棕  —— 常态，用量最小
-TIER_COLOR = {0: C.GREEN, 1: C.PURPLE, 2: C.ORANGE, 3: "#A0785A"}
+#   固态  灰  —— 常态。改中性灰：它不是故障，也不该抢戏；灰与绿在板面上
+#                同为 2.0~2.1，读者可以直接比面积
+#
+# 填充色后来又压深了一档（#D6F0DF → #C4EAD3 一类）：描边拉平之后，灰格
+# 的填充只比板面深 1.19:1 且**没有色度**，在浅色板上一眼读成"空格"——
+# 3840 个专家（38%）看着像没画。压深后灰 1.31、绿 1.22（绿靠色度 0.15 补回来），
+# 两层都读成"填满的格子"，只是绿有颜色、灰没有，层次仍然分得开。
 TIER_NAME = {0: "vram", 1: "peer", 2: "ram", 3: "ssd"}
-# 点阵里**实心填充**用的同族浅色。图例里的小六边形也用它，两处必须是同一套值。
-# 用浅底 + 深描边的"实心"，而不是直接用 TIER_COLOR 的饱和色：
-# 576 个格里若有 295 个是饱和棕实心，整块板会压成一片"糊墙"，
+# (描边, 填充)。浅色/暗色各一套，暗色那套单独定值而不是按比例混：
+# 暗色下"更亮的灰"反而更抢眼（实测按 0.32 混出来的灰 2.47:1，高于绿色 2.39:1）。
+_TIER_STYLE = {
+    False: {0: ("#34C759", "#C4EAD3"), 1: ("#AF52DE", "#D9C6F4"),
+            2: ("#FF9500", "#FCD8AC"), 3: ("#AEAEB2", "#D9D9DF")},
+    True:  {0: ("#34C759", "#2F6B42"), 1: ("#BF5AF2", "#6B447F"),
+            2: ("#FF9500", "#7D5320"), 3: ("#7C7C82", "#56565B")},
+}
+
+
+def tier_style(t):
+    """某层的 (描边色, 填充色)，跟随当前主题。点阵与图例共用这一份。"""
+    return _TIER_STYLE[C.CARD == "#2C2C2E"].get(t, (C.GRAY, C.GRAY))
+
+
+# 浅底 + 深描边的"实心"，而不是直接用饱和色实心：
+# 576 个格里若有 295 个是饱和色实心，整块板会压成一片"糊墙"，
 # 层与层之间反而看不出边界。浅底保住层次，深描边保住辨识度。
-# 稀缺层例外：只有几格时反而要用饱和色实心 —— 全场唯一的重色，
-# 一眼就能数清"这层到底几格"。
 class _CProxy(str):
     """主题色的"活引用"：任何把它当字符串用的地方（填充、描边、mix、缓存键）
     在读取的那一刻都取到当前主题的值。
@@ -5246,17 +5638,6 @@ class _CProxy(str):
         return self._v().encode(*a)
 
 
-class _TierFill(dict):
-    """浅色用固定的柔和填充；暗色把同色系压暗，避免暗页里出现亮色块。"""
-    def get(self, t, d=None):
-        if C.CARD == "#2C2C2E":
-            col = TIER_COLOR.get(t, C.GRAY)
-            return mix("#3A3A3C", col, 0.32)
-        return dict.__getitem__(self, t) if t in self else d
-
-
-TIER_FILL = _TierFill({0: "#D6F0DF", 1: "#E4DBF7", 2: "#FDE2C4", 3: "#E7D6C6"})
-
 # 专家地图配色。不照搬原版的深色碳板 —— 那是暗色控制台的局部，
 # 搬进这套浅色 macOS 界面会像贴上去的一块。这里让点阵成为卡片自己的主体面：
 #   板面   浅一档的磨砂底（比卡片灰、比页面白），像仪表盘上凹进去的一块
@@ -5278,12 +5659,6 @@ MAP_OUTLINE = _CProxy("MAP_OUTLINE")
 MAP_OUTLINE_HOT = _CProxy("MAP_OUTLINE_HOT")
 
 
-def _tier_fill(t, f):
-    """某层某热度下的填充色：低热度淡、高热度浓，但始终是这一层的色。"""
-    _base = "#3A3A3C" if C.CARD == "#2C2C2E" else "#FFFFFF"
-    return mix(_base, TIER_COLOR.get(t, C.GRAY), (0.45 + 0.55 * f) if _base == "#3A3A3C" else (0.18 + 0.72 * f))
-
-
 def hex_points(cx, cy, r):
     """尖角朝上的正六边形顶点（r 为外接圆半径）。
 
@@ -5299,75 +5674,228 @@ def hex_points(cx, cy, r):
 
 
 # ---------------------------------------------------------------- 侧栏（macOS 设置.app 风格）
+def _icon_ctx(d, ss, px, color, stroke=1.5):
+    """给图标画手用的四个基本笔：折线、圆角矩形、圆、弧。
+
+    坐标一律写在 20×20 的逻辑格里，由 k 换算到超采样像素。
+    折线两端补一个小圆当圆头 —— PIL 的 line 只能画平头，
+    和原来 Tk 版 capstyle=round 的观感对不上。
+    """
+    k = px * ss / 20.0
+    w = max(1, round(stroke * S * ss))
+    col = _rgba(color)
+    h = w / 2.0          # PIL 的 outline 画在框**内侧**，line 画在路径**正中**。
+                         # 不补这半个线宽，圆角矩形/圆/弧会比折线整整小一圈
+                         # （实测 5..15 的框外沿落在 4.85，折线落在 4.1）。
+
+    def line(*pairs):
+        pts = [(pairs[i] * k, pairs[i + 1] * k) for i in range(0, len(pairs), 2)]
+        try:
+            d.line(pts, fill=col, width=w, joint="curve")
+        except TypeError:
+            d.line(pts, fill=col, width=w)
+        r = w / 2.0
+        for (px_, py_) in (pts[0], pts[-1]):
+            d.ellipse([px_ - r, py_ - r, px_ + r, py_ + r], fill=col)
+
+    def rrect(x1, y1, x2, y2, r=3):
+        d.rounded_rectangle([x1 * k - h, y1 * k - h, x2 * k + h, y2 * k + h],
+                            radius=r * k + h, outline=col, width=w)
+
+    def circle(cx, cy, r, fill=False):
+        if fill:
+            d.ellipse([(cx - r) * k, (cy - r) * k, (cx + r) * k, (cy + r) * k], fill=col)
+        else:
+            d.ellipse([(cx - r) * k - h, (cy - r) * k - h,
+                       (cx + r) * k + h, (cy + r) * k + h], outline=col, width=w)
+
+    def arc(x1, y1, x2, y2, a0, a1):
+        d.arc([x1 * k - h, y1 * k - h, x2 * k + h, y2 * k + h], a0, a1, fill=col, width=w)
+
+    return line, rrect, circle, arc
+
+
+def _ic_rect(c):
+    line, rrect, _, _ = c
+    rrect(2.5, 3, 17.5, 17, 3)
+    line(2.5, 7.5, 17.5, 7.5)
+
+
+def _ic_columns(c):
+    _, rrect, _, _ = c
+    rrect(2.5, 3, 8.5, 17, 2)
+    rrect(11.5, 3, 17.5, 17, 2)
+
+
+def _ic_chip(c):
+    line, rrect, _, _ = c
+    rrect(5.5, 5.5, 14.5, 14.5, 2)
+    for p in ((8, 2.5, 8, 5.5), (12, 2.5, 12, 5.5), (8, 14.5, 8, 17.5),
+              (12, 14.5, 12, 17.5), (2.5, 8, 5.5, 8), (2.5, 12, 5.5, 12),
+              (14.5, 8, 17.5, 8), (14.5, 12, 17.5, 12)):
+        line(*p)
+
+
+def _ic_wave(c):
+    line, _, _, _ = c
+    line(2.5, 10, 5.5, 10, 7.5, 4, 10.5, 16, 13.5, 6, 15.5, 10, 17.5, 10)
+
+
+def _ic_gear(c):
+    """齿轮 = 8 颗齿**长在**外轮廓上 + 中心孔。
+    原来画的是「圆 + 8 根短辐条」，辐条和圆之间留了缝 —— 太阳和齿轮的差别
+    就在这道缝：有缝是光芒，没缝、轮廓本身是锯齿状的才是齿轮。"""
+    line, _, circle, _ = c
+    r_root, r_tip, hole = 5.4, 7.6, 2.2
+    pts = []
+    for i in range(8):
+        a = math.radians(i * 45.0)
+        for da, r in ((-12.5, r_root), (-8.0, r_tip), (8.0, r_tip), (12.5, r_root)):
+            t = a + math.radians(da)
+            pts += [10 + r * math.cos(t), 10 + r * math.sin(t)]
+    pts += pts[:2]
+    line(*pts)
+    circle(10, 10, hole)
+
+
+def _ic_cube(c):
+    line, _, _, _ = c
+    line(10, 2.5, 17.5, 6.5, 17.5, 14, 10, 17.5, 2.5, 14, 2.5, 6.5, 10, 2.5)
+    line(2.5, 6.5, 10, 10.5, 17.5, 6.5)
+    line(10, 10.5, 10, 17.5)
+
+
+def _ic_stack(c):
+    line, _, _, _ = c
+    # 顶面画完整菱形，下面两层只画露出来的前缘 V —— 三层全画成整菱形时
+    # 中间叠成一团实心墨块（墨量 1930，是别的图标的两倍），也看不出是"叠层"。
+    line(3, 6, 10, 3, 17, 6, 10, 9, 3, 6)
+    line(3, 10, 10, 13, 17, 10)
+    line(3, 14, 10, 17, 17, 14)
+
+
+def _ic_list(c):
+    line, _, circle, _ = c
+    for dy in (0, 6, 12):
+        circle(3.5, 4 + dy, 1.0, fill=True)
+        line(7.5, 4 + dy, 17, 4 + dy)
+
+
+def _ic_lines(c):
+    line, _, _, _ = c
+    line(3, 4, 17, 4)
+    line(3, 10, 17, 10)
+    line(3, 16, 13, 16)
+
+
+def _ic_bubble(c):
+    line, rrect, _, _ = c
+    rrect(2.5, 3, 17.5, 14, 4)
+    line(6.5, 14, 6.5, 17.5, 10.5, 14)      # 尾巴贴在底边上，原来那根是断开的
+
+
+def _ic_gauge(c):
+    line, _, _, arc = c
+    # 240° 表盘 + 指针。半圆表盘只有 7.5 格高，不居中就整枚飘在格子上半截
+    # （实测重心偏上 2.8 格），跟旁边满格的图标不在一条线上。
+    arc(2.5, 5, 17.5, 20, 150, 390)
+    line(10, 12.5, 13.5, 8.5)
+
+
+def _ic_doc(c):
+    line, _, _, _ = c
+    line(3.5, 2.5, 12.5, 2.5, 16.5, 6.5, 16.5, 17.5, 3.5, 17.5, 3.5, 2.5)
+    line(12.5, 2.5, 12.5, 6.5, 16.5, 6.5)
+    line(6.5, 10.5, 13.5, 10.5)
+    line(6.5, 14, 13.5, 14)
+
+
+def _ic_wrench(c):
+    line, _, _, arc = c
+    # 开口扳手：右上一个开口圆环 + 左下一根斜柄。原来那版（圆环 + 钩子）
+    # 渲染出来像一支画笔，认不出是扳手。
+    arc(9.5, 3.5, 16.5, 10.5, 20, 280)
+    line(3.5, 16.5, 10.5, 9.5)
+
+
+def _ic_play(c):
+    line, _, _, _ = c
+    # 三角形的重心在底边 1/3 处，按外框居中会整枚偏左（实测重心 -0.9 格），
+    # 这里往右让 0.4 格，取外框居中与重心居中的折中。
+    line(5.9, 3.5, 16.9, 10, 5.9, 16.5, 5.9, 3.5)
+
+
+def _ic_sliders(c):
+    line, _, circle, _ = c
+    for yy, xx in ((5, 7), (10, 13), (15, 9)):
+        line(3, yy, 17, yy)
+        circle(xx, yy, 2)
+
+
+_ICON_PAINTERS = {
+    "rect": _ic_rect, "columns": _ic_columns, "chip": _ic_chip, "wave": _ic_wave,
+    "gear": _ic_gear, "cube": _ic_cube, "stack": _ic_stack, "list": _ic_list,
+    "lines": _ic_lines, "bubble": _ic_bubble, "gauge": _ic_gauge, "doc": _ic_doc,
+    "wrench": _ic_wrench, "play": _ic_play, "sliders": _ic_sliders,
+}
+
+
+def aa_nav_icon(cv, key, x, y, color, size=20):
+    """抗锯齿线性图标：整枚画成一张超采样贴图再缩放。
+
+    侧栏图标原来是 Tk 原生折线 —— Tk 没有任何抗锯齿，立方体、播放三角、
+    脉冲这些斜线在 96 dpi 下全是锯齿，而侧栏是唯一永远在屏幕上的那块。
+    贴图按 (种类, 颜色, 像素尺寸) 缓存，侧栏重绘不会重复超采样。
+    """
+    kind = (NAV_ICONS.get(key) or ("rect",))[0]
+    fn = _ICON_PAINTERS.get(kind) or _ic_rect
+    px = max(1, round(size * S))
+    ck = ("navicon", kind, color, px, 4)
+
+    def paint(d, ss):
+        fn(_icon_ctx(d, ss, px, color))
+
+    cv.create_image(x, y, image=_aa_photo(ck, px, px, paint, ss=4), anchor="nw")
+
+
 def draw_nav_icon(cv, key, x, y, color, size=20):
     """在 Canvas 上画一枚线性图标，左上角 (x, y)，逻辑尺寸 size。"""
+    if HAVE_PIL:
+        return aa_nav_icon(cv, key, x, y, color, size)
+    # 没有 PIL 时用 Tk 原生图元重放同一份 _ICON_PAINTERS 几何。
+    # 两套坐标各写一遍必然会走样（齿轮就曾经两边不一样），所以只留这一处实现。
     s = size / 20.0
-    def pt(*pairs):
-        # pairs 是 20x20 逻辑坐标里的折线点；先按图标尺寸缩放，再平移到 (x, y)。
-        # 缺了平移会让所有用 line 画的图标挤在 Canvas 左上角。
-        return [(v * s + (x if i % 2 == 0 else y)) for i, v in enumerate(pairs)]
+    wd = max(1, round(1.5 * s))
+    h = 0.75 * s     # 与 _icon_ctx 的 h 同义：Tk 描边压在框内侧，折线压在路径正中
+
     def line(*pairs):
-        cv.create_line(*pt(*pairs), fill=color, width=max(1, round(1.5 * s)),
-                       capstyle="round", joinstyle="round")
-    def rect(x1, y1, x2, y2, r=3):
-        round_rect(cv, x + x1 * s, y + y1 * s, x + x2 * s, y + y2 * s,
-                   r * s, "", color)
+        cv.create_line(*[(v * s + (x if i % 2 == 0 else y))
+                         for i, v in enumerate(pairs)],
+                       fill=color, width=wd, capstyle="round", joinstyle="round")
+
+    def rrect(x1, y1, x2, y2, r=3):
+        round_rect(cv, x + x1 * s - h, y + y1 * s - h,
+                   x + x2 * s + h, y + y2 * s + h, r * s + h, "", color)
+
+    def circle(cx, cy, r, fill=False):
+        cv.create_oval(x + (cx - r) * s - (0 if fill else h),
+                       y + (cy - r) * s - (0 if fill else h),
+                       x + (cx + r) * s + (0 if fill else h),
+                       y + (cy + r) * s + (0 if fill else h),
+                       fill=color if fill else "",
+                       outline="" if fill else color,
+                       width=0 if fill else wd)
+
+    def arc(x1, y1, x2, y2, a0, a1):
+        # PIL 的角度从 3 点钟顺时针算，Tk 的 start/extent 逆时针，取反即可
+        cv.create_arc(x + x1 * s - h, y + y1 * s - h,
+                      x + x2 * s + h, y + y2 * s + h,
+                      start=-a1, extent=a1 - a0, style="arc",
+                      outline=color, width=wd)
+
     kind = (NAV_ICONS.get(key) or ("rect",))[0]
-    if kind == "rect":
-        rect(2, 3, 18, 17, 3)
-        line(2, 7, 18, 7)
-    elif kind == "columns":
-        rect(2, 4, 8, 16, 2); rect(12, 4, 18, 16, 2)
-    elif kind == "chip":
-        rect(5, 5, 15, 15, 2)
-        for p in ((8, 2, 8, 5), (12, 2, 12, 5), (8, 15, 8, 18), (12, 15, 12, 18),
-                  (2, 8, 5, 8), (2, 12, 5, 12), (15, 8, 18, 8), (15, 12, 18, 12)):
-            line(*p)
-    elif kind == "wave":
-        line(2, 12, 5, 12, 7, 7, 10, 15, 13, 9, 15, 12, 18, 12)
-    elif kind == "gear":
-        rect(6, 6, 14, 14, 2)
-        for a in range(0, 360, 45):
-            import math
-            r = math.radians(a)
-            line(10 + 6 * math.cos(r), 10 + 6 * math.sin(r),
-                 10 + 8 * math.cos(r), 10 + 8 * math.sin(r))
-    elif kind == "cube":
-        line(10, 2, 18, 6, 18, 14, 10, 18, 2, 14, 2, 6, 10, 2)
-        line(2, 6, 10, 10, 18, 6); line(10, 10, 10, 18)
-    elif kind == "stack":
-        for dy in (0, 4, 8):
-            line(3, 5 + dy, 10, 2 + dy, 17, 5 + dy, 10, 8 + dy, 3, 5 + dy)
-    elif kind == "list":
-        for dy in (0, 6, 12):
-            cv.create_oval(x + 2.5 * s, y + (3 + dy) * s, x + 4.5 * s, y + (5 + dy) * s, fill=color)
-            line(8, 4 + dy, 18, 4 + dy)
-    elif kind == "lines":
-        line(3, 5, 17, 5); line(3, 10, 17, 10); line(3, 15, 12, 15)
-    elif kind == "bubble":
-        round_rect(cv, x + 2 * s, y + 3 * s, x + 18 * s, y + 15 * s, 5 * s, "", color)
-        line(6, 15, 4, 18, 4, 14)
-    elif kind == "gauge":
-        import math
-        cv.create_arc(x + 2 * s, y + 3 * s, x + 18 * s, y + 19 * s,
-                      start=0, extent=180, style="arc", outline=color, width=max(1, round(1.5 * s)))
-        line(10, 11, 15, 7)
-    elif kind == "doc":
-        line(5, 2, 13, 2, 16, 5, 16, 18, 5, 18, 5, 2)
-        line(13, 2, 13, 5, 16, 5); line(8, 10, 13, 10); line(8, 14, 13, 14)
-    elif kind == "wrench":
-        line(15, 3, 10, 8); line(7, 7, 4, 10, 6, 12, 8, 10, 13, 15, 11, 17, 6, 12)
-        cv.create_oval(x + 13 * s, y + 2 * s, x + 17 * s, y + 6 * s, outline=color,
-                       width=max(1, round(1.5 * s)))
-    elif kind == "play":
-        # 播放三角：描边不填充，与线性图标同一视觉重量
-        cv.create_line(*pt(7, 4, 17, 10, 7, 16, 7, 4), fill=color,
-                       width=max(1, round(1.5 * s)), capstyle="round", joinstyle="round")
-    elif kind == "sliders":
-        for yy, xx in ((5, 7), (10, 13), (15, 9)):
-            line(3, yy, 17, yy)
-            cv.create_oval(x + (xx - 2) * s, y + (yy - 2) * s, x + (xx + 2) * s, y + (yy + 2) * s,
-                           fill="", outline=color, width=max(1, round(1.5 * s)))
+    (_ICON_PAINTERS.get(kind) or _ic_rect)((line, rrect, circle, arc))
+
 
 
 class NavItem(tk.Canvas):
@@ -5710,6 +6238,23 @@ def _mode_is_local(url, engine_cmd="", engine_config=""):
     if url:
         return _is_loopback(url)
     return bool(engine_cmd or engine_config)
+
+
+def work_area():
+    """屏幕可用区域 (x, y, w, h)：去掉任务栏。取不到就返回 None。
+
+    winfo_screenheight 给的是整屏高度，含任务栏。按它算窗口高度，1366×768
+    这类小屏在 125% 缩放下窗口底边会掉到屏幕外。
+    """
+    if sys.platform != "win32":
+        return None
+    try:
+        rect = wintypes.RECT()
+        if ctypes.windll.user32.SystemParametersInfoW(0x0030, 0, ctypes.byref(rect), 0):
+            return (rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top)
+    except Exception:
+        pass
+    return None
 
 
 def taskbar_show(root):
@@ -6190,11 +6735,25 @@ class App:
         root.title(tr("app.title") + " " + APP_VERSION)
         sw = root.winfo_screenwidth()
         sh = root.winfo_screenheight()
+        # 可用区域（去掉任务栏）。取不到就退回整屏。
+        wa = work_area()
+        ax, ay, aw, ah = wa if wa else (0, 0, sw, sh)
+        # geometry 给的是客户区尺寸，外框还要加标题栏与边框；按可用区域算高度时
+        # 必须把这截留出来，否则窗口底边（含标题栏）会掉到屏幕外。
+        chrome = int(38 * S)
         # 默认宽度按"侧栏 216 + 内容区 900"给足，否则模型库这类表格页右侧会被裁。
-        w = int(min(1220 * S, max(980 * S, sw - 120 * S)))
-        h = int(min(780 * S, max(600 * S, sh - 160 * S)))
-        root.geometry(f"{w}x{h}+{max(20, (sw - w) // 2)}+{max(20, (sh - h) // 3)}")
-        root.minsize(P(880), P(600))
+        # 下限 1000 而不是 880：实测把窗口缩到 880 时，模型库筛选分段、推理强度
+        # 分段、占用预估的 kv 分段、设置页的界面缩放分段和两个按钮都被挤到画布
+        # 外（文字整段裁掉）；1000 起全部完整。
+        w = int(min(1220 * S, max(1000 * S, aw - 60 * S)))
+        w = min(w, aw)
+        h = int(min(780 * S, max(520 * S, ah - chrome - 40 * S)))
+        h = min(h, max(200, ah - chrome))
+        root.geometry(f"{w}x{h}+{ax + max(0, (aw - w) // 2)}"
+                      f"+{ay + max(0, (ah - chrome - h) // 2)}")
+        # 最小尺寸不能超过可用区域：150% 缩放下 P(600)=900 比 768 的屏幕还高，
+        # 窗口永远放不下，用户只能看到半截。
+        root.minsize(min(P(1000), aw), min(P(600), max(200, ah - chrome)))
         root.configure(bg=C.BG)
         root.protocol("WM_DELETE_WINDOW", self.on_close)
 
@@ -6530,7 +7089,12 @@ class App:
                     bordercolor=C.CARD, lightcolor=C.CARD, darkcolor=C.CARD)
         s.configure("Treeview.Heading", background=C.CARD, foreground=C.TEXT2,
                     font=F(12, "bold"), relief="solid", borderwidth=1, bordercolor=C.SEP,
-                    lightcolor=C.SEP, darkcolor=C.SEP, padding=(P(8), P(8)))
+                    lightcolor=C.SEP, darkcolor=C.SEP, padding=(P(5), P(8)))
+        # 横向内边距给 5 不是 8：像素实测（_dbg_reqhead.py）表头文字左右各占
+        # 约 13px，其中 10px 是这里的 padding、3px 是边框加主题元素自带的。
+        # 按 8 给的时候请求页九列要 793px 才装得下，卡片只有 761 —— 英文表头
+        # Prompt / Cached / Output / Duration 会被裁掉最后一个字母。收到 5 之后
+        # 九列只要 756，剩下的留给「路径」列拉伸。
         s.map("Treeview", background=[("selected", C.SEL)], foreground=[("selected", C.TEXT)])
         s.map("Treeview.Heading", background=[("active", C.CARD)])
         # 滚动条：clam 主题下滚动条的宽度是由 arrowsize 推出来的，
@@ -6562,6 +7126,44 @@ class App:
                 ])
             except tk.TclError:
                 pass
+        # 「空闲」变体：内容不足一屏时把滑块染成轨道色（见 _auto_scrollbar）。
+        # layout 要单独再给一份 —— ttk 按样式名逐级回退，不会继承
+        # "Vertical.TScrollbar" 那一套只有 trough+thumb 的排布。
+        try:
+            s.configure("Idle.Vertical.TScrollbar", background=C.BG,
+                        troughcolor=C.BG, bordercolor=C.BG, arrowcolor=C.BG,
+                        darkcolor=C.BG, lightcolor=C.BG, arrowsize=15, width=15,
+                        relief="flat", gripcount=0, borderwidth=0)
+            s.layout("Idle.Vertical.TScrollbar", [
+                ("Vertical.Scrollbar.trough", {"sticky": "nswe", "children": [
+                    ("Vertical.Scrollbar.thumb", {"expand": "1", "sticky": "nswe"}),
+                ]}),
+            ])
+        except tk.TclError:
+            pass
+        # 下拉框：引擎页「占用预估」用它。原来没配过样式，深色下是一个
+        # 白底浅字的方块。readonly 状态下底色由 fieldbackground 决定。
+        s.configure("TCombobox", fieldbackground=C.CARD, background=C.CARD,
+                    foreground=C.TEXT, bordercolor=C.SEP2, lightcolor=C.SEP2,
+                    darkcolor=C.SEP2, arrowcolor=C.TEXT2, arrowsize=14,
+                    selectbackground=C.CARD, selectforeground=C.TEXT,
+                    borderwidth=1, relief="flat", padding=(P(8), P(5)))
+        s.map("TCombobox",
+              fieldbackground=[("readonly", C.CARD), ("disabled", C.BG)],
+              background=[("readonly", C.CARD), ("active", C.HOVER)],
+              foreground=[("readonly", C.TEXT), ("disabled", C.TEXT3)],
+              bordercolor=[("focus", C.BLUE), ("hover", C.SEP2)],
+              arrowcolor=[("disabled", C.TEXT3)])
+        # 下拉列表本身是一个独立的 Listbox，不吃 ttk 样式，得走 option 数据库。
+        try:
+            for pat, val in (("*TCombobox*Listbox.background", C.CARD),
+                             ("*TCombobox*Listbox.foreground", C.TEXT),
+                             ("*TCombobox*Listbox.selectBackground", C.SEL),
+                             ("*TCombobox*Listbox.selectForeground", C.TEXT),
+                             ("*TCombobox*Listbox.borderWidth", "0")):
+                self.root.option_add(pat, val)
+        except Exception:
+            pass
 
     def btn(self, parent, text, cmd, kind="secondary"):
         return Btn(parent, text, cmd, kind=kind)
@@ -6953,11 +7555,31 @@ class App:
             pass
         return self._wheel(page_scroll, e)
 
+    def _auto_scrollbar(self, cv, sb):
+        """内容不足一屏时把滑块染成轨道色（等于看不见），够滚了再显示。
+
+        ttk 滚动条不会自己消失：内容比视口矮时它照样画一条**满高**的滑块，
+        读者看到右边那道竖线会以为下面还有内容。隐藏只能换样式、不能
+        pack_forget —— 收起滚动条会让画布变宽，而概览页的板高是按宽度算的，
+        变宽后内容可能又高出一屏，于是收起/展开来回抖。
+        """
+        def _sync(first, last):
+            sb.set(first, last)
+            idle = float(first) <= 0.0 and float(last) >= 1.0
+            want = "Idle.Vertical.TScrollbar" if idle else "Vertical.TScrollbar"
+            if getattr(sb, "_st_name", None) != want:
+                sb._st_name = want
+                try:
+                    sb.configure(style=want)
+                except tk.TclError:
+                    pass
+        cv.configure(yscrollcommand=_sync)
+
     def _make_canvas(self, f, key):
         """在给定容器里放一个可滚动的自绘画布，并挂到 self.cv_<key>。"""
         cv = tk.Canvas(f, bg=C.BG, highlightthickness=0, width=1, height=1)
         sb = ttk.Scrollbar(f, orient="vertical", command=cv.yview)
-        cv.configure(yscrollcommand=sb.set)
+        self._auto_scrollbar(cv, sb)
         cv.pack(side="left", fill="both", expand=True)
         sb.pack(side="right", fill="y")
         cv.bind("<Configure>", lambda e: self.redraw(force=True))
@@ -6982,18 +7604,37 @@ class App:
         """
         cv = tk.Canvas(f, bg=C.BG, highlightthickness=0, width=1, height=1)
         sb = ttk.Scrollbar(f, orient="vertical", command=cv.yview)
-        cv.configure(yscrollcommand=sb.set)
+        self._auto_scrollbar(cv, sb)
         cv.pack(side="left", fill="both", expand=True)
         sb.pack(side="right", fill="y")
         inner = tk.Frame(cv, bg=C.BG)
         win = cv.create_window((0, 0), window=inner, anchor="nw")
-        inner.bind("<Configure>",
-                   lambda e: cv.configure(scrollregion=cv.bbox("all")))
+
+        def _fit_height(c=cv, i=win, fr=inner):
+            """内容比视口矮时把内层撑到视口高度。
+
+            画布里的窗口默认只有内容那么高，于是页内写 fill+expand 的地方
+            （聊天页的消息区）分不到剩余空间，窗口下半截是一片空底色。
+            """
+            try:
+                h = c.winfo_height()
+                if h < 2:
+                    return
+                want = max(fr.winfo_reqheight(), h)
+                if abs(want - fr.winfo_height()) > 1:
+                    c.itemconfigure(i, height=want)
+            except Exception:
+                pass
+
+        inner.bind("<Configure>", lambda e: (cv.configure(scrollregion=cv.bbox("all")),
+                                             _fit_height()))
+
         def _resize(e, c=cv, i=win):
             c.itemconfigure(i, width=max(1, e.width - P(_SCROLL_GUTTER)))
             bbox = c.bbox("all")
             if bbox and bbox[3] <= e.height:
                 c.yview_moveto(0)
+            _fit_height()
         cv.bind("<Configure>", _resize)
         self._bind_scroll(cv, key)
         return inner
@@ -7106,10 +7747,14 @@ class App:
                     if not models:
                         err = tr("slots.applyNoCfg")
                     else:
-                        for m in models:
-                            m["max-running"] = n
-                        if not self.eng_save():
-                            err = tr("slots.applyErr", e=self.eng_cfg_err or "?")
+                        miss = self._eng_missing_models()
+                        if miss:
+                            err = tr("eng.saveMissing", n=len(miss), l="; ".join(miss))
+                        else:
+                            for m in models:
+                                m["max-running"] = n
+                            if not self.eng_save():
+                                err = tr("slots.applyErr", e=self.eng_cfg_err or "?")
             except Exception as e:
                 err = tr("slots.applyErr", e=str(e))
             if err:
@@ -7241,9 +7886,9 @@ class App:
         for m in models_cfg:
             if not isinstance(m, dict):
                 continue
-            mf = str(m.get("model") or "").replace("\\", "/").strip()
+            mf = str(m.get("model") or "").strip()
             if mf:
-                in_cfg.setdefault(mf.lower(), m)
+                in_cfg.setdefault(path_key(self._model_abs(mf)), m)
         dirs = []
         base = self.eng_engine_dir or ""
         cwd = self.engine_cwd or ""
@@ -7264,17 +7909,8 @@ class App:
                     if p in seen or not os.path.isfile(p):
                         continue
                     seen.add(p)
-                    rel = name
-                    try:
-                        rp = os.path.relpath(p, cwd).replace("\\", "/") if cwd else name
-                        rp2 = os.path.relpath(p, self.models_dir).replace("\\", "/") if self.models_dir else name
-                        if not rp.startswith(".."):
-                            rel = rp
-                        elif not rp2.startswith(".."):
-                            rel = rp2
-                    except Exception:
-                        rel = name
-                    ent = in_cfg.get(rel.lower()) or in_cfg.get(name.lower())
+                    rel = self._model_rel(p)
+                    ent = in_cfg.get(path_key(p))
                     out.append({"name": name, "path": p, "rel": rel,
                                 "size": os.path.getsize(p),
                                 "in_cfg": ent is not None,
@@ -7291,23 +7927,28 @@ class App:
         写盘口径与引擎页「加入配置」完全一致（`eng_use_file`）：先重读配置
         再追加、留 .bak、原子替换，写前先确认当前配置能读出来 —— 读不出来的
         配置绝不覆盖，免得把用户手写的其它字段冲掉。
+
+        直接在主线程跑：读写的只是一个几十行的 JSON，耗时可以忽略；而保存时
+        可能弹「权重文件找不到」的确认框，后台线程弹框会卡死界面。
         """
         self.eng_load()
         if self.eng_cfg is None:
-            self._ui(lambda: self._toast(tr("models.offFail", e=self.eng_cfg_err or tr("eng.cfgMissing")), 3200))
+            self._toast(tr("models.offFail", e=self.eng_cfg_err or tr("eng.cfgMissing")), 3200)
             return
         try:
             models = self.eng_cfg.setdefault("models", [])
-            if not any(str(m.get("model") or "").replace("\\", "/") == rel for m in models):
+            target = path_key(self._model_abs(rel))
+            if not any(m.get("model") and path_key(self._model_abs(m.get("model"))) == target
+                       for m in models):
                 alias = os.path.splitext(os.path.basename(rel))[0]
                 models.append({"alias": alias, "model": rel})
-                if not self.eng_save():
-                    raise RuntimeError(tr("eng.cfgSaveErr", e=""))
+                if not self.eng_save(ask=True):
+                    return
             name = os.path.basename(self.eng_cfg_path or rel)
             self._models_dirty = True
-            self._ui(lambda: self._models_after_off_add(name))
+            self._models_after_off_add(name)
         except Exception as e:
-            self._ui(lambda: self._toast(tr("models.offFail", e=e), 3200))
+            self._toast(tr("models.offFail", e=e), 3200)
 
     def _models_after_off_add(self, name):
         """「加入引擎配置」后台线程写完后的 UI 回执：提示 + 重扫列表。"""
@@ -7318,7 +7959,7 @@ class App:
             self._models_draw()
         try:
             if hasattr(self, "eng_models_box"):
-                self.eng_refresh()
+                self.eng_refresh(collect=False)
         except Exception:
             pass
 
@@ -7342,7 +7983,7 @@ class App:
                 self._models_off_row(it, len(local))
             miss = [x for x in local if not x.get("in_cfg")]
             if miss:
-                tk.Label(box, text=tr("models.offNote2"), bg=C.CARD, fg=C.TEXT3,
+                tk.Label(box, text=tr("models.offNote2", n=len(miss)), bg=C.CARD, fg=C.TEXT3,
                          font=F(12), anchor="w", justify="left",
                          wraplength=P(820)).pack(fill="x", pady=(P(G.S2), 0))
         bar = tk.Frame(box, bg=C.CARD)
@@ -7377,12 +8018,23 @@ class App:
         right = tk.Frame(row, bg=C.CARD)
         right.pack(side="right")
         if not it.get("in_cfg"):
-            # 还没写进配置：唯一的动作是把路径加进 basalt_config.json
+            # 还没写进配置：主动作是把路径加进 basalt_config.json
             b = self.btn(right, tr("models.offUse"),
-                         lambda r=it["rel"]: threading.Thread(
-                             target=self._models_off_add, args=(r,), daemon=True).start(),
-                         "secondary")
-            b.pack(side="left")
+                         lambda r=it["rel"]: self._models_off_add(r), "primary")
+            b.pack(side="left", padx=(0, P(G.S2)))
+        self.btn(right, tr("eng.reveal"), lambda p=it["path"]: reveal(p),
+                 "plain").pack(side="left", padx=(0, P(G.S2)))
+        self.btn(right, tr("eng.delete"),
+                 lambda p=it["path"], n=it["name"]: self._models_off_del(p, n),
+                 "danger").pack(side="left")
+
+    def _models_off_del(self, path, name):
+        """模型页（引擎离线）里删权重文件：与引擎页同一套口径。"""
+        self.eng_del_file(path, name)
+        self._models_dirty = True
+        self._models_sig = None
+        if self.tab == "models":
+            self._models_draw()
 
     def _models_draw(self):
         """重建模型列表。签名不变就不重建，避免每 250ms 刷一次。
@@ -7397,9 +8049,20 @@ class App:
         M = self.M or {}
         eng_models = M.get("models") or []
         off = self._models_engine_off()
-        local = self._models_local_scan(refresh_cfg=getattr(self, "_models_dirty", True)) \
-            if off else []
-        self._models_dirty = False
+        # 引擎在线时也要扫本机权重文件：新下载的模型得能在引擎跑着的时候加进配置。
+        # 扫目录不便宜，在线时每 5 秒最多扫一次，或在配置被改动后立刻扫。
+        now = time.time()
+        if off:
+            local = self._models_local_scan(refresh_cfg=getattr(self, "_models_dirty", True))
+            self._models_dirty = False
+            self._models_scan_at = now
+        elif (getattr(self, "_models_dirty", False)
+              or now - getattr(self, "_models_scan_at", 0) > 5):
+            local = self._models_local_scan(refresh_cfg=getattr(self, "_models_dirty", False))
+            self._models_dirty = False
+            self._models_scan_at = now
+        else:
+            local = getattr(self, "_models_local", []) or []
         sig = json.dumps([off,
                           [(m.get("id"), (m.get("status") or {}).get("value"),
                             bool(m.get("asleep")), m.get("source")) for m in eng_models],
@@ -7448,6 +8111,28 @@ class App:
             if i:
                 tk.Frame(self.models_box, bg=C.SEP, height=1).pack(fill="x")
             self._model_row(mid, m, manual, len(eng_models))
+        # 引擎在线时也把"还没写进配置的权重文件"摆出来：原来只有引擎离线才看得见
+        # 本机文件，用户下载完模型、引擎又在跑，就完全没有入口把它加进配置。
+        miss = [x for x in local if not x.get("in_cfg")]
+        if miss:
+            tk.Frame(self.models_box, bg=C.SEP, height=1).pack(fill="x", pady=(P(G.S3), 0))
+            tk.Label(self.models_box, text=tr("models.onMissTitle", n=len(miss)),
+                     bg=C.CARD, fg=C.TEXT3, font=F(12, "bold"), anchor="w").pack(
+                         fill="x", pady=(P(G.S3), P(G.S2)))
+            for it in miss:
+                row = tk.Frame(self.models_box, bg=C.CARD)
+                row.pack(fill="x", pady=P(G.S1))
+                tk.Label(row, text=it["name"], bg=C.CARD, fg=C.TEXT2, font=F(12, mono=True),
+                         anchor="w").pack(side="left")
+                tk.Label(row, text=gib(it.get("size")), bg=C.CARD, fg=C.TEXT3, font=F(12),
+                         anchor="w").pack(side="left", padx=(P(G.S2), 0))
+                self.btn(row, tr("models.offUse"), lambda r=it["rel"]: self._models_off_add(r),
+                         "secondary").pack(side="right")
+                # 和离线时同一行给删除：下载完发现不好用，引擎又在跑，
+                # 用户不该为了删一个文件再翻去引擎页。
+                self.btn(row, tr("eng.delete"),
+                         lambda p=it["path"], n=it["name"]: self._models_off_del(p, n),
+                         "danger").pack(side="right", padx=(0, P(G.S2)))
         self._models_flush()
 
     def _models_busy_paint(self):
@@ -7612,11 +8297,15 @@ class App:
     def _boot_badge(self, parent):
         """「启动时加载」徽标：浅灰底 + 实心小圆点，明确表示"这是设置不是状态"。"""
         txt = tr("models.bootTag")
-        w = tw(txt, 12, "bold") + 26
+        # 圆点从 x=9 起、文字从 x=20 起，右侧留同样 9px —— 两边等宽才像一枚徽标。
+        w = tw(txt, 12, "bold") + 29
         cv = tk.Canvas(parent, bg=C.CARD, highlightthickness=0, bd=0,
                        width=P(w), height=P(24))
         hm = P(24) / 2
-        pill(cv, 0, 0, P(w), P(20), C.FILL2)
+        # 底板必须传**逻辑**像素：aa_rrect 自己会乘 S。这里是原生 tk.Canvas，
+        # 坐标不经 SC 换算，早先传 P(w)/P(20) 等于被乘了两次 S —— 125% 缩放下
+        # 底板画成 140px 塞进 112px 的画布，右圆角被裁平、文字贴边。
+        aa_rrect(cv, 0, 0, w, 24, 12, C.FILL2)
         cv.create_oval(P(9), hm - P(3), P(9) + P(6), hm + P(3),
                        fill=C.INDIGO, outline="")
         cv.create_text(P(20), hm, text=txt, anchor="w", font=F(12, "bold"), fill=C.TEXT2)
@@ -7712,7 +8401,7 @@ class App:
         if ok:
             return
         self.lq.put(("lines", [{"t": time.time(), "src": "gui", "lvl": "warn",
-                                "msg": f"引擎内切换失败（{why}），改为重启引擎加载 {mid}"}]))
+                                "msg": tr("lg.switchFallback", w=why, m=mid)}]))
         self.lq.put(("swmsg", tr("models.restarting")))
         self._wait_engine_quiet()
         fine = self._restart_with_model(mid)
@@ -7840,21 +8529,21 @@ class App:
             exe = self._engine_exe_from_cfg(cfg_path)
         if not (cfg_path and exe and os.path.isfile(cfg_path)):
             self.lq.put(("lines", [{"t": time.time(), "src": "gui", "lvl": "error",
-                                    "msg": f"无法重启引擎：cfg={cfg_path} exe={exe} "
-                                           f"exists={os.path.isfile(cfg_path or '')}"}]))
+                                    "msg": tr("lg.noRestart", c=cfg_path, e=exe,
+                                              x=os.path.isfile(cfg_path or ""))}]))
             return False
         try:
             with open(cfg_path, "r", encoding="utf-8-sig") as fh:
                 cfg = json.load(fh)
         except Exception as e:
             self.lq.put(("lines", [{"t": time.time(), "src": "gui", "lvl": "error",
-                                    "msg": f"读配置失败：{e}"}]))
+                                    "msg": tr("lg.cfgReadErr", e=e)}]))
             return False
         models = cfg.get("models") or []
         keep = [m for m in models if str(m.get("alias")) == mid]
         if not keep:
             self.lq.put(("lines", [{"t": time.time(), "src": "gui", "lvl": "error",
-                                    "msg": f"配置里没有 alias={mid} 的模型条目"}]))
+                                    "msg": tr("lg.noAlias", m=mid)}]))
             return False
         cfg["models"] = keep
         tmp = os.path.join(os.path.dirname(cfg_path) or ".", "_switch_model.json")
@@ -7863,7 +8552,7 @@ class App:
                 json.dump(cfg, fh, ensure_ascii=False, indent=1)
         except Exception as e:
             self.lq.put(("lines", [{"t": time.time(), "src": "gui", "lvl": "error",
-                                    "msg": f"写临时配置失败：{e}"}]))
+                                    "msg": tr("lg.tmpWriteErr", e=e)}]))
             return False
 
         # 启动命令统一由 engine_argv() 拼（含 exe / venv python / api-key），
@@ -7873,7 +8562,7 @@ class App:
             # 端口没能让出来：不要硬起新进程，否则它 bind 失败后立刻退出，
             # 用户只会看到"又失败了一次"而不知道原因是旧引擎没停掉。
             self.lq.put(("lines", [{"t": time.time(), "src": "gui", "lvl": "error",
-                                    "msg": "旧引擎未能停止，8080 端口仍被占用，已放弃切换"}]))
+                                    "msg": tr("lg.portBusy")}]))
             return False
         time.sleep(1.0)
         # 切换时让引擎读「只含目标模型」的临时配置：靠 overrides 传给
@@ -7897,7 +8586,7 @@ class App:
             p = getattr(self, "engine_proc", None)
             if p is not None and p.poll() is not None:
                 self.lq.put(("lines", [{"t": time.time(), "src": "gui", "lvl": "error",
-                                        "msg": f"引擎进程启动后立即退出（code={p.returncode}）"}]))
+                                        "msg": tr("lg.exitedAtOnce", c=p.returncode)}]))
                 break
             try:
                 d = self.up.get_json("/v1/models", timeout=4)
@@ -8101,8 +8790,35 @@ class App:
         split = tk.Frame(f, bg=C.BG)
         split.pack(fill="x")
         left_w, right_w = 620, 300
-        split.grid_columnconfigure(0, minsize=P(left_w), weight=1)
-        split.grid_columnconfigure(1, minsize=P(right_w), weight=0)
+        self._lib_stack = False
+
+        def _lib_relayout(_e=None):
+            """窄窗口下把详情面板挪到表格下面。
+
+            左右并排至少要 620+300+间距 ≈ 936px。最小窗口 880 宽时内容区只剩
+            六百多，右侧面板整块被挤到可视区外面，用户看不到也点不到。
+            """
+            w = split.winfo_width()
+            if w <= 1:
+                return
+            stack = w < P(left_w + right_w + G.S3 + 8)
+            if stack == self._lib_stack:
+                return
+            self._lib_stack = stack
+            if stack:
+                split.grid_columnconfigure(0, minsize=0, weight=1)
+                split.grid_columnconfigure(1, minsize=0, weight=1)
+                wrap.grid(row=0, column=0, sticky="nsew")
+                self.lib_panel.grid(row=1, column=0, sticky="ew", pady=(P(G.S3), 0))
+            else:
+                split.grid_columnconfigure(0, minsize=P(left_w), weight=1)
+                split.grid_columnconfigure(1, minsize=P(right_w), weight=0)
+                # sticky="new"：横向铺满这一栏，让模型列把剩余宽度吃掉。sticky="n"
+                # 时卡片只按内容定宽，模型列停在初始的 150，名字被截得比原来还短。
+                wrap.grid(row=0, column=0, sticky="new", padx=(0, P(G.S3)))
+                self.lib_panel.grid(row=0, column=1, sticky="n")
+
+        split.bind("<Configure>", _lib_relayout)
 
         wrap = RCard(split, pad=8)
         # sticky="n"，不是 "nsew"：左右两栏内容高度本来就不一样（表格 11 行、
@@ -8120,25 +8836,29 @@ class App:
         # 82 时实测被切成了 "~45-65 t/"，末尾的 s 掉到格子外面 ——
         # 一个单位被切掉半边比整列省略号更难看，也更难猜。
         # 「适配」给 74：中文表头"适配"两个字加上对勾图标正好到边。
-        for c, k, w, anchor, stretch in (("model", "lib.col.model", 196, "w", True),
-                                         ("local", "lib.col.local", 70, "center", False),
-                                         ("src", "lib.col.src", 62, "center", False),
-                                         ("size", "lib.col.size", 90, "e", False),
+        # 「本机」给 88：英文 "Not installed" 实测 97px，70 时被切成 "Not install"。
+        # 模型列的初始宽度故意给小（150）：表格请求的宽度一旦超过左边卡片，pack
+        # 不会把子控件压到请求宽度以下，整列就被裁到卡片外 —— 初始值小、靠 stretch
+        # 撑开，请求值就永远留有余量。
+        for c, k, w, anchor, stretch in (("model", "lib.col.model", 150, "w", True),
+                                         ("local", "lib.col.local", 88, "center", False),
+                                         ("src", "lib.col.src", 56, "center", False),
+                                         ("size", "lib.col.size", 80, "e", False),
                                          ("fit", "lib.col.fit", 118, "center", False),
-                                         ("speed", "lib.col.speed", 90, "center", False)):
+                                         ("speed", "lib.col.speed", 84, "center", False)):
             self.lib_tv.heading(c, text=tr(k), anchor=anchor)
-            self.lib_tv.column(c, width=P(w), anchor=anchor, stretch=stretch)
-        sb = ttk.Scrollbar(wrap.inner, orient="vertical", command=self.lib_tv.yview)
-        self.lib_tv.configure(yscrollcommand=sb.set)
-        # 表格高度由 height（行数）决定，不要 fill="both"。
-        # 实测：请求高度 374px（11 行×30 + 表头 44），但父容器（wrap.inner 的
-        # grid + RCard 的 Canvas）比它高，fill="both" 就把表格硬拉到 499px ——
-        # 多出的 125px 是表格自己的空白底色，看起来像"内容没加载完"。
-        # 只 fill="x" 时表格保持请求高度，但 grid 默认会把它居中，
-        # 于是白边从下面跑到上面 —— 所以还要 anchor="n" 钉在上沿。
-        self.lib_tv.pack(side="left", fill="x", anchor="n")
-        sb.pack(side="right", fill="y")
+            # 只有模型列允许被压窄（窄窗口下它先让位），其余列保住可读宽度。
+            self.lib_tv.column(c, width=P(w), minwidth=P(110 if stretch else w),
+                               anchor=anchor, stretch=stretch)
+        # 表格高度由 height（行数）决定，wrap 卡是 sticky="n" 顶对齐的，内腔高度
+        # 永远等于表格请求高度，所以 fill="both" 不会把表格拉高（早先那版是
+        # sticky="nsew"，两栏互相拉齐才多出 125px 白边）。
+        # 滚动条按需出现：社区榜 13 行正好一屏，滑块占满整条轨道时看着就像
+        # 「下面还有很多」，筛到两三条时更是纯噪声。
+        self._auto_bars(self.lib_tv, wrap.inner)
         self.lib_tv.bind("<<TreeviewSelect>>", self._lib_select)
+        # 列是弹性的：窗口拉宽后模型名要按新列宽重新截断，否则还留着旧省略号。
+        self.lib_tv.bind("<Configure>", lambda e: self._lib_fit_names())
         # 滚轮：交给窗口级 _on_any_wheel 统一分发 —— 表格自己有纵向滚动条时
         # 由表格自己滚（行多时），行少时滚动不了也不会把整页卡住。
         # Treeview 的 tag 只能整行着色，无法只染一个单元格。
@@ -8183,6 +8903,25 @@ class App:
         self.lib_p_dl = Btn(pi, tr("lib.dl") + "  ↓", self._lib_dl_cur, "primary", h=32)
         self.lib_p_dl.pack(anchor="w", pady=(P(G.S1), 0))
         self.lib_p_dl.pack_forget()
+        # 已安装的条目原来一个动作都没有：既不能加进引擎配置，也不能删文件、
+        # 不能打开所在文件夹 —— 下载完就卡在这里。现在给齐三个动作。
+        self.lib_p_act = tk.Frame(pi, bg=C.CARD)
+        self.lib_p_act.pack(fill="x", pady=(P(G.S1), 0))
+        # 主按钮单独一行、两个次要动作并排一行。三颗横排时英文标签
+        # （Add to engine config + Show + Delete）请求 342px，比 right_w 宽 42px，
+        # grid 会把左边表格那一栏压到低于它的最小宽度，最后一列整列裁到卡片外。
+        self.lib_p_use = Btn(self.lib_p_act, tr("models.offUse"), self._lib_use_cur,
+                             "primary", h=32)
+        self.lib_p_use.pack(anchor="w", pady=(0, P(G.S2)))
+        self.lib_p_act2 = tk.Frame(self.lib_p_act, bg=C.CARD)
+        self.lib_p_act2.pack(anchor="w")
+        self.lib_p_reveal = Btn(self.lib_p_act2, tr("eng.reveal"), self._lib_reveal_cur,
+                                "secondary", h=32)
+        self.lib_p_del = Btn(self.lib_p_act2, tr("eng.delete"), self._lib_del_cur,
+                             "danger", h=32)
+        self.lib_p_reveal.pack(side="left", padx=(0, P(G.S2)))
+        self.lib_p_del.pack(side="left")
+        self.lib_p_act.pack_forget()
 
         # ---- 选中详情（表格下方，只留一句结论，其余在右侧面板）
         self.lib_detail = tk.Label(f, text="", bg=C.BG, fg=C.TEXT2, font=F(12),
@@ -8401,6 +9140,7 @@ class App:
             verdict, ratio, _ = fit_verdict(size, vram, ram)
             r = {"model": name, "local": bool(local_row), "src": src,
                  "alias": (local_row or {}).get("alias") or model_alias(name),
+                 "path": (local_row or {}).get("path") or "",
                  "size": size, "est": est, "fit": verdict, "ratio": ratio,
                  "arch": "", "ctx": "", "cmd": "", "doc": "",
                  "repo": "", "hot": False, "downloads": 0, "stars": 0,
@@ -8553,6 +9293,8 @@ class App:
                 fit_txt.get(r.get("fit"), tr("lib.fit.unknown")),
                 speed_txt))
         self.lib_stat.configure(text=tr("lib.updated", t=hms(self.lib_at)) if self.lib_at else "")
+        self._lib_name_w = None
+        self._lib_fit_names()
         # 表格高度按行数收：写死 height=11 时只有 9 个模型就空出两行白，
         # 卡片底下像被截断了一块。上下限控制在 3…14 行，太少显得空、
         # 太多会把下面的命令与按钮挤出可视区。
@@ -8587,6 +9329,41 @@ class App:
                     self.lib_detail.pack(fill="x", pady=(P(G.S2), 0), before=self.lib_bar)
             else:
                 self.lib_detail.pack_forget()
+
+    def _lib_fit_names(self, _e=None):
+        """模型名列按当前列宽截断并补省略号。
+
+        Treeview 只会把超宽的文字裁掉，不加省略号 —— 「Qwen4-35B-A3B-Abliterated-Bas」
+        看上去像一个完整的名字，用户想不到右边还藏着半截。列是弹性的，窗口一拉宽
+        就得重算，所以按列宽变化重排；只改单元格文字、不重建行，重建会丢选中项。
+
+        可用宽度从表格控件的实际宽度减去其余各列算出，不读模型列自己的 width：
+        那一列是 stretch 的，控件刚拿到尺寸时它还停在初始值，读出来会把名字
+        按一个还没生效的窄宽度截断。
+        """
+        if not hasattr(self, "lib_tv"):
+            return
+        tv = self.lib_tv
+        try:
+            W = int(tv.winfo_width())
+        except Exception:
+            return
+        if W <= 1 or W == getattr(self, "_lib_name_w", None):
+            return
+        try:
+            others = sum(int(tv.column(c, "width"))
+                         for c in ("local", "src", "size", "fit", "speed"))
+        except Exception:
+            return
+        self._lib_name_w = W
+        room = max(60.0, (W - others - P(18)) / S)
+        for i, r in enumerate(getattr(self, "lib_shown", None) or ()):
+            iid = str(i)
+            try:
+                if tv.exists(iid):
+                    tv.set(iid, "model", fit_text(r["model"], room, 13))
+            except Exception:
+                pass
 
     def _lib_select(self, _e=None):
         sel = self.lib_tv.selection()
@@ -8657,6 +9434,7 @@ class App:
             self.lib_p_note.configure(text="")
             self.lib_p_hint.configure(text="")
             self.lib_p_dl.pack_forget()
+            self.lib_p_act.pack_forget()
             return
         self.lib_p_name.configure(text=r.get("model") or "–", fg=C.TEXT)
         self.lib_p_sub.configure(
@@ -8696,13 +9474,43 @@ class App:
         if r.get("downloads"):
             note.append(tr("lib.hotDL", n=num(r["downloads"])))
         self.lib_p_note.configure(text=" \u00b7 ".join(note))
-        # 社区条目：右侧给下载主按钮（本地条目没有可点的东西，整块收起）
+        # 社区条目：右侧给下载主按钮；本机已装的条目给「加入引擎配置 / 定位 / 删除」
         if r.get("repo") and not r.get("local"):
             self.lib_p_hint.configure(text=tr("lib.p.notInstalled") + "  ·  " + r["repo"])
             self.lib_p_dl.pack(anchor="w", pady=(P(G.S1), 0))
+            self.lib_p_act.pack_forget()
+        elif r.get("path"):
+            # 240 = 详情面板的文字宽度（wraplength=P(right_w - 60)）
+            self.lib_p_hint.configure(text=wrap_path(r["path"], 240, 12))
+            self.lib_p_dl.pack_forget()
+            self.lib_p_act.pack(fill="x", pady=(P(G.S1), 0))
         else:
             self.lib_p_hint.configure(text="")
             self.lib_p_dl.pack_forget()
+            self.lib_p_act.pack_forget()
+
+    def _lib_cur_path(self):
+        r = getattr(self, "lib_cur", {}) or {}
+        return r.get("path") or ""
+
+    def _lib_use_cur(self):
+        """把选中的本机权重文件写进引擎配置。"""
+        p = self._lib_cur_path()
+        if p:
+            self._models_off_add(self._model_rel(p))
+            self.lib_scan_local()
+
+    def _lib_reveal_cur(self):
+        p = self._lib_cur_path()
+        if p:
+            reveal(p)
+
+    def _lib_del_cur(self):
+        p = self._lib_cur_path()
+        if not p:
+            return
+        self.eng_del_file(p, os.path.basename(p))
+        self.lib_scan_local()
 
     def lib_copy(self):
         cmd = (getattr(self, "lib_cur", {}) or {}).get("cmd") or ""
@@ -9435,14 +10243,19 @@ class App:
                  f"-H 'Content-Type: application/json' -d '{{\"model\":\"{model}\",\"messages\":[{{\"role\":\"user\",\"content\":\"hi\"}}]}}'")
 
         # 引擎进程
-        if self.engine_cmd:
-            state = tr("svc.st." + (self.engine_state if self.engine_state in
-                                    ("idle", "starting", "running", "stopping", "failed")
-                                    else "idle"))
-            self.svc_eng.configure(text=f"{self.engine_cmd}\n{tr('svc.stateSep', v=state)}"
-                                        + (f"  ·  PID {self.engine_proc.pid}" if self.engine_alive() else ""))
+        state = tr("svc.st." + (self.engine_state if self.engine_state in
+                                ("idle", "starting", "running", "stopping", "failed")
+                                else "idle"))
+        if not self.local:
+            self.svc_eng.configure(text=tr("svc.localOnly"))
         else:
-            self.svc_eng.configure(text=tr("svc.noCmd") + "\n" + tr("svc.localOnly"))
+            # 本机引擎没配 engine_cmd 时，启动器会用「basalt serve --config 配置文件」
+            # 自动拼出启动命令，启停按钮照常可用。原来这里一律写「未配置 engine_cmd，
+            # 顶栏不显示启停按钮」+「引擎位于远程服务器」，与同屏能点的启动/停止按钮
+            # 直接打架。
+            cmd = self.engine_cmd or tr("eng.autoCmd")
+            self.svc_eng.configure(text=f"{cmd}\n{tr('svc.stateSep', v=state)}"
+                                        + (f"  ·  PID {self.engine_proc.pid}" if self.engine_alive() else ""))
 
     # ---------- 引擎页（仅本机/服务器模式） ----------
     @staticmethod
@@ -9573,6 +10386,7 @@ class App:
         self.eng_engine_dir = engine_dir
         self.eng_exe = exe
         self.eng_cfg_err = ""
+        self._eng_clean = None
         if not cfg:
             self.eng_cfg = None
             self.eng_cfg_err = tr("eng.cfgMissing")
@@ -9583,14 +10397,51 @@ class App:
             self.eng_cfg = json.loads(self._strip_json_comments(raw))
             if not isinstance(self.eng_cfg, dict):
                 raise ValueError("not an object")
+            self._eng_clean = self._eng_dump(self.eng_cfg)
         except Exception as e:
             self.eng_cfg = None
             self.eng_cfg_err = f"{tr('eng.cfgBad')}: {e}"
 
-    def eng_save(self):
-        """原子写入配置文件，并留一份 .bak。"""
+    @staticmethod
+    def _eng_dump(cfg):
+        """配置的可比较快照：用来判断界面上有没有没保存的改动。"""
+        try:
+            return json.dumps(cfg, sort_keys=True, ensure_ascii=False)
+        except Exception:
+            return ""
+
+    def _eng_missing_models(self):
+        """配置里指向本机找不到的权重文件的条目。"""
+        miss = []
+        for m in ((self.eng_cfg or {}).get("models") or []):
+            alias = str(m.get("alias") or "?").strip() or "?"
+            rel = str(m.get("model") or "").strip()
+            if not rel:
+                miss.append("%s — %s" % (alias, tr("eng.modelNoFile")))
+                continue
+            p = self._model_abs(rel)
+            if not os.path.isfile(p):
+                miss.append("%s → %s" % (alias, p))
+        return miss
+
+    def eng_save(self, ask=False):
+        """原子写入配置文件，并留一份 .bak。
+
+        写盘前检查每条 models[].model 按引擎的规则能不能找到文件。ask=True
+        （用户在界面上主动点保存）时弹窗问一句、默认不写；ask=False（后台线程
+        调用）一律不弹窗，只记一行错误日志并放弃 —— 后台线程弹窗会卡死界面。
+        """
         if not self.eng_cfg_path or self.eng_cfg is None:
             return False
+        miss = self._eng_missing_models()
+        if miss:
+            self._eng_log(tr("eng.saveMissing", n=len(miss), l="; ".join(miss)), "error")
+            if not ask:
+                return False
+            if not mb.askyesno(tr("eng.save"),
+                               tr("eng.saveMissingAsk", n=len(miss), l="\n".join(miss)),
+                               default="no"):
+                return False
         try:
             if os.path.isfile(self.eng_cfg_path):
                 with open(self.eng_cfg_path, "rb") as f:
@@ -9600,11 +10451,42 @@ class App:
             with open(tmp, "w", encoding="utf-8") as f:
                 json.dump(self.eng_cfg, f, ensure_ascii=False, indent=2)
             os.replace(tmp, self.eng_cfg_path)
+            self._eng_clean = self._eng_dump(self.eng_cfg)
             self._eng_log(tr("eng.cfgSaved", p=self.eng_cfg_path))
             return True
         except Exception as e:
             self._eng_log(tr("eng.cfgSaveErr", e=str(e)), "error")
             return False
+
+    def _cfg_base(self):
+        """引擎解析模型相对路径的基准目录。
+
+        引擎把 models[].model 当成「相对配置文件所在目录」的路径，
+        所以启动器写进配置的任何相对路径都必须以这里为基准。
+        早先用 eng_engine_dir 当基准，写出去的是 ../models/x.basalt，
+        引擎会去找 D:/models/x.basalt —— 下载完加进配置就报找不到文件。
+        """
+        p = self.eng_cfg_path or ""
+        return os.path.dirname(p) if p else (self.eng_engine_dir or "")
+
+    def _model_rel(self, path):
+        """把绝对路径写成引擎认的相对路径（相对配置文件所在目录）。"""
+        base = self._cfg_base()
+        if not base:
+            return path.replace("\\", "/")
+        try:
+            return os.path.relpath(path, base).replace("\\", "/")
+        except ValueError:          # 跨盘符时 relpath 直接抛错
+            return path.replace("\\", "/")
+
+    def _model_abs(self, rel):
+        """把配置里的 model 字段还原成绝对路径（引擎的解析规则）。"""
+        rel = str(rel or "").strip()
+        if not rel:
+            return ""
+        if os.path.isabs(rel):
+            return rel
+        return os.path.normpath(os.path.join(self._cfg_base(), rel))
 
     def eng_scan_models(self):
         """扫描配置文件目录与 models/ 下的 .basalt 文件。"""
@@ -9616,21 +10498,31 @@ class App:
         dirs = [base, os.path.join(base, "models")]
         if self.models_dir:
             dirs.insert(0, self.models_dir)
-        seen = set()
+        cfg_models = os.path.join(self._cfg_base(), "models")
+        dirs.append(cfg_models)
+        # 同一块目录可能被写成两种样子（models_dir 用正斜杠、配置目录拼出来是
+        # 反斜杠），按字符串去重会漏，同一个文件就在列表里出现两遍。
+        uniq, _dk = [], set()
         for d in dirs:
+            if not d or path_key(d) in _dk:
+                continue
+            _dk.add(path_key(d))
+            uniq.append(d)
+        seen = set()
+        for d in uniq:
             if not os.path.isdir(d):
                 continue
             try:
                 for name in os.listdir(d):
                     if not name.lower().endswith(".basalt"):
                         continue
-                    p = os.path.join(d, name)
-                    if p in seen or not os.path.isfile(p):
+                    p = os.path.realpath(os.path.join(d, name))
+                    if path_key(p) in seen or not os.path.isfile(p):
                         continue
-                    seen.add(p)
+                    seen.add(path_key(p))
                     files.append({"path": p, "name": name,
                                   "size": os.path.getsize(p),
-                                  "rel": os.path.relpath(p, base).replace("\\", "/")})
+                                  "rel": self._model_rel(p)})
             except Exception:
                 pass
         self.eng_files = sorted(files, key=lambda x: x["name"].lower())
@@ -10193,7 +11085,9 @@ class App:
         r3.pack(fill="x", pady=(P(G.S3), 0))
         self.btn(r3, tr("eng.addModel"), self.eng_add_model, "secondary").pack(side="left")
         self.btn(r3, tr("eng.save"), self.eng_save_click, "primary").pack(side="right")
-        self.btn(r3, tr("eng.saveRestart"), self.eng_save_restart_click, "danger").pack(
+        # 不用 danger：重启会打断请求，但不丢数据。红色留给真正会删东西的按钮，
+        # 否则满屏红字会让人对"删除"失去警觉。
+        self.btn(r3, tr("eng.saveRestart"), self.eng_save_restart_click, "secondary").pack(
             side="right", padx=(0, P(G.S2)))
 
         # 3) 模型文件
@@ -10209,12 +11103,14 @@ class App:
         self.plan_cv.bind("<Configure>", lambda e: self._plan_paint())
         pr = tk.Frame(sp, bg=C.CARD)
         pr.pack(fill="x", pady=(P(G.S2), 0))
+        # 这一行原请求 1039px、容器只有 972px，最后 pack 的 kv 分段被压掉 67px，
+        # 「fp16」整段裁在画布外。模型下拉收 8 个字符、上下文滑块收 30px 即可腾出。
         self.plan_model = tk.StringVar(value="")
         self.plan_model_box = ttk.Combobox(pr, textvariable=self.plan_model, state="readonly",
-                                           font=F(13), width=44)
+                                           font=F(13), width=36)
         self.plan_model_box.pack(side="left")
         self.plan_model_box.bind("<<ComboboxSelected>>", lambda e: self._plan_recalc())
-        self.plan_ctx = Slider(pr, 2, 512, 256, cmd=lambda v: self._plan_recalc(), w=230, h=42)
+        self.plan_ctx = Slider(pr, 2, 512, 256, cmd=lambda v: self._plan_recalc(), w=200, h=42)
         self.plan_ctx.pack(side="left", padx=(P(G.S3), 0))
         self.plan_kv = Seg(pr, [("nvfp4", "nvfp4"), ("int8", "int8"), ("fp16", "fp16")],
                            value="int8", cmd=lambda k: self._plan_recalc(), h=28, padx=10)
@@ -10238,7 +11134,7 @@ class App:
 
         self.eng_load()
         self.eng_scan_models()
-        self.eng_refresh()
+        self.eng_refresh(collect=False)
         self._plan_refresh_models()
         # 自检卡建得比 _plan_refresh_models 早：选好模型后补看一次显存/内存
         # 与模型体积的匹配（用实选的模型路径），否则 memory 项停在 info
@@ -10355,15 +11251,18 @@ class App:
             col = st_color.get(st, C.TEXT3)
             # 状态点（用 smooth 圆）
             g.create_oval(x0, y + 3, x0 + 8, y + 11, fill=col, outline="")
-            g.create_text(x0 + 16, y + 6, text=it.get("title") or "", anchor="w",
+            title = tr(_CHK_TITLE.get(it.get("key") or "", "")) if it.get("key") in _CHK_TITLE \
+                else (it.get("title") or "")
+            g.create_text(x0 + 16, y + 6, text=title, anchor="w",
                           fill=C.TEXT, font=F(13, "bold"))
-            rtitle = tw(it.get("title") or "", 13, "bold")
-            g.create_text(x0 + 16 + rtitle + 12, y + 6, text=it.get("detail") or "",
+            rtitle = tw(title, 13, "bold")
+            g.create_text(x0 + 16 + rtitle + 12, y + 6, text=tr_chk(tr_plan(it.get("detail") or "")),
                           anchor="w", fill=st_text.get(st, C.TEXT2), font=F(12))
             y += 22
             hint = it.get("hint") or ""
             if hint:
-                g.create_text(x0 + 24, y + 4, text=hint, anchor="w", fill=C.ORANGE_T, font=F(12))
+                g.create_text(x0 + 24, y + 4, text=tr_chk(tr_plan(hint)), anchor="w",
+                              fill=C.ORANGE_T, font=F(12))
                 y += 20
         need = int(y + 6)
         cv.configure(height=P(need), scrollregion=(0, 0, W, need))
@@ -10567,7 +11466,7 @@ class App:
                               fg=C.ORANGE_T)
             else:
                 lbl.configure(text=tr("ev.newerLocalLine", v=v["latest"]),
-                              fg=C.BLUE)
+                              fg=C.BLUE_T)
         elif kind == "outdated":
             lbl.configure(text=tr("ev.latestLine", v=v["latest"], cur=v["cur"]), fg=C.TEXT2)
         elif kind == "unknown":
@@ -10737,6 +11636,45 @@ class App:
         else:
             self._toast(tr("ev.switched", v=nm), 2600)
 
+    def _ev_delete(self, path):
+        """卸载一个已装引擎目录。
+
+        当前正在用的那一份也允许删：先自动切到另一个已装版本再删；
+        本机只剩这一份时不让删 —— 删完就没有引擎可用了。
+        """
+        if not path or not os.path.isdir(path):
+            return
+        cur = path_key(path)
+        inst = [x for x in (getattr(self, "ev_inst", None) or []) if x.get("path")]
+        others = [x for x in inst if path_key(x["path"]) != cur]
+        active = path_key(self.eng_engine_dir or "") == cur or \
+            any(x.get("active") and path_key(x["path"]) == cur for x in inst)
+        nm = os.path.basename(path.rstrip("\\/"))
+        if active and not others:
+            mb.showwarning(tr("ev.del"), tr("ev.delOnly", n=nm))
+            return
+        if active and (self.engine_alive() or (self.eng_port_pid() or {}).get("pid")):
+            mb.showwarning(tr("ev.del"), tr("ev.delRunning", n=nm))
+            return
+        msg = tr("ev.delAsk", n=nm)
+        if active:
+            msg += "\n\n" + tr("ev.delActive", n=nm,
+                               to=os.path.basename(others[0]["path"].rstrip("\\/")))
+        if not mb.askyesno(tr("ev.del"), msg, default="no"):
+            return
+        if active:
+            self._ev_use(others[0]["path"])
+        try:
+            shutil.rmtree(path)
+        except Exception as e:
+            self._eng_log(tr("ev.delErr", n=nm, e=str(e)), "error")
+            mb.showerror(tr("ev.del"), tr("ev.delErr", n=nm, e=str(e)))
+            self._ev_rescan()
+            return
+        self._eng_log(tr("ev.deleted", n=nm))
+        self._toast(tr("ev.deleted", n=nm), 2600)
+        self._ev_rescan()
+
     def _ev_install(self):
         """安装上游最新引擎：先给更新预览，由用户决定是否更新。
 
@@ -10855,7 +11793,7 @@ class App:
                               fill=C.GREEN_T, font=F(12, "bold"), tags=(tag, "evrow"))
             elif it.get("newest"):
                 g.create_text(tx, y + 4, text=tr("ev.newest"), anchor="w",
-                              fill=C.BLUE, font=F(12), tags=(tag, "evrow"))
+                              fill=C.BLUE_T, font=F(12), tags=(tag, "evrow"))
             # 缺件提示：这个版本连 serve 都起不来（缺 .venv / cuBLAS），
             # 必须在列表里就看见，否则用户切过去点启动才被报错打脸。
             miss = []
@@ -10869,10 +11807,19 @@ class App:
                 g.create_text(mx, y + 4, text=" · ".join(miss), anchor="w",
                               fill=C.ORANGE_T, font=F(12), tags=(tag, "evrow"))
             if size_mb:
-                # 有切换按钮的话体积往左挪一点，给按钮留位
-                bx = x1 - (66 if (path and not active) else 4)
+                # 右侧固定挂「卸载」和「切换」两个胶囊，体积往左让位
+                bx = x1 - (124 if path else 4)
                 g.create_text(bx, y + 4, text="%.0f MB" % size_mb, anchor="e",
                               fill=C.TEXT3, font=F(12), tags=(tag, "evrow"))
+            if path:
+                # 「卸载」小胶囊：每个版本都要有。装了一堆引擎却一个都删不掉，
+                # 是最常见的抱怨。点它只走删除，不触发整行的切换。
+                dx1, dx2 = x1 - 112, x1 - 64
+                cv.create_rectangle(dx1 * S, (y - 4) * S, dx2 * S, (y + 12) * S,
+                                    fill=C.FILL2, outline="", tags=(tag, "evrow", "evdel"))
+                g.create_text((dx1 + dx2) / 2, y + 4, text=tr("ev.del"), anchor="center",
+                              fill=C.RED_T, font=F(12, "bold"),
+                              tags=(tag, "evrow", "evdel"))
             if path and not active:
                 # 「切换」小胶囊：只作视觉提示，点击由整行 evclick 统一处理。
                 # 缺 .venv/cuBLAS 的行不写「设为当前」——它设成当前也起不来，
@@ -10902,11 +11849,17 @@ class App:
         except Exception:
             return
         hit = None
-        for it in (cv.find_overlapping(x - 1, y - 1, x + 1, y + 1) or ()):
-            tags = cv.gettags(it) or ()
-            if "evclick" in tags:
-                hit = it
+        del_hit = False
+        items = cv.find_overlapping(x - 1, y - 1, x + 1, y + 1) or ()
+        for it in items:
+            if "evdel" in (cv.gettags(it) or ()):
+                hit, del_hit = it, True
                 break
+        if hit is None:
+            for it in items:
+                if "evclick" in (cv.gettags(it) or ()):
+                    hit = it
+                    break
         if hit is None:
             return
         ver = ""
@@ -10920,7 +11873,7 @@ class App:
             if str(it.get("version") or "") == ver:
                 p = it.get("path") or ""
                 if p:
-                    self._ev_use(p)
+                    self._ev_delete(p) if del_hit else self._ev_use(p)
                 return
 
     def _ev_row_hover(self, e):
@@ -11093,7 +12046,7 @@ class App:
             lx = x0
             for pi, p in enumerate(parts):
                 col = seg_colors[pi % len(seg_colors)]
-                txt = "%s %.1f" % (p.get("label") or "", float(p.get("gib") or 0))
+                txt = "%s %.1f" % (tr_plan(p.get("label") or ""), float(p.get("gib") or 0))
                 item_w = 13 + tw(txt, 12) + 22
                 if lx > x0 and lx + item_w - 22 > x1:
                     lx = x0
@@ -11107,8 +12060,9 @@ class App:
         v = res.get("verdict") or {}
         lvl = v.get("level") or "ok"
         col = {"ok": C.GREEN_T, "warn": C.ORANGE_T, "fail": C.RED}[lvl]
-        tips = "  ·  ".join(v.get("tips") or [])
-        txt = (v.get("title") or "") + " — " + (v.get("message") or "") + ("\n" + tips if tips else "")
+        tips = "  ·  ".join(tr_plan(t) for t in (v.get("tips") or []))
+        txt = (tr_plan(v.get("title") or "") + " — " + tr_plan(v.get("message") or "")
+               + ("\n" + tips if tips else ""))
         self.plan_verdict.configure(text=txt, fg=col)
 
     def eng_autofind(self):
@@ -11172,7 +12126,7 @@ class App:
                     self._save(changed)
                 self.eng_load()
                 self.eng_scan_models()
-                self.eng_refresh()
+                self.eng_refresh(collect=False)
                 try:
                     self.eng_cfg_lbl.configure(text=self.eng_cfg_path or tr("eng.autofindOk", e=hits.get("engine_dir") or cfg))
                 except Exception:
@@ -11201,11 +12155,19 @@ class App:
     def eng_reload(self):
         self.eng_load()
         self.eng_scan_models()
-        self.eng_refresh()
+        self.eng_refresh(collect=False)
 
-    def eng_refresh(self):
+    def eng_refresh(self, collect=True):
+        """重建引擎页。
+
+        collect=True 时先把输入框里的东西收进配置再重建，否则用户刚敲的
+        内容会在切页/点刷新时凭空消失。刚 eng_load 过的调用点必须传 False：
+        那时输入框里还是上一份配置的内容，收回来会把新读到的配置覆盖掉。
+        """
         if not hasattr(self, "eng_proc_lbl"):
             return
+        if collect:
+            self._eng_collect()
         self._eng_refresh_status()
         # 配置
         if self.eng_cfg_path:
@@ -11599,11 +12561,17 @@ class App:
         for w in self.eng_files_box.winfo_children():
             w.destroy()
         cfg = self.eng_cfg or {}
-        in_cfg = {str(m.get("model") or "") for m in (cfg.get("models") or [])}
-        loaded = None
+        # 「已在配置」必须比绝对路径，不能比字符串：配置里写的可能是
+        # models/x.basalt、../models/x.basalt 或直接写绝对路径，扫描结果里
+        # 存的是另一种写法，比字符串就永远对不上，标签一次都不出现。
+        in_cfg = set()
+        for m in (cfg.get("models") or []):
+            if m.get("model"):
+                in_cfg.add(path_key(self._model_abs(m.get("model"))))
+        loaded_ids = set()
         for m in ((self.M or {}).get("models") or []):
             if (m.get("status") or {}).get("value") == "loaded":
-                loaded = m.get("id")
+                loaded_ids.add(str(m.get("id") or "").strip().lower())
         if not self.eng_files:
             tk.Label(self.eng_files_box, text=tr("eng.noFiles"), bg=C.CARD, fg=C.TEXT3,
                      font=F(13), anchor="w").pack(fill="x")
@@ -11611,19 +12579,24 @@ class App:
         for fobj in self.eng_files:
             row = tk.Frame(self.eng_files_box, bg=C.CARD)
             row.pack(fill="x", pady=(0, P(6)))
-            used = fobj["rel"] in in_cfg or fobj["name"] in in_cfg
+            used = path_key(fobj["path"]) in in_cfg
+            stem = os.path.splitext(fobj["name"])[0].lower()
+            is_loaded = bool(loaded_ids & {fobj["name"].lower(), stem})
             tk.Label(row, text=fobj["rel"], bg=C.CARD, fg=C.TEXT, font=F(13, mono=True),
                      anchor="w").pack(side="left")
             tk.Label(row, text=gib(fobj["size"]), bg=C.CARD, fg=C.TEXT2, font=F(12),
                      anchor="w").pack(side="left", padx=(P(G.S2), 0))
             if used:
                 Chip(row, tr("eng.inCfg"), C.GREEN).pack(side="left", padx=(P(G.S2), 0))
-            if loaded and (fobj["name"] == loaded or loaded in fobj["name"]):
+            if is_loaded:
                 Chip(row, tr("eng.loaded"), C.BLUE).pack(side="left", padx=(P(G.S2), 0))
-            self.btn(row, tr("eng.use"), lambda r=fobj["rel"]: self.eng_use_file(r),
-                     "plain").pack(side="right")
+            if not used:
+                self.btn(row, tr("eng.use"), lambda r=fobj["rel"]: self.eng_use_file(r),
+                         "plain").pack(side="right")
             self.btn(row, tr("eng.delete"), lambda p=fobj["path"], n=fobj["name"]:
                      self.eng_del_file(p, n), "danger").pack(side="right", padx=(0, P(G.S2)))
+            self.btn(row, tr("eng.reveal"), lambda p=fobj["path"]: reveal(p),
+                     "plain").pack(side="right", padx=(0, P(G.S2)))
 
     # ---------- 引擎页动作 ----------
     def _eng_collect(self):
@@ -11694,7 +12667,7 @@ class App:
         try:
             cur = (entry.get() or "").strip()
             if cur:
-                init = os.path.dirname(os.path.join(self.models_dir or "", cur))
+                init = os.path.dirname(self._model_abs(cur))
                 if not os.path.isdir(init):
                     init = self.models_dir or ""
         except Exception:
@@ -11704,16 +12677,8 @@ class App:
             filetypes=[("Basalt model", "*.basalt"), (tr("eng.allFiles"), "*.*")])
         if not path:
             return
-        v = path
-        try:
-            if self.models_dir:
-                rp = os.path.relpath(path, self.models_dir)
-                if not rp.startswith(".."):
-                    v = rp.replace("\\", "/")
-        except Exception:
-            pass
         entry.delete(0, "end")
-        entry.insert(0, v)
+        entry.insert(0, self._model_rel(path))
 
     def eng_add_model(self):
         if self.eng_cfg is None:
@@ -11727,40 +12692,89 @@ class App:
             return
         self._eng_collect()
         models = self.eng_cfg.get("models") or []
-        if 0 <= idx < len(models):
-            models.pop(idx)
+        if not (0 <= idx < len(models)):
+            return
+        alias = str(models[idx].get("alias") or "").strip() or tr("eng.modelN", n=idx + 1)
+        if not mb.askyesno(tr("eng.remove"), tr("eng.removeAsk", a=alias), default="no"):
+            return
+        models.pop(idx)
         self._eng_build_models()
 
     def eng_use_file(self, rel):
-        """把扫描到的模型文件加进配置（没有条目就新建）。"""
+        """把扫描到的模型文件加进配置并写盘。
+
+        原来只改内存不写盘：用户点完「加入配置」切走页面，磁盘上的
+        basalt_config.json 里根本没有这一条，引擎照旧加载不到。
+        """
         if self.eng_cfg is None:
             return
         self._eng_collect()
         models = self.eng_cfg.setdefault("models", [])
-        if any(str(m.get("model")) == rel for m in models):
+        target = path_key(self._model_abs(rel))
+        if any(m.get("model") and path_key(self._model_abs(m.get("model"))) == target
+               for m in models):
+            self._eng_log(tr("eng.alreadyInCfg", n=os.path.basename(rel)))
             return
         models.append({"alias": os.path.splitext(os.path.basename(rel))[0], "model": rel})
         self._eng_build_models()
+        if self.eng_save(ask=True):
+            self.eng_refresh(collect=False)
 
     def eng_del_file(self, path, name):
-        if not mb.askyesno(tr("eng.delete"), tr("eng.deleteAsk", n=name)):
+        cfg = self.eng_cfg or {}
+        target = path_key(path)
+        # 引擎正加载着这个文件时删不掉：Windows 会锁住它，用户只会看到一串
+        # WinError。这里先说清楚原因并拦下。
+        stem = os.path.splitext(name)[0].lower()
+        for m in ((self.M or {}).get("models") or []):
+            if (m.get("status") or {}).get("value") != "loaded":
+                continue
+            if str(m.get("id") or "").strip().lower() in (name.lower(), stem):
+                mb.showwarning(tr("eng.delete"), tr("eng.deleteLoaded", n=name))
+                return
+        hit = [m for m in (cfg.get("models") or [])
+               if m.get("model") and path_key(self._model_abs(m.get("model"))) == target]
+        if hit:
+            aliases = "、".join(str(m.get("alias") or "?") for m in hit)
+            msg = tr("eng.deleteInCfgAsk", n=name, a=aliases)
+        else:
+            msg = tr("eng.deleteAsk", n=name)
+        if not mb.askyesno(tr("eng.delete"), msg, default="no"):
             return
         try:
             os.remove(path)
             self._eng_log(tr("eng.deleted", n=name))
         except Exception as e:
             self._eng_log(tr("eng.deleteErr", e=str(e)), "error")
+            return
+        if hit:
+            # 文件没了，配置里指向它的条目留着就是一条死引用：引擎起不来，
+            # 保存时还会被拦。这里连条目一起删掉并写盘，用户确认过的就是这一件事。
+            self._eng_collect()
+            models = self.eng_cfg.get("models") or []
+            for m in hit:
+                if m in models:
+                    models.remove(m)
+            self.eng_save(ask=True)
         self.eng_scan_models()
         self._eng_build_files()
+        self._eng_build_models()
 
     def _eng_changed(self):
-        """粗略判断配置是否有改动（用于重启确认）。"""
-        return True
+        """界面上有没有没保存的配置改动（关窗前要问）。"""
+        if self.eng_cfg is None:
+            return False
+        clean = getattr(self, "_eng_clean", None)
+        if not clean:
+            return False
+        if not self._eng_collect():
+            return False
+        return self._eng_dump(self.eng_cfg) != clean
 
     def eng_save_click(self):
         if not self._eng_collect():
             return
-        if self.eng_save():
+        if self.eng_save(ask=True):
             self.eng_refresh()
 
     def eng_save_restart_click(self):
@@ -11770,7 +12784,7 @@ class App:
         msg = tr("eng.restartAsk") + ("\n\n" + tr("eng.busyWarn") if busy else "")
         if not mb.askyesno(tr("eng.saveRestart"), msg):
             return
-        if not self.eng_save():
+        if not self.eng_save(ask=True):
             return
         self.eng_restart()
 
@@ -11818,12 +12832,10 @@ class App:
         # 但它先要满足每个兄弟的**自然宽度**：左边表格 9 列合计 730px、
         # 它就先拿走 730，右栏只剩 990-730-pack 间距 ≈ 200px。
         # 实测右栏 195px 宽，一句中文五六个字就折，模型名照样被劈开。
-        # 现在左 60% / 右 40%（990 宽下约 594 / 396）。
-        # 表格列合计 730，差的 130px 靠横向滚动条补 ——
-        # 表格允许横向滚动是它的正常形态，把九列各削两个字反而全都读不成。
-        # 右栏给 396：实测 396 宽下正文每行约 22 个汉字，读得动；
+        # 左 66% / 右 34%（1237 宽下约 816 / 421）：九列按实测需要的宽度给足，
+        # 全部落在卡片里，不用横向滚动。右栏 337 逻辑宽，实测每行约 19 个汉字。
         # 再窄（314 时）一句话要折三行，右侧面板就没法看了。
-        left.place(x=0, y=0, relwidth=0.60, relheight=1.0)
+        left.place(x=0, y=0, relwidth=0.66, relheight=1.0)
         cols = ("t", "path", "state", "prompt", "cached", "out", "rate", "ttft", "dur")
         heads = (tr("req.th.time"), tr("req.th.path"), tr("req.th.state"), tr("req.th.prompt"),
                  tr("req.th.cached"), tr("req.th.out"), tr("req.th.rate"), tr("req.th.ttft"),
@@ -11835,31 +12847,31 @@ class App:
         # 表现为"左栏一片空白，连表头都没有"，而 winfo_width 仍返回旧值。
         _twrap = tk.Frame(left.inner, bg=C.CARD)
         self.mon_tv = ttk.Treeview(_twrap, columns=cols, show="headings", height=16)
-        # 列宽按**实测像素**给，不是估的。12 号微软雅黑下实测：
-        #   04:07:05 → 62   chat/completions → 133   已完成 → 48
-        #   表头「提示」等两字 → 32   113.4 → 40   4.11s → 38
-        # Treeview 每列有 8px 左右的内缩，所以列宽 = max(表头宽, 内容宽) + 16。
+        # 列宽按**实测像素**给，不是估的。125% 缩放下用控件真实字体量过
+        # （_dbg_reqcols.py）：表头 9pt Semibold、正文 13 号，Treeview.Heading
+        # 的 padding 是 (P(8),P(8))，所以列宽 = max(表头宽, 正文宽) + 20。
+        #   时间 82   路径 153   状态 84   提示 71   缓存 70
+        #   输出 69   速率 66   首字 65   时长 81        合计 745
+        # 中文表头两字只要 52，英文表头才是瓶颈（Prompt 71 / Cached 70 /
+        # Duration 81），所以按英文给，中文下略有富余。
         #
         # 六列曾按"内容只有两三个字符"压到 46，结果**表头被裁**：
         # 「提示」显示成「提」、「缓存」显示成「缓」—— 表头是固定文本、
         # 内容才是变长的，列宽该由表头兜底。
-        # 合计 674px：左栏 594px 装不下，配横向滚动条（已在下面接好）。
-        widths = (76, 148, 64, 54, 54, 54, 56, 54, 52)
+        #
+        # 只有「路径」设 stretch：窗口再窄时它先让位，窗口宽时它吃掉富余，
+        # 其余八列是定死的数字列，跟着抖没有意义。minwidth 挡住它被压到
+        # 连 "chat/completions" 都放不下 —— 那时宁可出横向滚动条。
+        widths = (67, 124, 69, 58, 57, 56, 54, 53, 66)
         for c, h, w_ in zip(cols, heads, widths):
             self.mon_tv.heading(c, text=h, anchor="w")
-            self.mon_tv.column(c, width=P(w_), anchor="w", stretch=False)
+            if c == "path":
+                self.mon_tv.column(c, width=P(w_), minwidth=P(124), anchor="w",
+                                   stretch=True)
+            else:
+                self.mon_tv.column(c, width=P(w_), anchor="w", stretch=False)
         self._stripe(self.mon_tv)
-        sb = ttk.Scrollbar(_twrap, orient="vertical", command=self.mon_tv.yview)
-        # 列宽合计 730 > 左栏可用宽度，必须配横向滚动条，否则末两列
-        # （首字/时长）永远看不到。Treeview 没有 xview 联动就会
-        # 悄悄把超宽内容裁掉，且不会有任何提示。
-        hsb = ttk.Scrollbar(_twrap, orient="horizontal", command=self.mon_tv.xview)
-        self.mon_tv.configure(yscrollcommand=sb.set, xscrollcommand=hsb.set)
-        # 横向条先 pack 到 bottom：后 pack 的只能拿剩下的空间，
-        # 它若最后 pack 就会被表格挤没。这一行是固定高度，先占住底边。
-        hsb.pack(side="bottom", fill="x")
-        sb.pack(side="right", fill="y")
-        self.mon_tv.pack(side="left", fill="both", expand=True)
+        _, self.mon_hsb = self._auto_bars(self.mon_tv, _twrap)
         self.mon_tv.bind("<<TreeviewSelect>>", self._mon_select)
         # 记录数脚注先 pack，且带 side="bottom"：
         # 后 pack 的 widget 只能分到先 pack 的剩下的空间，所以它必须
@@ -11886,8 +12898,8 @@ class App:
         self.mon_empty_shown = False
 
         right = RCard(body)
-        # 与 left.place 同一套比例：从 60% 起，接到右边缘。
-        right.place(x=P(G.S3), y=0, relx=0.60, relwidth=0.40, relheight=1.0)
+        # 与 left.place 同一套比例：从 66% 起，接到右边缘。
+        right.place(x=P(G.S3), y=0, relx=0.66, relwidth=0.34, relheight=1.0)
         vbar = tk.Frame(right.inner, bg=C.CARD)
         vbar.pack(fill="x", pady=(0, P(G.S1)))
         self.mon_vseg = Seg(vbar, [("read", tr("req.read")), ("tools", tr("req.tools")),
@@ -11908,42 +12920,10 @@ class App:
                                 # width=1 让申报宽度贴近 0，右栏就能和左栏平分。
                                 width=1, height=10, padx=P(4), pady=P(4), wrap="word",
                                 state="disabled", spacing3=P(4))
-        sb2 = ttk.Scrollbar(right.inner, orient="vertical", command=self.mon_text.yview)
         # 报文里出现超宽长串时（见下面 "nw" tag 的说明），折不了的部分
-        # 只能靠横向滚动看到。横向条平时藏起来，真有内容超出才出现 ——
-        # 一进这一页就先摆一根横条，读者会以为"右边还有东西"。
-        hb2 = ttk.Scrollbar(right.inner, orient="horizontal", command=self.mon_text.xview)
-        self.mon_text.pack(side="left", fill="both", expand=True)
-        sb2.pack(side="right", fill="y")
-        self.mon_hb = hb2
-        self.mon_hb_shown = False
-
-        def _mon_sb(first, last):
-            """纵向条：内容满屏时藏掉，别让人以为下面还有。"""
-            sb2.set(first, last)
-            try:
-                full = float(first) <= 0.0 and float(last) >= 1.0
-            except (TypeError, ValueError):
-                full = False
-            if full:
-                sb2.pack_forget()
-            elif not sb2.winfo_ismapped():
-                sb2.pack(side="right", fill="y")
-
-        def _mon_xsb(first, last):
-            """横向条：只有真的有行超出宽度时才出现。"""
-            try:
-                over = float(first) > 0.0 or float(last) < 1.0
-            except (TypeError, ValueError):
-                over = False
-            if over and not self.mon_hb_shown:
-                hb2.pack(side="bottom", fill="x")
-                self.mon_hb_shown = True
-            elif not over and self.mon_hb_shown:
-                hb2.pack_forget()
-                self.mon_hb_shown = False
-
-        self.mon_text.configure(yscrollcommand=_mon_sb, xscrollcommand=_mon_xsb)
+        # 只能靠横向滚动看到。两条都按需出现 —— 一进这一页就先摆一根横条，
+        # 读者会以为"右边还有东西"。
+        _, self.mon_hb = self._auto_bars(self.mon_text, right.inner)
         # 模型名、路径、Base64 图片块这类不加空格的长串，在 word 模式下
         # 若比整行还宽，Tk 会从中间切断（实测提示词 JSON 里
         # `"model": "qwen4-35b-a3b-abliterated"` 被拆成
@@ -11954,7 +12934,7 @@ class App:
         # 其余正文仍按 word 折。
         self.mon_text.tag_configure("nw", wrap="none")
         self.mon_text.tag_configure("h", foreground=C.TEXT2, font=F(12, "bold"))
-        self.mon_text.tag_configure("role", foreground=C.BLUE, font=F(13, "bold"))
+        self.mon_text.tag_configure("role", foreground=C.BLUE_T, font=F(13, "bold"))
         self.mon_text.tag_configure("think", foreground=C.TEXT2, font=F(12))
         self.mon_text.tag_configure("tool", foreground=C.TEAL_T, font=F(12, mono=True))
         self.mon_text.tag_configure("err", foreground=C.RED)
@@ -11973,16 +12953,56 @@ class App:
         self.tv.column("path", width=P(120))
         self.tv.column("t", width=P(78))
         self._stripe(self.tv)
-        sb3 = ttk.Scrollbar(self.req_met.inner, orient="vertical", command=self.tv.yview)
-        self.tv.configure(yscrollcommand=sb3.set)
-        self.tv.pack(side="left", fill="both", expand=True)
-        sb3.pack(side="right", fill="y")
+        # 十二列定死 1168px，窗口收到最窄（1000 逻辑宽）时表格只剩 907，
+        # 草稿、结束两列直接被裁掉，而且 Treeview 裁文字不加省略号 ——
+        # 看上去就是「这一列本来就空」。横条由 _auto_bars 按需给出。
+        _, self.met_hsb = self._auto_bars(self.tv, self.req_met.inner)
+        # 指标视图的空状态：记录视图有，指标视图没有 —— 切过去只看到一行表头和
+        # 一大片空白，分不清是"引擎没连上"还是"这一列本来就空"。
+        self.met_empty = tk.Frame(self.req_met.inner, bg=C.CARD)
+        tk.Label(self.met_empty, text=tr("req.emptyTitle"), bg=C.CARD, fg=C.TEXT2,
+                 font=F(15, "bold")).pack()
+        tk.Label(self.met_empty, text=tr("req.emptyHint"), bg=C.CARD, fg=C.TEXT3,
+                 font=F(12), justify="center").pack(pady=(P(6), 0))
+        self.met_empty_shown = False
         self.set_req_view(self.req_view)
         self._mon_draw_detail()
 
     def _stripe(self, tv):
         tv.tag_configure("odd", background=C.FILL if C.CARD == "#2C2C2E" else "#F7F7FA")
         tv.tag_configure("even", background=C.CARD)
+
+    def _auto_bars(self, w, master):
+        """给可滚动控件配两条按需出现的滚动条，返回 (纵向条, 横向条)。
+
+        两条都只在真的滚得动时才出现 —— 没有数据时挂一条空轨，读者会以为
+        内容被截了。pack 顺序统一在这里管：条必须排在控件**前面**才抢得到边，
+        排在后面只能拿到 1px（指标表那根纵向条就是这么坏的，一直只剩一条竖线）。
+        回调里必须自己调 set()，否则滑块永远不动。
+        """
+        vsb = ttk.Scrollbar(master, orient="vertical", command=w.yview)
+        hsb = ttk.Scrollbar(master, orient="horizontal", command=w.xview)
+        st = {"v": False, "h": False}
+
+        def _sync(bar, side, first, last, key):
+            bar.set(first, last)
+            try:
+                over = float(first) > 0.0 or float(last) < 1.0
+            except (TypeError, ValueError):
+                over = False
+            if over and not st[key]:
+                bar.pack(side=side, fill="y" if key == "v" else "x", before=w)
+                st[key] = True
+            elif not over and st[key]:
+                bar.pack_forget()
+                st[key] = False
+
+        # 先 pack 再接回调：列宽是在这之前配好的，回调一旦在控件还没被 pack 时
+        # 触发，before=w 会因为 w 不受 pack 管理而报错。
+        w.pack(side="left", fill="both", expand=True)
+        w.configure(yscrollcommand=lambda f, l: _sync(vsb, "right", f, l, "v"),
+                    xscrollcommand=lambda f, l: _sync(hsb, "bottom", f, l, "h"))
+        return vsb, hsb
 
     def set_req_view(self, key):
         self.req_view = key
@@ -12396,6 +13416,14 @@ class App:
                 f"{round((r.get('drafts_accepted') or 0)/do*100)}%" if do else "–",
                 r.get("finish") or "",
             ))
+        empty = not reqs
+        if empty != self.met_empty_shown:
+            self.met_empty_shown = empty
+            if empty:
+                self.met_empty.place(relx=0.5, rely=0.55, anchor="center")
+                self.met_empty.lift()
+            else:
+                self.met_empty.place_forget()
 
     # ---------- 日志页 ----------
     def _page_logs(self):
@@ -12437,13 +13465,9 @@ class App:
         self.logtext = tk.Text(logwrap, bg=C.CARD, fg=C.TEXT, font=F(12, mono=True),
                                height=10, relief="flat", padx=P(4), pady=P(4), wrap="none",
                                state="disabled", spacing1=1, spacing3=1)
-        sb = ttk.Scrollbar(logwrap, orient="vertical", command=self.logtext.yview)
-        sbx = ttk.Scrollbar(logwrap, orient="horizontal", command=self.logtext.xview)
-        self.log_sbx = sbx
-        self.logtext.configure(yscrollcommand=sb.set, xscrollcommand=sbx.set)
-        sb.pack(side="right", fill="y")
-        self.logtext.pack(side="top", fill="both", expand=True)
-        sbx.pack(side="bottom", fill="x")
+        # 横竖两条都按需出现：折行模式下没有横向溢出，硬挂一条横轨等于告诉
+        # 用户「右边还有东西」，实际拖不动；只有一行日志时那条纵向空轨同理。
+        _, self.log_sbx = self._auto_bars(self.logtext, logwrap)
         self.logtext.tag_configure("t", foreground=C.TEXT3)
         self.logtext.tag_configure("src", foreground=C.INDIGO)
         self.logtext.tag_configure("msg", foreground=C.TEXT)
@@ -12493,14 +13517,6 @@ class App:
         try:
             # Btn 是 Canvas 子类，没有 configure(text=...)；必须走 set_text
             self.b_log_wrap.set_text(tr("logs.wrapOn") + (" ✓" if on else ""))
-        except Exception:
-            pass
-        # 折行时横向滚动条没有意义，藏起来减少视觉噪声；单行时再放出来。
-        try:
-            if on:
-                self.log_sbx.pack_forget()
-            else:
-                self.log_sbx.pack(side="bottom", fill="x")
         except Exception:
             pass
 
@@ -12642,7 +13658,8 @@ class App:
         # 用分隔线分开，整条设置条要有一个明确的容器。
         opt = RCard(f)
         opt.pack(fill="x", pady=(0, P(G.S3)))
-        bar = opt.inner
+        bar = tk.Frame(opt.inner, bg=C.CARD)
+        bar.pack(fill="x")
         self.v_salty = tk.BooleanVar(value=False)
         self.v_think = tk.BooleanVar(value=True)
         for i, (var, txt) in enumerate(((self.v_salty, tr("chat.salty")),
@@ -12660,12 +13677,16 @@ class App:
                               value="medium", cmd=lambda k: self.v_effort.set(k), h=28, padx=10,
                               font=F(12))
         self.effort_seg.pack(side="left", padx=(P(G.S2), 0))
+        # Salty 是三个开关里唯一"打开会多做事"的，说明必须留着，但放在标签后面
+        # 会把这一行撑到装不下推理强度分段。挪到设置条下面单独一行。
+        tk.Label(opt.inner, text=tr("chat.saltyHint"), bg=C.CARD, fg=C.TEXT3,
+                 font=F(12), anchor="w").pack(fill="x", pady=(P(G.S2), 0))
         actions = tk.Frame(f, bg=C.BG)
         actions.pack(fill="x", pady=(0, P(G.S3)))
         self.btn(actions, tr("chat.export"), self.chat_export, "plain").pack(side="right",
                                                                               padx=(0, P(G.S2)))
-        self.btn(actions, tr("chat.params"), self.chat_toggle_params, "plain").pack(
-            side="right", padx=(0, P(G.S2)))
+        self.b_params = self.btn(actions, tr("chat.params"), self.chat_toggle_params, "plain")
+        self.b_params.pack(side="right", padx=(0, P(G.S2)))
         self.btn(actions, tr("chat.new"), self.chat_new).pack(side="right", padx=(0, P(G.S2)))
         self.b_stop = self.btn(actions, tr("chat.stop"), self.chat_stop, "danger")
         self.b_stop.pack(side="right", padx=(0, P(G.S2)))
@@ -12702,32 +13723,11 @@ class App:
         self.chattext = tk.Text(wrap.inner, bg=C.CARD, fg=C.TEXT, font=F(15), relief="flat",
                                 height=10, padx=P(4), pady=P(4), wrap="word", state="disabled",
                                 spacing3=P(6))
-        sb = ttk.Scrollbar(wrap.inner, orient="vertical", command=self.chattext.yview)
-        self.chattext.configure(yscrollcommand=sb.set)
-        self.chattext.pack(side="left", fill="both", expand=True)
-        sb.pack(side="right", fill="y")
-        self.chat_sb = sb
-
-        def _chat_sb_sync(first, last):
-            """内容不足一屏时把滚动条藏掉。
-
-            ttk 的垂直滚动条在 (0.0, 1.0) 时滑块会占满整条轨道 —— 一条
-            从头到尾的灰色竖条。用户看到它第一反应是"下面还有很多内容"，
-            实际一句「发送一条消息」就到底了。空对话里那根条纯属误导，
-            有内容超出时才该出现。
-            """
-            sb.set(first, last)
-            try:
-                full = float(first) <= 0.0 and float(last) >= 1.0
-            except (TypeError, ValueError):
-                full = False
-            if full:
-                sb.pack_forget()
-            elif not sb.winfo_ismapped():
-                sb.pack(side="right", fill="y")
-
-        self.chattext.configure(yscrollcommand=_chat_sb_sync)
-        self.chattext.tag_configure("u", foreground=C.BLUE, font=F(15, "bold"))
+        # ttk 的垂直滚动条在 (0.0, 1.0) 时滑块会占满整条轨道 —— 一条从头到尾
+        # 的灰色竖条，用户看到它第一反应是"下面还有很多内容"，实际一句
+        # 「发送一条消息」就到底了。_auto_bars 只在真的有内容超出时才放出条。
+        self.chat_sb, _ = self._auto_bars(self.chattext, wrap.inner)
+        self.chattext.tag_configure("u", foreground=C.BLUE_T, font=F(15, "bold"))
         self.chattext.tag_configure("a", foreground=C.TEXT)
         self.chattext.tag_configure("think", foreground=C.TEXT2, font=F(13))
         self.chattext.tag_configure("tool", foreground=C.TEAL_T, font=F(12, mono=True))
@@ -12823,10 +13823,12 @@ class App:
     def chat_toggle_params(self):
         if self.params_frame.winfo_ismapped():
             self.params_frame.pack_forget()
+            self.b_params.set_text(tr("chat.params"))
         else:
             # before=self.chat_wrap：抽屉插在记录区**上方**（记录区是 side="top"，
             # 排在它之前的兄弟会出现在它上面）。不能省 —— 省了会插到 foot 下面去。
             self.params_frame.pack(fill="x", pady=(0, P(G.S2)), before=self.chat_wrap)
+            self.b_params.set_text(tr("chat.paramsClose"))
 
     def chat_export(self):
         from tkinter import filedialog
@@ -13321,7 +14323,7 @@ class App:
                 s = b["rows"].get(fid) or {"state": "pending"}
                 lbl = self.bench_rows[fid]
                 if s["state"] == "running":
-                    lbl.configure(text=f"{time.time() - s['t0']:.1f} s", fg=C.BLUE)
+                    lbl.configure(text=f"{time.time() - s['t0']:.1f} s", fg=C.BLUE_T)
                 elif s["state"] == "done" and s.get("r"):
                     r = s["r"]
                     txt = f"{num(r['tps'], 0 if fid == 'prefill' else 1)} tok/s"
@@ -13407,7 +14409,10 @@ class App:
         # 只有"搜索结果"才需要章节列，所以两列改为**按需切换**（见 _docs_fill）。
         self.docs_tv = ttk.Treeview(left.inner, columns=("doc",), show="headings", height=16)
         self.docs_tv.heading("doc", text=tr("docs.th.doc"), anchor="w")
-        self.docs_tv.column("doc", width=P(430), anchor="w", stretch=True)
+        # 列宽给 400（比内腔 428 逻辑宽小），stretch=True 会把它撑到刚好等于
+        # 表格可见宽度。原来给 430 比可见宽度大 18px，表头框右边框被裁在纵向
+        # 滚动条底下 —— 截图里「文档」那一格的右竖线是断的，看着像没画完。
+        self.docs_tv.column("doc", width=P(400), anchor="w", stretch=True)
         self._stripe(self.docs_tv)
         # 文档路径最长会到 docs/architecture/platform-code-navigation.md 这种，
         # 任何固定列宽都放不下 —— 加宽只会把右侧正文挤窄。
@@ -13415,13 +14420,9 @@ class App:
         # pack 顺序很关键：先装右侧纵向条，再装底部横向条，最后表格填剩余区域，
         # 否则表格会把滚动条挤出去。
         # 路径列按可用宽度自适应拉伸，因此**不需要横向滚动条**。
-        # 之前配了横条，实际从未需要过（列宽 430 已能放下最长路径），
+        # 之前配了横条，实际从未需要过（列宽 400 已能放下最长路径），
         # 却白占 15px 高度，还在表格下方露出一条空轨 —— 看着像"内容被截了"。
-        # 纵向条保留：81 篇文档一屏放不下。
-        sb = ttk.Scrollbar(left.inner, orient="vertical", command=self.docs_tv.yview)
-        self.docs_tv.configure(yscrollcommand=sb.set)
-        sb.pack(side="right", fill="y")
-        self.docs_tv.pack(side="left", fill="both", expand=True)
+        self._auto_bars(self.docs_tv, left.inner)
         self.docs_tv.bind("<<TreeviewSelect>>", self._docs_select)
 
         right = RCard(body)
@@ -13438,10 +14439,7 @@ class App:
                                         # 490/500/484px，都落在 520px 内，没有真的丢字。
                                         height=10, padx=P(4), pady=P(4), wrap="word",
                                         state="disabled", spacing3=P(4))
-        sb2 = ttk.Scrollbar(right.inner, orient="vertical", command=self.docs_text_widget.yview)
-        self.docs_text_widget.configure(yscrollcommand=sb2.set)
-        self.docs_text_widget.pack(side="left", fill="both", expand=True)
-        sb2.pack(side="right", fill="y")
+        self._auto_bars(self.docs_text_widget, right.inner)
         if not self.docs_text:
             self.docs_text_widget.configure(state="normal")
             self.docs_text_widget.insert("end", tr("docs.loading"))
@@ -14652,6 +15650,24 @@ class App:
             pass
 
         argv = [exe, "serve", "--config", cfg]
+        # 缺 .venv 或 CUDA 13 cuBLAS 的版本点了启动必然立刻失败（见 toolkit.engine_probe
+        # 的说明），而失败发生在引擎进程起来之后，报错埋在引擎自己的日志里。这里用几次
+        # stat 提前拦住并说清缺什么 —— 不调 engine_probe，它会遍历整个目录算体积，
+        # 放在每次启动前太慢。
+        exe_dir = os.path.dirname(exe)
+        root = os.path.dirname(exe_dir) if os.path.basename(exe_dir).lower() == "bin" else exe_dir
+        miss = []
+        if not (os.path.isfile(os.path.join(root, ".venv", "Scripts", "python.exe"))
+                or os.path.isfile(os.path.join(root, ".venv", "bin", "python"))):
+            miss.append(tr("ev.missPy"))
+        if os.name == "nt":
+            bindir = os.path.join(root, "bin")
+            if not any(os.path.isfile(os.path.join(bindir, n))
+                       for n in ("cublasLt64_13.dll", "libcublasLt.so.13", "libcublasLt.so")):
+                miss.append(tr("ev.missCuBLAS"))
+        if miss:
+            return None, None, tr("ev.startBroken", v=os.path.basename(root.rstrip("\\/")),
+                                  miss="、".join(miss))
         # venv python：<engine root>\.venv\Scripts\python.exe
         # 引擎的推理子进程跑在这个解释器里，缺了它会自己去找系统 python 然后缺包。
         venv_py = os.path.join(os.path.dirname(os.path.dirname(exe)),
@@ -15041,7 +16057,9 @@ class App:
 
         r, ctl = row(s2, tr("set.scale"), tr("set.scaleHint"))
         _cur_scale = float(self.settings.get("ui_scale") or 1.0)
-        _scale_opts = [(1.0, tr("set.scaleAuto")), (1.15, "115%"), (1.3, "130%"), (1.5, "150%")]
+        # 1.0 就是"跟系统缩放走"，不是"100%"；小屏机器需要能比系统更小。
+        _scale_opts = [(0.85, "85%"), (1.0, tr("set.scaleAuto")),
+                       (1.15, "115%"), (1.3, "130%"), (1.5, "150%")]
         # 当前值不在预设里（比如手改过配置）就把它插进去，避免 Seg 显示成未选中
         if all(abs(_cur_scale - v) > 0.01 for v, _ in _scale_opts):
             _scale_opts.append((_cur_scale, "%d%%" % round(_cur_scale * 100)))
@@ -15059,17 +16077,27 @@ class App:
         _opts = [""] + [m.get("id") for m in ((self.M or {}).get("models") or [])
                         if m.get("id") and m.get("id") != _cur]
         _shown = _cur or tr("set.autoModelNone")
-        _mb = tk.Menubutton(ctl, text=_shown, bg=C.CARD, fg=C.TEXT, font=F(12),
-                            relief="flat", bd=0, highlightthickness=0,
-                            activebackground=C.FILL, activeforeground=C.TEXT)
-        _menu = tk.Menu(_mb, tearoff=0)
+        # 原先是个裸 Menubutton：没有底色、没有箭头，看起来不像能点的东西。
+        # 换成和全站一致的胶囊按钮，文字后面跟一个下拉箭头。
+        _menu = tk.Menu(self.root, tearoff=0, bg=C.CARD, fg=C.TEXT,
+                        activebackground=C.SEL, activeforeground=C.TEXT,
+                        borderwidth=0, font=F(13))
         _menu.add_command(label=tr("set.autoModelNone"),
                           command=lambda: self._set_auto_model(""))
         for _mid in _opts:
             if _mid:
                 _menu.add_command(label=_mid, command=lambda v=_mid: self._set_auto_model(v))
-        _mb.configure(menu=_menu)
-        _mb.pack(side="right")
+        _disp = _shown if len(_shown) <= 24 else _shown[:23] + "…"
+        _dd = Btn(ctl, _disp + "  ▾", lambda: None, "secondary", h=30, padx=12, font=F(13))
+
+        def _open_menu():
+            try:
+                _menu.tk_popup(_dd.winfo_rootx(), _dd.winfo_rooty() + _dd.winfo_height())
+            finally:
+                _menu.grab_release()
+
+        _dd.cmd = _open_menu
+        _dd.pack(side="right")
 
         # ---------------- 连接 ----------------
         s3 = section(tr("set.conn"), tr("set.connSub"))
@@ -15249,6 +16277,10 @@ class App:
     def _rebuild_settings(self):
         """设置变更后重建页面，让当前页立即生效。"""
         try:
+            self._style()          # ttk 的表格/滚动条/下拉框不跟 C 走，必须重配一次
+        except Exception:
+            pass
+        try:
             self._built_pages.discard("set")
             if self.tab == "set":
                 for w in list(self.pages["set"].winfo_children()):
@@ -15283,17 +16315,22 @@ class App:
             d = dict(_C_LIGHT)
             d.update({
                 "BG": "#1C1C1E", "CARD": "#2C2C2E", "TEXT": "#F2F2F7",
-                "TEXT2": "#AEAEB2", "TEXT3": "#8E8E93",
+                "TEXT2": "#AEAEB2", "TEXT3": "#B0B0B6",
                 "SEP": "#3A3A3C", "SEP2": "#48484A",
                 "FILL": "#3A3A3C", "FILL2": "#48484A", "HOVER": "#5A5A5E",
                 "SH1": "#1E1E20", "SH2": "#202022",
                 "BLUE_T": "#5AC8FA", "GREEN_T": "#30D158", "ORANGE_T": "#FF9F0A",
-                "RED_T": "#FF453A", "TEAL_T": "#5AC8FA", "PURPLE_T": "#BF5AF2",
-                "GRAY_T": "#AEAEB2",
+                "RED_T": "#FF6257", "TEAL_T": "#5AC8FA", "PURPLE_T": "#C77DFF",
+                "GRAY_T": "#AEAEB2", "INDIGO_T": "#A5A3FF",
+                "DANGER_BG": "#3A2020", "DANGER_BG_H": "#4A2A2A", "DANGER_TXT": "#FF6B60",
                 "SEL": "#28415E", "SEL_PILL": "#5A5A5E", "CARD_EDGE": "#3A3A3C",
+                "SEG_PILL_EDGE": "#6E6E73",
                 "MAP_BG": "#232325", "MAP_BG_EDGE": "#3A3A3C",
                 "MAP_CELL": "#5A5A5E", "MAP_CELL_FILL": "#2A2A2C",
                 "MAP_OUTLINE": "#6E6E73", "MAP_OUTLINE_HOT": "#D9A24A",
+                # 滑块不跟主题走的话，夜间是 #A1A1A6 压在 #1C1C1E 上（6:1），
+                # 右边那道亮杠比正文还抢眼。换成与浅色同权重的 2.4:1。
+                "SCROLL_THUMB": "#5A5A5E", "SCROLL_THUMB_H": "#7C7C82",
             })
             for k, v in d.items():
                 if not k.startswith("__"):
@@ -15562,7 +16599,12 @@ class App:
         vis = getattr(self, "sav_edit_vis", False)
         btn = getattr(self, "sav_edit_btn", None)
         if vis:
+            # 编辑框是**两个**控件：文本框直接挂在 s3b 上，按钮行挂在 box 里。
+            # 只收起 box 的话，文本框还留在页面上 —— 实测点完「收起」，那个
+            # JSON 框原封不动杵在下面，再点一次「编辑价格」也不会收走。
             box.pack_forget()
+            if App._alive(self.sav_edit_in):
+                self.sav_edit_in.pack_forget()
             self.sav_edit_vis = False
             if btn is not None and App._alive(btn):
                 btn.set_text(tr("sav.edit"))
@@ -15593,7 +16635,7 @@ class App:
             txt = self.sav_edit_in.get("1.0", "end")
             data = json.loads(txt)
             if not isinstance(data, dict) or not isinstance(data.get("models"), dict):
-                raise ValueError("需要 {\"models\": {...}}")
+                raise ValueError(tr("lg.needModels"))
         except Exception as e:
             try:
                 self.sav_edit_msg.configure(text=tr("sav.bad", e=str(e)[:80]), fg=C.RED)
@@ -15759,6 +16801,13 @@ class App:
                 _BG["ok"] = True
             except Exception:
                 return False
+        # 第一帧强制同步画。后台线程量不了字宽（没有 Tcl），只能查主线程预建
+        # 的逐字符宽度表；同步画一遍才会把概览用到的字体全部建表，之后的后台
+        # 绘制才是精确的。代价是启动时主线程多画一帧（实测冷绘 ~140ms），
+        # 发生在窗口刚出现的那一刻，看不见。
+        if not getattr(self, "_ov_fonts_ready", False):
+            self._ov_fonts_ready = True
+            return False
         self._ov_seq = getattr(self, "_ov_seq", 0) + 1
         seq = self._ov_seq
         # _ov_scroll_top 不在这里记：此处还没开始画，画布可能还没布局（高度 1），
@@ -15788,7 +16837,7 @@ class App:
             return
         try:
             cv, W, H = self.cv_ov, self._ov_wh[0], self._ov_wh[1]
-            self._draw_ov_body(cv, W, H, D, None)
+            self._draw_ov_body(SC(cv), W, H, D, None)
         except Exception:
             pass
 
@@ -15865,7 +16914,7 @@ class App:
                                 _AA_ORDER.append(key)
                                 if len(_AA_ORDER) > _AA_MAX:
                                     _AA_CACHE.pop(_AA_ORDER.pop(0), None)
-                        cache[ph.name] = ph
+                        cache[str(ph)] = ph
                         cv.create_image(args[0], args[1], **dict(kw, image=ph))
                     else:
                         cv.create_image(args[0], args[1], **kw)
@@ -15899,11 +16948,20 @@ class App:
                 except Exception:
                     self._ov_cur_ids = None
                 self._ov_old = ()
-                cv.configure(scrollregion=(0, 0, self._ov_wh[0], self._ov_wh[1]))
-                # 滚动位置：用「此刻画布上真实看到的顶部坐标」——旧帧完整
-                # 留在画布上，canvasy(0) 就是用户正看着的那一屏；恢复后再读
-                # 一次并夹回合法范围，避免内容变矮时把视口留成负偏移。
+                # 滚动位置要在换滚动区域**之前**取：旧帧完整留在画布上，
+                # canvasy(0) 就是用户正看着的那一屏；换完区域再取读到的是
+                # 被新区域夹过的值，用户滚到一半的位置就丢了。
                 top = self._scroll_top(cv)
+                # 滚动区域必须用这一帧**内容**的高度（_draw_ov_body 结尾记下的
+                # configure 记录），不能用视口高。原来写成 (0,0,W,H)：内容比视口
+                # 高时 yview 仍是 (0,1)，概览页就再也滚不动了 —— 专家分布那张卡
+                # 被截在窗口外，读者既看不到也滚不到。
+                reg = None
+                for _k, _a, _kw in reversed(ops):
+                    if _k == "configure" and _kw.get("scrollregion"):
+                        reg = tuple(_kw["scrollregion"])     # 记录里已乘过 S
+                        break
+                cv.configure(scrollregion=reg or (0, 0, self._ov_wh[0] * S, self._ov_wh[1] * S))
                 self._scroll_restore(cv, top)
             except Exception:
                 pass
@@ -16061,7 +17119,9 @@ class App:
         D = self._draw_ov_data()
         if self._ov_submit(W, H, D):
             return
-        self._draw_ov_body(cv, W, H, D)
+        # 同步路径直接往真画布上画，坐标是逻辑像素，必须自己包 SC；
+        # 后台路径用的是 _ov_paint_async 重放已乘过 S 的记录。
+        self._draw_ov_body(SC(cv), W, H, D)
 
     def _draw_ov_body(self, cv, W, H, D, _ov_painter=None):
         # painter 非空：在「影子画布」上跑（后台线程）——所有 create_* 只记录
@@ -16113,26 +17173,31 @@ class App:
         else:
             s_txt, s_col = tr("top.unloaded"), C.GRAY
 
-        hero_h = 156
-        card(cv, 0, 0, W, hero_h)
+        hero_h = 168
         # engine_state 是**启动器自己的进程管理状态**（idle/starting/running/failed），
         # 与 weights_in（权重装没装）是两个维度：引擎可以在跑而模型没加载，
         # 这时用户的下一步是"加载"而不是"启动"。
         eng_state = D["engine_state"]
-        # 右上角原本写引擎地址，但顶栏同一行已经有 http://127.0.0.1:8080，
-        # 一屏之内读到两遍同一个 URL。换成"距上次请求多久"——
-        # 这才是用户在这一栏真正想知道、别处又看不到的信息。
+        # 右上角写"距上次请求多久"——顶栏同一行已经有 http://127.0.0.1:8080，
+        # 一屏之内读到两遍同一个 URL 没有意义；这才是用户在这一栏真正想知道、
+        # 别处又看不到的信息。
         # 注意：serving 在下面十几行才算出来，这里不能用它 ——
         # 用 weights_in 判断"有没有在跑"，语义相同且此刻已有值。
-        if weights_in and r0 and r0.get("time"):
-            cv.create_text(W - P_, 27, anchor="e", font=F(12), fill=C.TEXT3,
-                           text=tr("ov.lastAgo", t=dur(D["now"] - r0["time"])))
+        #
+        # 有请求正在跑时不能写"上次请求 N 前"：顶栏此刻正写着「生成中」，
+        # 而这一角说"上次请求 3 分 29 秒前"—— 两条并排读就是对撞。
+        # （实测：一条 20 秒的生成跑着，右上角照样写 3 分 29 秒前。）
+        if busy:
+            _hero_right = tr("ov.heroBusy")
+        elif weights_in and r0 and r0.get("time"):
+            _hero_right = tr("ov.lastAgo", t=dur(D["now"] - r0["time"]))
         else:
-            # 没发过请求就什么都不写，但也不能把整行空着像少了一块：
-            # 给一个稳定的静态角标（本机接入点），与顶栏 URL 不重复。
-            cv.create_text(W - P_, 27, anchor="e", font=F(12), fill=C.TEXT3,
-                           text=tr("ov.heroHint"))
-        cv.create_line(P_, 50, W - P_, 50, fill=C.SEP)
+            # 没发过请求就写清"为什么这一格是空的"。原来这里钉死"本机接入点 ·
+            # 端口 8080"：用户把引擎改到别的端口后，这一角照样写 8080，
+            # 跟顶栏的真实地址对着干。
+            _hero_right = tr("ov.heroHint")
+        hero_y0 = card(cv, 0, 0, W, hero_h, tr("ov.status"), tr("ov.statusSub"),
+                       right=_hero_right)
 
         sl = live.get("slots") or {}
         # 只有引擎真的在服务时才允许显示速率。否则顶栏写着"未加载/加载中"，
@@ -16230,16 +17295,31 @@ class App:
                 _fresh = zi["prompt_tokens"] - zi["reused"]
                 pre = _fresh / (zi["prompt_ms"] / 1000)
                 pre_short = pre_long = False
-                lsub = _bulk_sub(kt(zi["prompt_tokens"]), zi["prompt_ms"]) or tr(
-                    "ov.last", n=kt(zi["prompt_tokens"]),
-                    s=num(zi["prompt_ms"] / 1000, 2),
-                    p=round(zi["reused"] / zi["prompt_tokens"] * 100))
+                # 副行说的是**新增**多少 tok，不是整条 prompt：命中缓存的样本里
+                # 整条 prompt 有一大半是直接从缓存读的。原来这里写「139k tok
+                # 一次读完 · 单次值」—— 那句话是假的（真正读进去的只有新增那部分），
+                # 而且把 139k 这个总量摆在旁边，会让人以为 1876 tok/s 是灌 139k 的速度。
+                # 超过 32k 的新增量仍标「单次值」：那个量级的 GEMM 吃得满，
+                # 读数不能拿去估日常。
+                lsub = (tr("ov.freshOneShot", n=kt(_fresh))
+                        if _fresh > 32768 else
+                        tr("ov.lastFresh", n=kt(_fresh),
+                           s=num(zi["prompt_ms"] / 1000, 2)))
             elif zi:
                 _fresh = zi["prompt_tokens"] - zi["reused"]
-                pre = _fresh / (zi["prompt_ms"] / 1000)
                 pre_short = True
                 pre_long = False
-                lsub = tr("ov.lastFresh", n=kt(_fresh), s=num(zi["prompt_ms"] / 1000, 2))
+                # 新增量太少就不给数：实测一条「新增 4 tok / 4.8 ms」的样本算出来
+                # 是 833 tok/s —— 那不是"读数偏乐观"，那是把固定开销当成了吞吐。
+                # 这种数摆在指标格里，用户拿它估"发一句话要等多久"会错得离谱。
+                # 128 是下限：178 tok 的实测样本仍是可用的（标 ~ 即可）。
+                if _fresh >= 128:
+                    pre = _fresh / (zi["prompt_ms"] / 1000)
+                    lsub = tr("ov.lastFresh", n=kt(_fresh),
+                              s=num(zi["prompt_ms"] / 1000, 2))
+                else:
+                    pre = None
+                    lsub = tr("ov.preTiny", n=kt(_fresh))
             elif zb:
                 # 只有全量灌入的样本：主值留空，副行讲清原因与真实落点。
                 pre = None
@@ -16311,20 +17391,34 @@ class App:
 
         metrics = (
             (tr("ov.m.engine"), c1_v, c1_u, c1_s, c1_c, 28),
-            (tr("ov.decode"), num(dec, 1), "tok/s", bsub, C.BLUE if serving else C.TEXT3, 28),
+            # 解码用 BLUE_T 而不是 BLUE：#007AFF 压白卡只有 4.02:1、压 #F2F2F7
+            # 只有 3.60:1。28px 粗体算"大号文字"能过 3:1，但趋势面板右上角那个
+            # 13px 的同色数字就不够了（要 4.5:1）。规则统一成：曲线用语义原色，
+            # 凡是要读的字一律用 *_T 加深版（与 chip() 同一套）。
+            (tr("ov.decode"), num(dec, 1), "tok/s", bsub,
+             C.BLUE_T if serving else C.TEXT3, 28),
             # 预填充样本太短（<512 token）时加 ~：短 prompt 的读数偏乐观，
             # 但比留一个「—」被误读成"引擎没处理过任何东西"要好。
             # 超长 prompt（>32k）的值同时加 ~ 并把副行换成来源说明，
             # 避免 4200 tok/s 被当成日常速度。
+            # 预填充与解码在两处卡片里必须同色：趋势面板原来给预填充用绿、运行状态
+            # 那格却用黑，同一个指标在同一屏上换颜色。青色（TEAL_T 5.10:1）在这里
+            # 只表示"预填充"，把绿留给「状态正常 / 今日省下」。
             (tr("ov.prefill"),
              ("~" + num(pre, 0)) if (pre is not None and (pre_short or pre_long))
-             else num(pre, 0), "tok/s", lsub, C.TEXT if serving else C.TEXT3, 28),
+             else num(pre, 0), "tok/s", lsub, C.TEAL_T if serving else C.TEXT3, 28),
             # 报容量，不报"已用"：引擎没有这个量（见上面 ctx_slot 处的说明）。
             # 主值 = 每槽 context，单位行写 × 槽数，副行给弹性上限。
+            # 副行只在**上限真的比当前容量高**时才写「可弹性扩到 X」：本机实测
+            # 两个字段都是 262144，写出来就成了「256k，可弹性扩到 256k」——
+            # 一句话里同一个数说两遍，读起来像程序出错了。这时改成说清
+            # "已经到顶"，同样是一条信息。
             (tr("ov.m.ctx"), kt(ctx_slot),
              (f"× {tot}" if (ctx_slot and tot and tot > 1) else "tok") if ctx_slot else "",
-             (tr("ov.ctxCeil", v=kt(ctx_ceil)) if ctx_ceil else
-              ("" if serving else no_data)),
+             (tr("ov.ctxCeil", v=kt(ctx_ceil))
+              if (ctx_ceil and ctx_slot and ctx_ceil > ctx_slot) else
+              (tr("ov.ctxAtCeil") if (ctx_ceil and ctx_slot and serving) else
+               ("" if serving else no_data))),
              C.TEXT if serving else C.TEXT3, 28),
             # 第 5 格 = 今日省下（替代原「槽位」格：槽位有专门的「槽位」页，不重复）。
             # 与「服务」页的省钱统计同源：同一份 self.mon + 本地价格表。
@@ -16345,7 +17439,7 @@ class App:
             # 注意：副行的截断必须与**实际绘制字号**一致 —— 之前调用处按 11pt
             # 截断、metric_cell 内部却用 12pt 画，11pt 算出的"安全长度"在 12pt
             # 下仍然越界 22px。现在统一交给 metric_cell 用同一个 maxw 处理。
-            metric_cell(cv, cx, 68, lbl, val, unit, sub, col, sz,
+            metric_cell(cv, cx, hero_y0, lbl, val, unit, sub, col, sz,
                         maxw=cw - 20)
             # 分隔线放在每格左缘（第 0 格除外），不放在右缘：
             # 放右缘时第 4 格的线会正好压在卡片内边距上，而且"共 4 格就画 3 条线"
@@ -16354,32 +17448,38 @@ class App:
                 # 分隔线要覆盖**整格高度**（小标题 → 副行），不能只画数值那一段。
                 # 原来从 y=70 画到 y=140：标题基线在 68、行盒上缘约 60，于是线
                 # 从标题下方"半空插下来"，看着像一根悬空的短棍。
-                # 现在从标题区上沿(56)画到卡片内容底(144)，与卡片内边距对齐。
-                cv.create_line(cx - G.GAP / 2, 56, cx - G.GAP / 2, 144, fill=C.SEP)
+                # 现在从标题区上沿画到卡片内容底，与卡片内边距对齐。
+                cv.create_line(cx - G.GAP / 2, hero_y0 - 12, cx - G.GAP / 2,
+                               hero_y0 + 76, fill=C.SEP)
         # ---------------- 二级：性能趋势 ----------------
         y = hero_h + G.GAP
-        trend_h = 158
+        # 176 = card 内容区 80（标题行）+ 面板 78 + 底部内边距 18。
+        # 面板从 74 抬到 78 是为了给"近 60 秒采样"这句横轴说明留出**上下各 5~7px**：
+        # 曲线末端圆点会向下探出 4px，贴着面板底边时这句字会被挤成一条贴边的小字。
+        trend_h = 176
         y0 = card(cv, 0, y, W, trend_h, tr("ov.trend"), tr("ov.trendSub"))
         pw = (W - 2 * P_ - G.GAP) / 2
         panels = (
-            (tr("ov.decode"), dec_h, C.BLUE, num(dec, 1)),
-            (tr("ov.prefill"), pre_h, C.GREEN_T, num(pre, 0)),
+            (tr("ov.decode"), dec_h, C.BLUE, num(dec, 1), dec),
+            (tr("ov.prefill"), pre_h, C.TEAL_T, num(pre, 0), pre),
         )
-        for i, (lbl, dat, col, now) in enumerate(panels):
+        for i, (lbl, dat, col, now, now_raw) in enumerate(panels):
             px = P_ + i * (pw + G.GAP)
-            round_rect(cv, px, y0, px + pw, y0 + 62, G.R_CTRL, C.BG)
+            round_rect(cv, px, y0, px + pw, y0 + 78, G.R_CTRL, C.BG)
             cv.create_text(px + 12, y0 + 12, text=lbl, anchor="w",
                            font=F(12, "bold"), fill=C.TEXT2)
             cv.create_text(px + pw - 12, y0 + 12, text=now, anchor="e",
-                           font=F(13, "bold"), fill=col if serving else C.TEXT3)
+                           font=F(13, "bold"),
+                           fill=_text_color_of(col) if serving else C.TEXT3)
             # 引擎空闲时 tok_s 历史是一串真实的 0（没在生成），不是"没数据"。
             # 这时右上角明明挂着 52.4，图里却写"等待数据"，一格里两种说法打架。
             # 判据改成"主值有没有数"：主值有数 → 全零曲线照画（它就是空转的真相）；
             # 主值也没有 → 才是真的没数据。
-            # 注意必须同时要求 serving：未加载时主值是「—」，若只看"不为 —"
-            # 会漏判；而 keep_zero=True 会在未加载的空图上写"这段时间没有生成"，
-            # 与顶栏「未加载」和右上角「—」三处互相打架。
-            has_now = bool(serving and now and now.strip() not in ("", "—"))
+            #
+            # 必须判**原始数值**而不是格式化后的字符串：num() 缺值时给的是
+            # en dash「–」，而这里原来拿 em dash「—」去比，永远比不中 ——
+            # 于是主值明明是「–」，图里却写「当前值见右上」，自己跟自己对撞。
+            has_now = bool(serving and isinstance(now_raw, (int, float)))
             # 历史里有非零点才画曲线。
             #
             # 不能只看 has_now：主值 70.6 与历史全 0 会同时成立（刚启动、
@@ -16393,18 +17493,32 @@ class App:
             hs = [v for v in (dat or []) if isinstance(v, (int, float)) and v > 0]
             has_hist = bool(serving and len(dat or []) >= 2 and hs)
             if has_hist:
-                sparkline(cv, px + 12, y0 + 24, pw - 24, 30, dat, col,
+                sparkline(cv, px + 12, y0 + 24, pw - 24, 28, dat, col,
                           keep_zero=True)
                 # 横轴：60 个采样点，每秒一个。不标时间的话，"峰值在中间偏左"
                 # 这种最该被读出来的信息（上一轮请求发生在什么时候）就读不到。
-                cv.create_text(px + pw - 12, y0 + 50, anchor="e", font=F(10),
+                # 必须写在图**下面**而不是图里：原来钉在图内右下角，曲线一抬起来
+                # 就从字上穿过去（实测预填充图的绿线正好压住这行字）。放在标签
+                # 那一行也不成 —— tw() 是按比例估宽，中文粗体实测偏窄，
+                # 「预填充」后面会直接贴上这行字。
+                cv.create_text(px + pw - 12, y0 + 66, anchor="e", font=F(11),
                                fill=C.TEXT3, text=tr("ov.win60"))
             else:
-                cv.create_text(px + 12, y0 + 40, anchor="w", font=F(12),
+                # 三种空态必须分清，混着写就是自相矛盾：
+                #   有主值、无曲线   → 「近 60 秒无采样 · 当前值见右上」（右上确实有数）
+                #   无主值、有过请求 → 「近 60 秒无采样」（不能说"见右上"，那里是「–」）
+                #   从没发过请求     → 「尚无请求 · 发送请求后显示 60 秒速度曲线」
+                #
+                # 补一条极淡的基线：空着的 78px 面板只剩一行字，读起来像"图坏了"
+                # 而不是"还没有数据"。有基线在，形状上就说明这里本该有曲线。
+                cv.create_line(px + 12, y0 + 52, px + pw - 12, y0 + 52,
+                               fill=C.SEP, width=1)
+                cv.create_text(px + 12, y0 + 38, anchor="w", font=F(12),
                                fill=C.TEXT3,
                                text=(tr("ov.trendIdleNoHist") if has_now
-                                     else (tr("ov.trendIdle") if serving
-                                           else tr("ov.trendNeedLoad"))))
+                                     else (tr("ov.trendIdleNoVal") if (serving and r0)
+                                           else (tr("ov.trendIdle") if serving
+                                                 else tr("ov.trendNeedLoad")))))
 
         # ---------------- 二级：专家去向 ----------------
         y += trend_h + G.GAP
@@ -16438,14 +17552,52 @@ class App:
         # 布局（全部相对 y0）：
         #   y0+26      说明行（12px，视觉顶 y0+18，与发丝线净距 14px）
         #   y0+46      板面顶（说明行下探到 y0+35，留 11px）
-        #   板面内：点阵在右、图例在左。板高由点阵行数决定 —— 48 列铺 576 格
-        #   是 12 行，行距 13px 时板高约 170；图例四行只占 96，两边都在板内。
+        #   板面内：点阵在右、图例在左。板高默认 186（48 列铺 576 格是 12 行），
+        #   窗口够高时按剩余高度重排列数并撑高，见下。
         _y_desc = 26
         _board_top = 46
+        head = 80
+        # 几何必须在画卡片之前定死：card() 的高度要用 expert_h，expert_h 取决于
+        # 板高，板高又取决于列数 —— 顺序一倒，板子就只会按旧尺寸画。
+        leg_w = 150
+        grid_x0 = P_ + leg_w + 14
+        grid_x1 = W - P_ - 12
+        grid_w = max(120, grid_x1 - grid_x0)
+        # 板子默认 186 高；窗口够高就撑到剩余高度 —— 1080p 上首屏下半截会留
+        # 一大片空白，整页像没画完。撑高必须同时重排列数：只把板子拉高而格子
+        # 不变大，行与行之间会拉出大缝，比留白更难看。所以先按可用高度解出
+        # 「格子恰好密铺」的列数（cols/rows = 0.866·宽/高），再由列数反推板高，
+        # 最后让板子**贴着**点阵 —— 多出来的那截只是空白，不如留给页面当底边距。
+        _room = (H - (y + head + _board_top + 10 + 4 + G.S2 + 4)) if H else 0
+        cols = 48
         _board_h = 186
+        if has_map and _room > 186:
+            _n_cell = len(tier)
+            _want = int(round(math.sqrt(_n_cell * 0.866 * grid_w
+                                        / float(_room - 28))))
+            _want = max(8, min(_want, _n_cell))
+            cols = _want
+            # 列数必须整除格数：否则最后一行只剩零星几格，整块点阵读起来像
+            # "没画完"（实测 41 列铺 576 格，末行只剩 2 格）。在目标列数附近
+            # 找最近的整除数；差得太多（>25%）就宁可用目标值，留一行残格。
+            _best, _gap = 0, 1e9
+            for _d in range(8, int(math.isqrt(_n_cell)) + 1):
+                if _n_cell % _d:
+                    continue
+                for _c in (_d, _n_cell // _d):
+                    if _c >= 8 and abs(_c - _want) < _gap:
+                        _best, _gap = _c, abs(_c - _want)
+            if _best and _gap <= _want * 0.25:
+                cols = _best
+            _rows = int(math.ceil(_n_cell / float(cols)))
+            _sx = grid_w / float(cols)
+            _sy = max(60, _room - 28) / float(_rows)
+            _r = max(2.2, min(min(_sx / math.sqrt(3.0), _sy / 1.5) * 0.92,
+                              24.0))
+            _board_h = max(186, min(int(_rows * 1.5 * _r) + 28, int(_room)))
+        rows = int(math.ceil(len(tier) / float(cols))) if tier else 1
         _board_bot = _board_top + _board_h
         _y_foot = _board_bot + 10
-        head = 80
         if has_map:
             expert_h = head + _y_foot + 4
         else:
@@ -16489,20 +17641,27 @@ class App:
             # 留空比写"未知"更干净 —— 标题已经说了"未加载"。
             note = None
         elif resident:
-            note = tr("ov.allResident", n=eng.get("expert_total"))
+            note = tr("ov.allResident",
+                      n=f"{int(eng.get('expert_total') or 0):,}")
         elif has_map and _cnt:
             # 用与点阵图例完全相同的统计：显存 = tier 0 的格数 × 每格专家数。
             in_vram = int(round(_cnt.get(0, 0) * _each))
             on_ssd = int(round(_cnt.get(3, 0) * _each))
             sp = eng.get("spill") or {}
-            note = tr("ov.spill", a=in_vram, c=on_ssd, g=gib(sp.get("bytes")))
+            # 数字必须与正下方图例**同一写法**（都带千分位）：同一张卡里
+            # 右上角写 5796、图例写 5,796，读起来像两个不同的数。
+            note = tr("ov.spill", a=f"{in_vram:,}", c=f"{on_ssd:,}",
+                      g=gib(sp.get("bytes")))
         elif eng.get("spill"):
             sp = eng["spill"]
             tot_e = sp.get("total") or eng.get("expert_total") or 0
             on_ssd = sp.get("experts") or 0
             in_vram = max(0, tot_e - on_ssd)
-            note = (tr("ov.spill", a=in_vram, c=on_ssd, g=gib(sp.get("bytes")))
-                    if in_vram else tr("ov.spillNoVram", c=on_ssd, g=gib(sp.get("bytes"))))
+            note = (tr("ov.spill", a=f"{in_vram:,}", c=f"{on_ssd:,}",
+                       g=gib(sp.get("bytes")))
+                    if in_vram else
+                    tr("ov.spillNoVram", c=f"{on_ssd:,}",
+                       g=gib(sp.get("bytes"))))
         else:
             note = tr("ov.noReq")
         y0 = card(cv, 0, y, W, expert_h, tr("ov.experts"), tr("ov.expertsSub"), right=note)
@@ -16540,33 +17699,24 @@ class App:
             round_rect(cv, P_ - 10, bt, W - P_ + 10, bb, G.R_CARD - 4,
                        "", outline=MAP_BG_EDGE)
 
-            # 几何：由左图例 + 右点阵两块组成。
-            # 图例放左侧（层名 + 专家数 + 占比），点阵占右侧剩余宽度。
+            # 图例放左侧（层名 + 专家数），点阵占右侧剩余宽度：
             # 这样图例是**挨着**点阵的，读者不用来回扫视。
-            leg_w = 150
-            grid_x0 = P_ + leg_w + 14
-            grid_x1 = W - P_ - 12
-            grid_w = max(120, grid_x1 - grid_x0)
+            # （leg_w / grid_w / cols / rows 已在画卡片前定好，见上）
             grid_yt = bt + 14
             grid_yb = bb - 14
             grid_h = max(60, grid_yb - grid_yt)
 
-            # 层数决定列数。48 列 × 12 行是原版比例，
-            # 但真正约束是「格子间距 ≥ 3.2px 才看得出间隙」，所以按高度反解：
-            # 行数 = ceil(n/cols)，间距 = 可用高 / 行数，间距太小就把列数调大。
-            cols = 48
-            while cols < n:
-                rows = int(math.ceil(n / float(cols)))
-                if grid_h / rows >= 7.5:
-                    break
+            # 兜底：格子间距 < 7.5px 就看不出间隙，把列数调大。正常尺寸下不会
+            # 走到这里（列数已按密铺解出），只有格子特别多或窗口极窄时才有。
+            while cols < n and grid_h / rows < 7.5:
                 cols += 4
-            rows = int(math.ceil(n / float(cols)))
+                rows = int(math.ceil(n / float(cols)))
 
             # 水平方向：尖角朝上的六边形，行内水平间距 = √3·r，行间 1.5·r
             sx = grid_w / float(cols)          # 每列水平步长
             sy = grid_h / float(rows)          # 每行垂直步长
             r = min(sx / math.sqrt(3.0), sy / 1.5) * 0.92
-            r = max(2.2, min(r, 11.0))
+            r = max(2.2, min(r, 24.0))
 
             gx = grid_x0 + (grid_w - cols * sx) / 2 + sx / 2
             gy = grid_yt + (grid_h - (rows - 0.5) * sy) / 2 + sy / 2
@@ -16576,8 +17726,8 @@ class App:
                 row_i = i // cols
                 cx = gx + col_i * sx + (sx / 2 if row_i % 2 else 0)
                 cy = gy + row_i * sy
-                col = TIER_COLOR.get(t, C.GRAY)
-                cv.create_polygon(hex_points(cx, cy, r), fill=TIER_FILL.get(t, col),
+                col, fill = tier_style(t)
+                cv.create_polygon(hex_points(cx, cy, r), fill=fill,
                                   outline=col, width=max(1.0, r * 0.16))
 
             # ---- 图例：层名 + 专家数（个数与右上角同口径） ----
@@ -16597,10 +17747,11 @@ class App:
             for t in (0, 1, 2, 3):
                 c_ = cnt.get(t, 0)
                 ev = c_ * expert_each
-                col = TIER_COLOR.get(t, C.GRAY)
-                # 色块：14×14 圆角，与点阵同一个色
-                round_rect(cv, P_, ly + 1, P_ + 14, ly + 15, 4,
-                           TIER_FILL.get(t, col), outline=col)
+                col, fill = tier_style(t)
+                # 色块：与点阵**同形**（小六边形）。原来用 14×14 圆角方块，
+                # 图例说的是"六边形点阵"，画的是方块，读者得自己在脑子里换算。
+                cv.create_polygon(hex_points(P_ + 8, ly + 8, 8), fill=fill,
+                                  outline=col, width=1.4)
                 cv.create_text(P_ + 22, ly + 8, anchor="w", font=F(12), fill=C.TEXT2,
                                text=tr("ov.tier." + TIER_NAME[t]))
                 cv.create_text(P_ + leg_w - 6, ly + 8, anchor="e", font=F(12),
@@ -16645,7 +17796,9 @@ class App:
 
     # ---------- 槽位 ----------
     def draw_slots(self):
-        cv = self.cv_slots
+        # _make_canvas 建好的 SC 包装会被 _bind_scroll 覆盖成裸画布（滚轮路由
+        # 要的是裸画布），所以这里自己重新包一层：下面的坐标全是逻辑像素。
+        cv = SC(self.cv_slots)
         W, H = self._canvas_size(cv)
         cv.delete("all")
         M = self.M or {}
@@ -16698,7 +17851,7 @@ class App:
                 rx -= 12 + tw(t, 13, "bold")
             if s.get("path"):
                 cv.create_text(rx - 12, y + 20, text=str(s["path"]).replace("/v1/", ""),
-                               anchor="e", font=F(12, mono=True), fill=C.BLUE)
+                               anchor="e", font=F(12, mono=True), fill=C.BLUE_T)
 
             nctx = s.get("n_ctx") or 1
             used = s.get("ctx_used") or 0
@@ -16787,7 +17940,7 @@ class App:
         数据源：本机采样（nvidia-smi + 系统接口，hw_sample_once）为主，
         引擎上报的 hardware 只用来补显存构成（专家/KV/其他）与 PCIe 收发。
         """
-        cv = self.cv_hw
+        cv = SC(self.cv_hw)
         W, H = self._canvas_size(cv)
         cv.delete("all")
         M = self.M or {}
@@ -17445,6 +18598,15 @@ class App:
         """
         pid = self._engine_owned_alive()
         action = self.settings.get("close_action") or "ask"
+        try:
+            if self._eng_changed():
+                r = mb.askyesnocancel(tr("eng.unsaved"), tr("eng.unsavedAsk"))
+                if r is None:
+                    return
+                if r and not self.eng_save(ask=True):
+                    return
+        except Exception:
+            pass
         if action == "ask":
             action = self._close_dialog(pid)
             if action is None:
