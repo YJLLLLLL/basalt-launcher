@@ -97,19 +97,17 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: basalt-launcher-windows-v${{ steps.ver.outputs.version }}
-          path: |
-            dist/basalt-launcher.exe
-            dist/basalt-launcher.zip
+          path: dist/basalt-launcher.zip
 
       - name: Attach to release
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
           # 标题与说明一律英文：仓库对外发布，使用者不限语种
+          # 只挂 zip 主包：解压得到 basalt-launcher\ 文件夹（exe + basalt-launcher-data\）。
+          # 不再挂裸 exe，避免页面上出现「两个下载」让人不知道点哪个。
           name: Basalt Launcher v${{ steps.ver.outputs.version }}
-          files: |
-            dist/basalt-launcher.zip
-            dist/basalt-launcher.exe
+          files: dist/basalt-launcher.zip
           generate_release_notes: true
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
