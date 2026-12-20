@@ -65,7 +65,7 @@ def tk_plan(model_path, opts=None):
 # 版本号的唯一来源。
 # basalt-gui.spec 会从这个变量读出来注入 exe 的文件属性（右键 → 属性 → 详细信息），
 # 界面顶栏也显示它。改版本只改这一处，别在别处再写死一个字符串。
-APP_VERSION = "1.3.4"
+APP_VERSION = "1.3.5"
 
 # PyInstaller 打包后 Tcl/Tk 脚本库被放到 _tcl_data / _tk_data，需在导入 tkinter 前指路
 if getattr(sys, "frozen", False):
@@ -4018,9 +4018,11 @@ _ENGINE_CHECK_TTL = 24 * 3600        # 同一个结果缓存一天，不在每�
 # 启动器自己的仓库与发行版（与开发仓库 _publish 的 origin 一致）。
 LAUNCHER_REPO = "YJLLLLLL/basalt-launcher"
 LAUNCHER_RELEASES_PAGE = f"https://github.com/{LAUNCHER_REPO}/releases/latest"
-# 发行包里启动器的资产名：onefile 单文件，解压即用；ZIP 是备选（同样能放进来）
+# 发行包主资产是 basalt-launcher.zip：解压得到 basalt-launcher\ 文件夹，里面是
+# basalt-launcher.exe 和空的 basalt-launcher-data\。单独 exe 仍保留作兼容附件，
+# 旧版本启动器（不认识 zip 解压路径的）也能照常自更新。
 LAUNCHER_EXE_ASSET = "basalt-launcher.exe"
-LAUNCHER_ZIP_ASSET = "basalt-launcher-windows-x64.zip"
+LAUNCHER_ZIP_ASSET = "basalt-launcher.zip"
 _LAUNCHER_CHECK_TTL = 24 * 3600      # 启动器更新同样一天查一次（手动「检查更新」强制刷新）
 
 
@@ -4109,18 +4111,23 @@ def launcher_update_state(local_ver, timeout=8):
 
 
 def launcher_pick_asset(assets):
-    """从 release 资产里挑出启动器可执行文件：优先 basalt-launcher.exe，其次
-    basalt-launcher-*.exe（如 -src 构建），最后才是 zip。没有返回 None。"""
+    """从 release 资产里挑出要下载的启动器文件。
+
+    新版本优先选 zip（下载后解出 exe，用户手动下载时得到的也是整个
+    basalt-launcher\\ 文件夹）；release 里没有 zip 时再按旧逻辑挑 exe：
+    basalt-launcher.exe → basalt-launcher*.exe → 任意 .exe。没有返回 None。
+    """
     names = [(a.get("name") or "") for a in (assets or [])]
     low = [n.lower() for n in names]
-    for want in (LAUNCHER_EXE_ASSET.lower(),):
+    for want in (LAUNCHER_ZIP_ASSET.lower(), LAUNCHER_EXE_ASSET.lower()):
         if want in low:
             return names[low.index(want)]
     for i, n in enumerate(low):
+        if n.startswith("basalt-launcher") and n.endswith(".zip"):
+            return names[i]
+    for i, n in enumerate(low):
         if n.startswith("basalt-launcher") and n.endswith(".exe"):
             return names[i]
-    if LAUNCHER_ZIP_ASSET.lower() in low:
-        return names[low.index(LAUNCHER_ZIP_ASSET.lower())]
     for i, n in enumerate(low):
         if n.endswith(".exe"):
             return names[i]
@@ -4231,20 +4238,27 @@ def launcher_download_and_install(url, dest_dir, exe_name=LAUNCHER_EXE_ASSET,
     """
     os.makedirs(dest_dir, exist_ok=True)
     base = exe_name or LAUNCHER_EXE_ASSET
-    dl_path = os.path.join(dest_dir, base + ".new")
+    dl_path = os.path.join(dest_dir, LAUNCHER_EXE_ASSET + ".new")
     _cap = int(size_hint or 0) if not base.lower().endswith(".zip") else 0
     if base.lower().endswith(".zip"):
-        zpath = os.path.join(dest_dir, base)
+        zpath = os.path.join(dest_dir, os.path.basename(base))
         ok, err = _dl_to_file(url, zpath, progress=progress)
         if not ok:
             return False, None, err
         try:
             import zipfile
             with zipfile.ZipFile(zpath) as z:
-                names = [n for n in z.namelist() if n.lower().endswith(".exe")]
+                names = [n for n in z.namelist()
+                         if n.lower().endswith(".exe") and not n.endswith("/")]
                 if not names:
                     return False, None, "no exe in zip"
-                pick = sorted(names, key=lambda n: len(n))[0]
+                # 优先取 basalt-launcher\basalt-launcher.exe，退而求其次取
+                # 路径最短的 exe（避免 zip 里混着别的 .exe 时挑错）
+                _low = [n.lower() for n in names]
+                if "basalt-launcher/basalt-launcher.exe" in _low:
+                    pick = names[_low.index("basalt-launcher/basalt-launcher.exe")]
+                else:
+                    pick = sorted(names, key=lambda n: (len(n), n))[0]
                 with z.open(pick) as fsrc, open(dl_path, "wb") as fdst:
                     while True:
                         b = fsrc.read(65536)
@@ -8909,7 +8923,8 @@ class App:
         ver = st.get("latest")
         rel = st.get("release") or {}
         assets = rel.get("assets") or []
-        url = launcher_asset_url(ver, launcher_pick_asset(assets) or LAUNCHER_EXE_ASSET, assets)
+        asset_name = launcher_pick_asset(assets) or LAUNCHER_EXE_ASSET
+        url = launcher_asset_url(ver, asset_name, assets)
         if not url:
             self._upd_set_stat(tr("upd.noAsset"), fg=C.ORANGE_T)
             return
@@ -8938,14 +8953,14 @@ class App:
 
         _sz = 0
         for a in assets:
-            if (a.get("name") or "").lower() == str(launcher_pick_asset(assets) or LAUNCHER_EXE_ASSET).lower():
+            if (a.get("name") or "").lower() == asset_name.lower():
                 _sz = int(a.get("size") or 0)
                 break
 
         def work():
             try:
-                ok, path, err = launcher_download_and_install(url, dest_dir, progress=prog,
-                                                             size_hint=_sz)
+                ok, path, err = launcher_download_and_install(url, dest_dir, exe_name=asset_name,
+                                                             progress=prog, size_hint=_sz)
             except Exception as e:
                 ok, path, err = False, None, str(e)
             self._ui(self._on_upd_done, ver, ok, path, err)

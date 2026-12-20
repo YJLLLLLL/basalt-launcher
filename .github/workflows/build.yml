@@ -70,11 +70,36 @@ jobs:
             throw "exe 的 ProductVersion ($($v.ProductVersion)) 与 gui.py 的 APP_VERSION ($want) 不一致"
           }
 
+      - name: Package folder zip
+        shell: pwsh
+        # 发布物是 basalt-launcher.zip：解压得到一个 basalt-launcher\ 文件夹，
+        # 里面是 basalt-launcher.exe 和一个空的 basalt-launcher-data\ 数据目录。
+        # 用户看到的始终是「exe + 数据目录」并排装在一个文件夹里，不会再满地散落。
+        run: |
+          $root = Join-Path "dist" "pkg"
+          $app  = Join-Path $root  "basalt-launcher"
+          $data = Join-Path $app   "basalt-launcher-data"
+          if (Test-Path $root) { Remove-Item -Recurse -Force $root }
+          New-Item -ItemType Directory -Force -Path $data | Out-Null
+          Copy-Item -Force "dist/basalt-launcher.exe" (Join-Path $app "basalt-launcher.exe")
+          # 显式写目录条目：空目录不会随文件树进 zip，这样解压后 basalt-launcher-data\ 一定在
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $zip = [System.IO.Compression.ZipFile]::Open("dist/basalt-launcher.zip", "Create")
+          $zip.CreateEntry("basalt-launcher/") | Out-Null
+          $zip.CreateEntry("basalt-launcher/basalt-launcher-data/") | Out-Null
+          [System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip, (Resolve-Path "dist/basalt-launcher.exe"), "basalt-launcher/basalt-launcher.exe") | Out-Null
+          $zip.Dispose()
+          # 用 python 确认 zip 里既有 exe 也有数据目录条目
+          python -c "import zipfile; z=zipfile.ZipFile('dist/basalt-launcher.zip'); names=z.namelist(); print(names); assert any(n.endswith('basalt-launcher.exe') for n in names), 'zip missing exe'; assert any(n.rstrip('/') == 'basalt-launcher/basalt-launcher-data' for n in names), 'zip missing data dir'"
+          Get-Item "dist/basalt-launcher.zip" | Format-List Name, Length
+
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
           name: basalt-launcher-windows-v${{ steps.ver.outputs.version }}
-          path: dist/basalt-launcher.exe
+          path: |
+            dist/basalt-launcher.exe
+            dist/basalt-launcher.zip
 
       - name: Attach to release
         if: startsWith(github.ref, 'refs/tags/v')
@@ -82,7 +107,9 @@ jobs:
         with:
           # 标题与说明一律英文：仓库对外发布，使用者不限语种
           name: Basalt Launcher v${{ steps.ver.outputs.version }}
-          files: dist/basalt-launcher.exe
+          files: |
+            dist/basalt-launcher.zip
+            dist/basalt-launcher.exe
           generate_release_notes: true
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
