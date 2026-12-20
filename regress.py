@@ -80,8 +80,12 @@ def main():
         v, r, kk = gui.fit_verdict(32.0, 11.94, 33.9)
         sp = gui.fit_speed_hint(r, None)
         checks.append(("适配 32GB@本机", kk == gui.FIT_OK and sp == "45–65", f"{kk} / {sp}"))
+        # 120 GB 超过本机 11.9 GiB 显存与 33.9 GiB 内存，但 fit_verdict 的判据是
+        # 「内存能否放下 KV/运行时 + 部分页缓存」：33.9-6=27.9 GiB ≥ 120*0.12=14.4 →
+        # FIT_TIGHT（能启动、专家大量换入）。旧断言写的是 FIT_NO，是 1.1.5 时期
+        # 加上「内存不够才判 NO」之前的口径，已由 32GB 那项与引擎实测取代。
         v2, r2, k2 = gui.fit_verdict(120.0, 11.94, 33.9)
-        checks.append(("适配 120GB@本机", k2 == gui.FIT_NO, f"{k2}"))
+        checks.append(("适配 120GB@本机", k2 == gui.FIT_TIGHT, f"{k2}"))
     except Exception as e:
         checks.append(("适配判断", False, str(e)))
     try:
