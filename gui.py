@@ -63,7 +63,7 @@ def tk_plan(model_path, opts=None):
 # 版本号的唯一来源。
 # basalt-gui.spec 会从这个变量读出来注入 exe 的文件属性（右键 → 属性 → 详细信息），
 # 界面顶栏也显示它。改版本只改这一处，别在别处再写死一个字符串。
-APP_VERSION = "1.2.8"
+APP_VERSION = "1.2.9"
 
 # PyInstaller 打包后 Tcl/Tk 脚本库被放到 _tcl_data / _tk_data，需在导入 tkinter 前指路
 if getattr(sys, "frozen", False):
@@ -715,6 +715,8 @@ STR = {
                        "Click a row on the left to see its details and expected speed"),
     "lib.p.installed": ("已安装", "Installed on this machine"),
     "lib.p.notInstalled": ("尚未下载", "Not downloaded yet"),
+    "lib.p.inCfg": ("已加入引擎配置", "In the engine config"),
+    "lib.p.inCfgNo": ("尚未加入引擎配置", "not in the engine config yet"),
     "lib.p.alias": ("引擎配置中的别名", "Alias in engine config"),
     "lib.p.arch": ("架构", "Architecture"),
     "lib.p.ctx": ("上下文", "Context"),
@@ -748,7 +750,7 @@ STR = {
     "lib.local.yes": ("已安装", "Installed"),
     "lib.local.no": ("未安装", "Not installed"),
     "lib.pull": ("按仓库下载", "Download by repo"),
-    "lib.pullHint": ("owner/repo，如 jesdga/Qwen4-35B-A3B-Basalt", "owner/repo, e.g. jesdga/Qwen4-35B-A3B-Basalt"),
+    "lib.pullHint": ("owner/repo；多包仓库写 owner/repo:文件名.basalt", "owner/repo, or owner/repo:file.basalt for multi-pack repos"),
     "lib.pullBtn": ("拉取", "Pull"),
     "lib.pullSources": ("依次尝试 Hugging Face 镜像、Hugging Face 官方、ModelScope", "Tries HF mirror, Hugging Face, then ModelScope"),
     # 三段筛选与「本机体检摘要 + 上次更新 + 刷新」挤在同一行：实测整行请求 980px、
@@ -775,8 +777,16 @@ STR = {
     "lib.dlAskNoSpace": ("\n\n磁盘剩余空间不足。", "\n\nNot enough free disk space."),
     "lib.dlRunning": ("正在下载 {name}：{p}%", "Downloading {name}: {p}%"),
     "lib.dlPaused": ("已暂停 {name} · 点击「继续」将从断点续传", "Paused {name}; Resume continues from the breakpoint"),
-    "lib.dlDone": ("下载完成：{name}，已加入本机清单", "Downloaded {name}; added to local list"),
+    "lib.dlDone": ("下载完成：{name}", "Downloaded {name}"),
     "lib.dlFail": ("下载失败：{e}", "Download failed: {e}"),
+    "lib.dlFailNoFile": ("仓库里没有 {f}（{repo}）", "{f} is not in {repo}"),
+    "lib.startAuto": ("正在把新模型写入引擎配置…", "Adding the new model to the engine config…"),
+    "lib.dlNeedRestart": ("引擎正在运行：下载完成后需要重启引擎，新模型才会被加载。", "The engine is running: restart it after the download so it loads the new model."),
+    "lib.dlOverwriteAsk": ("目标位置已有同名文件：{name}（{dir}）\n\n继续下载会覆盖它，是否继续？", "A file with the same name already exists: {name} ({dir})\n\nDownloading again overwrites it. Continue?"),
+    "lib.dlDoneInstalled": ("下载完成：{name}，已写入引擎配置", "Downloaded {name}; added to the engine config"),
+    "lib.dlDoneNotAdded": ("下载完成：{name}，已在本机清单；写入引擎配置失败：{e}", "Downloaded {name}; added to local list, but not to the engine config: {e}"),
+    "lib.dlDoneRestart": ("下载完成：{name}，已写入引擎配置；引擎正在运行，到「引擎」页点「重启」后生效", "Downloaded {name}; added to the engine config. The engine is already running: click Restart on the Engine page to load it."),
+    "lib.dlDonePending": ("下载完成：{name}，已在本机清单；点「加入引擎配置」让引擎识别它", "Downloaded {name}; added to local list. Click Add to engine config so the engine picks it up"),
     "lib.dlStop": ("暂停", "Pause"),
     "lib.dlResume": ("继续", "Resume"),
     "lib.dlNoFile": ("该仓库中未找到 .basalt 文件", "No .basalt file found in this repository"),
@@ -1162,6 +1172,15 @@ STR = {
     "set.autostart": ("开机自启", "Start with Windows"),
     "set.autostartHint": ("登录后自动启动启动器（写入当前用户启动项，无需管理员）",
                           "Launch the launcher at sign-in (current-user startup entry, no admin)"),
+    # 概览副行的「最佳记录」与模型库的体积/元数据说明（v1.2.9 加）
+    "ov.lastDecode": ("上次 {n} tok · {s} s", "Last {n} tok · {s} s"),
+    "ov.lastPrefill": ("上次读入 {n} tok · {s} s", "Last read {n} tok · {s} s"),
+    "ov.noLast": ("尚无上次请求记录", "No previous request yet"),
+    "lib.sizeRepo": ("体积取自仓库文件清单，以下载页为准", "Size from the repository file listing"),
+    "lib.sizeDoc": ("体积取自模型文档所述", "Size stated in the model doc"),
+    "lib.sizeFromHub": ("体积取自仓库文件清单", "Size from the repository file listing"),
+    "lib.ctxUnspec": ("文档未给出", "not stated in the doc"),
+    "lib.near": ("读取量", "reads"),
     "set.conn": ("连接", "Connection"),
     "set.connSub": ("引擎地址与 API 密钥。", "Engine address and API key."),
     "set.upstream": ("引擎地址", "Engine address"),
@@ -1477,8 +1496,6 @@ STR = {
 
     "ov.decode": ("解码", "Decode"),
     "ov.prefill": ("预填充", "Prefill"),
-    "ov.best": ("最佳 {v} tok/s · {n} tok", "Best {v} tok/s · {n} tok"),
-    "ov.bestNone": ("最佳 —", "Best —"),
     "ov.staleNote": ("引擎已停止 · 显示上一轮的数据",
                      "Engine stopped · showing the last run"),
     "ov.last": ("上次 {n} tok / {s} s · {p}% 缓存", "Last {n} tok / {s} s · {p}% cached"),
@@ -2405,6 +2422,169 @@ def model_alias(display_or_name):
         raw = raw[:-7]
     key = raw.lower()
     return _MODEL_ALIAS.get(key, raw)
+
+
+def _lib_doc_pack_info(content, name, pack_cell=""):
+    """从模型文档页（与索引 Packs 单元格）里取三类可核信息。
+
+    返回 (cmd, size_gib, pack_file)：
+      · cmd       —— 默认包的下载命令 `hf download <repo> <file>.basalt --local-dir models`
+      · size_gib  —— 默认包的体积（GiB）。只认文档里对默认包明确写出的体积；文档以十进制
+                     GB 计的（"19.6 GB"）按 0.9313 换算成 GiB。找不到就是 None
+                     —— 表里显示「–」，后台再去仓库清单查真实字节数。绝不按参数量猜。
+      · pack_file —— 默认包的文件名（如 Qwen3.8-FN-NVFP4-DQ6_K.basalt）
+
+    体积规则（按顺序命中即止）：
+      1) 包名紧跟的括注 / 链接后的括注：
+         `X.basalt` (19.6 GB, …) 或 `X.basalt` ([Hugging Face](…), 17.98 GiB)
+         —— 括注里出现 without / no-vision / no drafter 的不算（那是精简版）
+      2) Packs 单元格里对默认包直写体积（"default `X`, 122.6 GiB"）
+      3) 文档「Pack」一节里的独立断言句：
+         · 句首 "The pack is NN GiB …"        （Mistral 5）
+         · 句首 "One `.basalt` file (NN GiB)" （Qwen3.6）
+    其余（组件明细、加载占用、其它量化档、条件句）一律不认。文档写 "no published pack"
+    的（GLM-5.3-Flash）直接给 None —— 查仓库也查不到，界面上就是「–」。
+    """
+    content = str(content or "")
+    pack_cell = str(pack_cell or "")
+    pack_re = re.compile(r"[A-Za-z0-9_.\-]+\.basalt")
+
+    def _gb(v, unit):
+        return round(float(v) * (0.9313 if str(unit).upper() == "GB" else 1.0), 1)
+
+    def _size_in(txt):
+        """txt 里第一个 GiB/GB 数字 → 换算后的 GiB。"""
+        mg = re.search(r"(\d+(?:\.\d+)?)\s*(GiB|GB)\b", txt or "")
+        return _gb(mg.group(1), mg.group(2)) if mg else None
+
+    def _limited(txt):
+        return bool(re.search(r"(without|no[- ]vision|no drafter|w/o)", txt or "", re.I))
+
+    # ---- 默认包与仓库 ----
+    cmd, repo, pack_file = "", "", ""
+    # 文档页「Pack」一节（index.md 之类的索引页没有这一节 → 为空）
+    i0 = content.find("## Pack")
+    i1 = content.find("\n## ", i0 + 5) if i0 >= 0 else -1
+    sec = content[i0:i1 if i1 >= 0 else len(content)] if i0 >= 0 else ""
+    # 「没有已发布包」只看两处：Pack 节开头（"No published pack."）或索引 Packs 单元格里 ——
+    # DeepSeek 文档里 "`-UD-Q2_K_XL` … has no published pack" 说的是另一个量化档，不是这个模型
+    has_pub = not (re.search(r"\bno published pack\b", (pack_cell + "\n" + sec)[:260], re.I))
+    # Packs 单元格：默认包名。
+    cell_repo = ""
+    if pack_cell:
+        hf = re.search(r"huggingface\.co/([A-Za-z0-9_.\-]+/[A-Za-z0-9_.\-]+)", pack_cell)
+        if hf:
+            cell_repo = hf.group(1)
+        # 标记了 "default" 的包名最优先；否则第一个反引号名（"-IQ2_XXS" 这种缩略名、占位词 default 不算）
+        md = re.search(r"default\s+`([^`]+)`", pack_cell)
+        if md:
+            pack_file = md.group(1).strip()
+        else:
+            flat = re.sub(r"\([^)]*\)|\[[^\]]*\]", " ", pack_cell)
+            for mm in re.finditer(r"`([^`]+)`", flat):
+                t = mm.group(1).strip()
+                if t.startswith("-") or t.lower() == "default" or not re.search(r"[A-Za-z0-9]", t):
+                    continue
+                pack_file = t
+                break
+        if pack_file and not pack_file.lower().endswith(".basalt"):
+            pack_file += ".basalt"
+    # 文档里的下载命令 / 默认包名：
+    #   · "default download is `X.basalt`"（Inkling）
+    #   · "The default download is …"        —— 同上
+    #   · `hf download <repo> <file>.basalt …`（不在 "Build / convert" 之类指令里）
+    cmd, repo = "", ""
+    if content:
+        m1 = re.search(r"default(?: download)? is `?([A-Za-z0-9_.\-]+\.basalt)`?", content, re.I)
+        if m1 and not pack_file:
+            pack_file = m1.group(1)
+        # hf download 扫描限于「Pack」节（有的话）—— 后面的 Build 段落里全是转换用命令
+        scan = sec or content
+        for m in re.finditer(r"hf download ([^\n`]+)", scan):
+            c = m.group(1).strip()
+            mm = pack_re.search(c)
+            mr = re.match(r"([A-Za-z0-9_.\-]+/[A-Za-z0-9_.\-]+)", c)
+            if not mr:
+                continue
+            if not mm:
+                # 只下 `--local-dir ./X` 这种（源码下载），不是包
+                continue
+            fname = mm.group(0)
+            line_start = scan.rfind("\n", 0, m.start()) + 1
+            before = scan[line_start:m.start()]
+            if re.search(r"\b(build|convert)\b", before, re.I):
+                continue
+            if not pack_file:
+                pack_file, repo, cmd = fname, mr.group(1), c
+                break
+            if fname == pack_file:
+                repo, cmd = mr.group(1), c
+                break
+    if not repo and cell_repo:
+        repo = cell_repo
+        # 文档里没有下载命令（如 DeepSeek 只给了仓库链接）：按索引里的库名拼出同样的命令 ——
+        # 内置下载器的「镜像直链、断点续传」靠它工作
+        if pack_file and has_pub:
+            cmd = f"hf download {repo} {pack_file} --local-dir models"
+    if not pack_file and content:
+        # 文档正文里的第一个包文件（去掉表格行和代码块；Gemma 4 的表格里有三个包，不算）
+        body = "\n".join(l for l in (sec or content).splitlines()
+                         if not l.lstrip().startswith("|"))
+        body = re.sub(r"```.*?```", "", body, flags=re.S)
+        mf = pack_re.search(body.replace("`", " "))
+        if mf:
+            pack_file = mf.group(0)
+    if not cmd and repo and pack_file and has_pub:
+        cmd = f"hf download {repo} {pack_file} --local-dir models"
+    # 索引 Packs 单元格里「整个仓库」只对应一个包时（"`Muse-...`, [Hugging Face](…)"）——
+    # 文档里没给下载命令但索引给了包名：直接拼 hf download，内置下载器才有镜像直链可用
+    if not cmd and pack_file and cell_repo and has_pub:
+        cmd = f"hf download {cell_repo} {pack_file} --local-dir models"
+
+    # ---- 体积 ----
+    size = None
+    if has_pub and pack_file:
+        stem = re.sub(r"\.basalt$", "", pack_file, flags=re.I)
+        needle = None
+        probes = [re.escape(pack_file), re.escape("`" + stem + "`")]
+        for pat in probes:
+            needle = re.search(pat, content, re.I)
+            if needle:
+                break
+        if needle:
+            # 1) 包名紧跟的括注：`X.basalt` (19.6 GB, …)
+            tail = content[needle.end():needle.end() + 160]
+            m0 = re.match(r"`?\s*[\(（]([^\)）]{0,150})[\)）]", tail)
+            if m0 and not _limited(m0.group(1)):
+                size = _size_in(m0.group(1))
+            # 1b) 包名后紧跟链接括注：（[Hugging Face](…), 17.98 GiB）
+            if size is None and re.match(r"`?\s*\(\s*\[", tail):
+                m1 = re.match(r"`?\s*\(\s*\[[^\]]*\]\([^)]*\)\s*,\s*(\d+(?:\.\d+)?)\s*(GiB|GB)\s*\)", tail)
+                if m1:
+                    size = _gb(m1.group(1), m1.group(2))
+            # 2) 包名之后、同一句里写的体积：如 ERNIE "The ready-built pack `X.basalt` (`155.27 GiB` …)"
+            if size is None and pack_file in (content[needle.start():needle.end()]):
+                ls = content.rfind("\n", 0, needle.start()) + 1
+                le = content.find("\n", needle.end())
+                line = content[le + 1 if False else needle.end():le if le >= 0 else len(content)]
+                # 只取同一句（到第一个句号 + 空格）
+                sent = re.split(r"(?<=[.)])\s+(?=[A-Z])", line, 1)[0]
+                # 句里有 without / no-vision 的限定语（如 "16.24 GiB without `--drafter`"）不算
+                if not _limited(sent) and not re.search(r"\bwithout\b", sent, re.I):
+                    size = _size_in(sent)
+    if size is None and has_pub and sec:
+        # 3) 「Pack」一节里的独立断言句
+        for mg in re.finditer(r"(?:^|[.\n]\s*)(?:The pack is|One\s+`?\.basalt`?\s+file)\s*[\(（]?\s*"
+                              r"(\d+(?:\.\d+)?)\s*(GiB|GB)\b", sec, re.I | re.M):
+            after = sec[mg.end():mg.end() + 80]
+            if re.search(r"(no[- ]vision|without|no drafter)", after.split("\n")[0], re.I):
+                continue
+            size = _gb(mg.group(1), mg.group(2))
+            break
+    if size is None and has_pub and pack_cell and pack_file and re.search(re.escape(pack_file), pack_cell, re.I):
+        # 2b) Packs 单元格里对默认包直写体积（"default `X`, 122.6 GiB"）
+        size = _size_in(pack_cell)
+    return cmd, size, pack_file, repo
 
 
 # ---------------------------------------------------------------- 本机体检与适配判断
@@ -4382,6 +4562,28 @@ def _drop_noise(lines):
             continue
         out.append(ln)
     return out
+
+
+def _last_out(reqs):
+    """最近一条真正输出了 token 的请求（概览「解码」副行用）；没有返回 None。"""
+    for x in (reqs or ()):
+        try:
+            if (x.get("output_tokens") or 0) > 0 and (x.get("decode_ms") or 0) > 0:
+                return x
+        except Exception:
+            continue
+    return None
+
+
+def _last_pre(reqs):
+    """最近一条记录了预填充耗时的请求（概览「预填充」副行用）；没有返回 None。"""
+    for x in (reqs or ()):
+        try:
+            if (x.get("prompt_tokens") or 0) > 0 and (x.get("prompt_ms") or 0) > 0:
+                return x
+        except Exception:
+            continue
+    return None
 
 
 def _bulk_sub(n, ms):
@@ -6781,6 +6983,8 @@ class App:
         self.lib_dl_stop = None      # 当前下载的停止事件
         self.lib_dl_name = ""
         self.lib_dl_done = set()     # 已下载完成的文件（避免重复下载同名文件）
+        self._lib_pending_add = ""   # 刚下载完、等本机重扫回来再写进引擎配置的文件路径
+        self._lib_just_done = ""     # 刚下载完成的文件名（合并表里给它挂「刚下载」标记）
 
         # 文档
         self.docs_results = []
@@ -9070,64 +9274,98 @@ class App:
         return os.path.join(base, d) if base else os.path.abspath(d)
 
     def _lib_fetch(self):
-        """从引擎文档的 models/index.md 与各模型页抓 HF 下载命令（引擎离线时返回空表）。"""
+        """从引擎自带文档 models/index.md 与各模型页抓下载信息（引擎离线时返回空表）。
+
+        docs/ 目录在引擎安装目录里，引擎没起也能读（v1.2.9 起优先直接读本地文件，
+        不再依赖 /api/docs/read —— 那条路要求引擎在跑且带 API 密钥，引擎一停，
+        整个模型库就只剩社区榜单，表里全是「Unknown」）。
+        """
         rows = []
         try:
-            idx = self.up.get_json("/api/docs/read?path=models/index.md", timeout=25).get("content") or ""
+            idx = self._lib_doc_text("docs/models/index.md") or ""
             lines = [l.strip() for l in idx.splitlines()]
             header = None
-            arch_row, ctx_row, pack_row = {}, {}, {}
+            header_rows_found = False
+            arch_row, ctx_row, pack_row, guide_row = {}, {}, {}, {}
             for l in lines:
                 if not l.startswith("|"):
                     continue
-                cells = [c.strip().strip("`") for c in l.strip("|").split("|")]
-                if cells and cells[0] == "Architecture id":
-                    arch_row = {i: c.strip() for i, c in enumerate(cells) if i > 0}
-                    if header is None:
-                        header = cells
-                elif cells and cells[0] == "Context":
+                # 第一个单元格里的反引号要保留（`--kv` 之类），否则 strip("`") 会把
+                # 配对反引号吃掉；其余单元格照旧去掉反引号。
+                # 只按「两侧带空格的竖线」切：单元格里可能有 `a` | `b` 这种枚举（如 Reasoning effort 行），
+                # 直接 split("|") 会把单元格数切多、后面所有列错位。
+                cells = [c.strip() for c in re.split(r"\s\|\s", l.strip().strip("|"))]
+                # 表头行是唯一「首格为空（反引号除外）且后面还有内容」的行，必须在
+                # 各属性行之前先认出来 —— 旧代码把头一个属性行（Architecture id）
+                # 当成了表头，模型名全变成 qwen4exp / deepseek41 这种架构 id。
+                key0 = cells[0].strip().strip("`").strip() if cells else ""
+                if header is None and cells and not key0 and any(c.strip() for c in cells[1:]):
+                    # 表头行：整行去掉反引号（单元格里的模型名不会被当成代码样式）
+                    header = [c.strip("`") for c in cells]
+                    header_rows_found = bool([h for h in header[1:] if h and not h.startswith("---")])
+                elif key0 == "Architecture id":
+                    arch_row = {i: c.strip("`") for i, c in enumerate(cells) if i > 0}
+                elif key0 == "Context":
                     ctx_row = {i: c.strip() for i, c in enumerate(cells) if i > 0}
-                    if header is None:
-                        header = cells
-                elif cells and cells[0] == "Packs":
+                elif key0 == "Packs":
+                    # Packs 单元格保留原样（反引号用来区分包名；只去首尾空白）
                     pack_row = {i: c.strip() for i, c in enumerate(cells) if i > 0}
-                    if header is None:
-                        header = cells
-                elif header is None and not cells[0].lower().startswith(("---", ":")):
-                    header = cells
+                elif key0 == "Guide":
+                    guide_row = {i: c.strip() for i, c in enumerate(cells) if i > 0}
             if header:
-                names = header[1:]
-                for i, name in enumerate(names, 1):
+                names = header[1:] if header[0] == "" else header
+                offset = 1 if header[0] == "" else 0
+                for j, name in enumerate(names):
+                    i = j + offset
                     if not name or name.startswith("---"):
                         continue
                     key = name.lower().replace(" ", "-").replace(".", "")
                     page = "models/" + key + ".md"
-                    cmd = ""
-                    try:
-                        c = self.up.get_json("/api/docs/read?path=" + urllib.parse.quote(page),
-                                             timeout=20).get("content") or ""
-                        m = re.search(r"(hf download [^\n`]+)", c)
-                        if m:
-                            cmd = m.group(1).strip()
-                    except Exception:
-                        pass
-                    if not cmd:
-                        # 索引里的 Packs 单元格有默认包名与 HF 仓库，拼出一条规范下载命令
-                        pack = pack_row.get(i, "")
-                        mm = re.search(r"`([^`]+)`", pack)
-                        hf = re.search(r"huggingface\.co/([A-Za-z0-9_.\-]+/[A-Za-z0-9_.\-]+)", pack)
-                        if mm and hf:
-                            pack_name = mm.group(1).strip()
-                            if not pack_name.lower().endswith(".basalt"):
-                                pack_name += ".basalt"
-                            cmd = f"hf download {hf.group(1)} {pack_name} --local-dir models"
+                    # 页面文件名不一定等于名字：优先用索引里 Guide 列给出的链接
+                    gm = re.search(r"\(([^)#]+\.md)", guide_row.get(i, ""))
+                    if gm:
+                        page = "models/" + gm.group(1)
+                    c = self._lib_doc_text("docs/" + page)
+                    cmd, size, pack_f, repo_f = _lib_doc_pack_info(c, name, pack_row.get(i, ""))
                     rows.append({"model": name, "arch": arch_row.get(i, ""),
-                                 "ctx": ctx_row.get(i, "").split(";")[0][:28],
-                                 "cmd": cmd, "doc": page})
+                                 "ctx": ctx_row.get(i, "").split(";")[0][:120],
+                                 "cmd": cmd, "doc": page if c else "",
+                                 "size": size, "pack_file": pack_f,
+                                 "repo": repo_f})
+            if not header_rows_found:
+                # 索引文件读不到或格式不符（引擎目录还没探到、正在更新……）：
+                # 不报 0 行 —— 否则 lib_rows=[] 会被当成「文档清单为空」，
+                # 切回模型库页时 60 秒内不会重试，表里只剩本机已装。
+                self.lbq.put(("rows_fail", True))
+                return
         except Exception:
-            # 引擎未起/文档读不到：不给假错误行，表格交给本机已装与社区榜单
-            rows = []
+            self.lbq.put(("rows_fail", True))
+            return
         self.lbq.put(("rows", rows))
+
+    def _lib_doc_text(self, rel):
+        """读一份引擎文档：先直接读本地 docs/（不需要引擎在线），读不到再走引擎接口。"""
+        rel = str(rel or "").lstrip("/")
+        root = ""
+        try:
+            root = self.eng_engine_root() or ""
+        except Exception:
+            root = ""
+        if root:
+            p = os.path.join(root, *rel.split("/"))
+            if os.path.isfile(p):
+                try:
+                    with open(p, "r", encoding="utf-8", errors="replace") as f:
+                        return f.read()
+                except Exception:
+                    pass
+        # 接口用的相对路径不带 "docs/" 前缀（引擎只认 models/… 形式）
+        api_rel = rel[5:] if rel.startswith("docs/") else rel
+        try:
+            return (self.up.get_json("/api/docs/read?path=" + urllib.parse.quote(api_rel),
+                                     timeout=15).get("content") or "")
+        except Exception:
+            return ""
 
     def _lib_host_res(self):
         """显存与内存总量（GiB）：优先引擎状态，引擎不在时用启动器自己的本机探测。
@@ -9208,6 +9446,26 @@ class App:
         out, seen = [], set()
 
         def push(row):
+            # 去重规则：本机已装永远优先 —— 同名（或同别名）的「未安装」行被本机行取代，
+            # 被取代的文档/榜单行里的仓库与默认包名补到本机行上（方便查看来源）。
+            if row["local"]:
+                for k, ex in enumerate(out):
+                    if (not ex["local"]) and (
+                            model_display(row["model"]) == ex["model"]
+                            or model_alias(row["model"]) == model_alias(ex["model"])):
+                        row["model"] = ex["model"]
+                        for kk in ("repo", "cmd", "pack_file", "doc", "arch", "ctx"):
+                            if not row.get(kk) and ex.get(kk):
+                                row[kk] = ex[kk]
+                        out[k] = row
+                        seen.add(row["model"])
+                        return
+                out.append(row)
+                seen.add(row["model"])
+                return
+            if row["model"] in seen:
+                # 未安装的同名行：保留先来的（文档清单优先于榜单）
+                return
             out.append(row)
             seen.add(row["model"])
 
@@ -9216,17 +9474,18 @@ class App:
             est = bool(size) and not local_row and bool(est)
             verdict, ratio, _ = fit_verdict(size, vram, ram)
             r = {"model": name, "local": bool(local_row), "src": src,
-                 "alias": (local_row or {}).get("alias") or model_alias(name),
                  "path": (local_row or {}).get("path") or "",
+                 "alias": (local_row or {}).get("alias") or model_alias(name),
                  "size": size, "est": est, "fit": verdict, "ratio": ratio,
                  "arch": "", "ctx": "", "cmd": "", "doc": "",
                  "repo": "", "hot": False, "downloads": 0, "stars": 0,
-                 "repo_files": [], "size_known": False}
+                 "repo_files": [], "size_known": False, "size_src": "",
+                 "pack_file": ""}
             if extra:
                 r.update(extra)
             return r
 
-        # 1) 引擎文档清单（引擎在线时才有）
+        # 1) 引擎文档清单（离线也能读：_lib_fetch 直接读本地 docs/）
         for r in self.lib_rows:
             if r.get("_err"):
                 continue
@@ -9234,33 +9493,66 @@ class App:
             if name in seen:
                 continue
             loc = local.get(name)
+            cmd = r.get("cmd", "")
+            # 从下载命令里取仓库 owner/repo：右侧「下载」按钮（内置下载器，镜像直链、
+            # 断点续传）就是靠它工作的；以前文档行的 repo 永远为空，于是文档清单里的
+            # 每一项都只能"复制命令 / 在服务器下载"，不能用内置下载器。
+            mrepo = re.search(r"hf download\s+([A-Za-z0-9_.\-]+/[A-Za-z0-9_.\-]+)", cmd)
+            repo = mrepo.group(1) if mrepo else (r.get("repo") or "")
             push(mk(name, loc, "local" if loc else "doc",
-                    size=self._lib_doc_size(r), est=True,
+                    size=r.get("size"), est=False,
                     extra={"arch": r.get("arch", ""), "ctx": r.get("ctx", ""),
-                           "cmd": r.get("cmd", ""), "doc": r.get("doc", "")}))
+                           "cmd": cmd, "doc": r.get("doc", ""), "repo": repo,
+                           "pack_file": r.get("pack_file", ""),
+                           "size_src": "doc" if r.get("size") else ""}))
         # 2) 社区榜单（已探测到文件大小）
         for it in (self.lib_hot or []):
             ident = str(it.get("id") or "")
             name = it.get("name") or ident.partition("/")[2] or ident
             disp = model_display(name)
-            if ident in seen or disp in seen:
+            # 同名合并：社区榜单里的库通常就是文档那一行的仓库，合并成一行（不重复列出）。
+            # 两种别名都试：模型库显示名（model_display）或别名（model_alias）——
+            # 如 "Qwen3.8-Flash-Next-Basalt" 的 display 是 "Qwen3.8-Flash-Next"（文档名）。
+            _clean = disp[:-7] if disp.lower().endswith("-basalt") else disp
+            _hit = next((x for x in out
+                         if (x["model"] == disp
+                             or x["model"] == _clean
+                             or model_display(x["model"].removesuffix("-Basalt")) == _clean
+                             or model_alias(x["model"]) == model_alias(name))), None)
+            if _hit is not None or ident in seen or disp in seen:
                 # 文档里已有同名：把仓库信息补上去，便于下载
-                for x in out:
-                    if (x["model"] == disp and not x.get("repo")
-                            and not x.get("local")):
+                if _hit is not None and not _hit.get("local"):
+                    x = _hit
+                    if not x.get("repo"):
                         x["repo"] = ident
-                        x["hot"] = True
-                        x["downloads"] = int(it.get("downloads") or 0)
-                        x["stars"] = int(it.get("stars") or 0)
-                        break
+                        # 顺手把内置下载器的命令补齐：文档行原先只有「复制命令」
+                        if not x.get("cmd") and x.get("pack_file"):
+                            x["cmd"] = f"hf download {ident} {x['pack_file']} --local-dir models"
+                    x["hot"] = True
+                    x["downloads"] = int(it.get("downloads") or 0)
+                    x["stars"] = int(it.get("stars") or 0)
+                    # 合并文档行的体积/仓库后重新算「能否运行」，不沿用构造时的旧结论
+                    if x.get("size"):
+                        verdict, ratio, _ = fit_verdict(x["size"], vram, ram)
+                        x["fit"], x["ratio"] = verdict, ratio
+                    elif x.get("src") == "hub" and (it.get("size_gib") or 0) > 0:
+                        x["size"] = float(it["size_gib"])
+                        x["size_known"] = True
+                        verdict, ratio, _ = fit_verdict(x["size"], vram, ram)
+                        x["fit"], x["ratio"] = verdict, ratio
+                    # 文档没给出体积的，「源」仍写引擎（文档清单），体积不拿榜单的近似值兜底：
+                    # 榜单大小是仓库里最大的文件（Qwen3.8-Flash-Next 的 Q8_0 179 GiB，默认包
+                    # NVFP4-DQ6_K 只有 122.6 GiB），拿它算适配/速度会错一整档。
+                    # 体积交给后台仓库清单按「默认包文件名」查真实字节数。
                 continue
             loc = local.get(disp)
-            size = it.get("size_gib")
+            size = it.get("size_gib") or None
             push(mk(disp, loc, "local" if loc else "hub", size=size,
                     est=False, extra={"repo": ident, "hot": True,
                                       "downloads": int(it.get("downloads") or 0),
                                       "stars": int(it.get("stars") or 0),
                                       "size_known": bool(size),
+                                      "size_src": "hub" if size else "",
                                       "basalt": it.get("basalt"),
                                       "from_search": it.get("from_search"),
                                       "arch": "", "ctx": "",
@@ -9270,34 +9562,133 @@ class App:
             if name in seen:
                 continue
             push(mk(name, loc, "local"))
-        # 已安装的排前面，其次能否运行，再按下载量
+        # 只有真有体积的行才参与「能否运行」排序；体积未知的排在能运行的后面，
+        # 不能像以前那样一律按「可运行」的位置排进去。
         order = {(True, FIT_OK): 0, (True, FIT_TIGHT): 1, (True, FIT_SLOW): 2,
                  (True, FIT_NO): 3,
                  (False, FIT_OK): 4, (False, FIT_TIGHT): 5, (False, FIT_SLOW): 6,
                  (False, FIT_NO): 7}
+        # 本机行是否已经写进引擎配置（读当前 eng_cfg，只读不写）
+        try:
+            _cfg = getattr(self, "eng_cfg", None)
+            if _cfg is None:
+                _cfg = {}
+            _cfg_models = [m for m in ((_cfg or {}).get("models") or [])
+                           if isinstance(m, dict) and m.get("model")]
+            _cfg_keys = set()
+            for m in _cfg_models:
+                try:
+                    _cfg_keys.add(path_key(self._model_abs(m.get("model"))))
+                except Exception:
+                    pass
+        except Exception:
+            _cfg_keys = set()
+        for _r in out:
+            if _r.get("local") and _r.get("path"):
+                try:
+                    _r["in_cfg"] = path_key(_r["path"]) in _cfg_keys
+                except Exception:
+                    _r["in_cfg"] = None
+            else:
+                _r["in_cfg"] = None
         out.sort(key=lambda x: (0 if x["local"] else 1,
-                                order.get((x["local"], x["fit"]), 6),
+                                order.get((x["local"], x["fit"]), 8 if not x.get("fit") else 6),
                                 -int(x.get("downloads") or 0), x["model"]))
         self.lib_merged = out
         if hasattr(self, "lib_hw"):
             self.lib_hw.configure(text=tr("lib.hwLine", v=vram or "–", r=ram or "–",
                                           n=len(self.lib_local)))
 
-    def _lib_doc_size(self, r):
-        """从文档清单里取体积（GB）。取不到就按架构名做量级估计。
+    def _lib_repo_fill(self, force=False):
+        """后台补齐"体积未知但有仓库"的行：列仓库文件清单 → 找对应 .basalt 的真实字节数。
 
-        文档表格的 Context 列常带 "32.0 GB" 之类的体积；没有时退回按参数量估：
-        参数（B）× 每参字节数。NVFP4 约 0.55 B/param（含嵌入与专家开销）。
+        文档没写体积的（如 Qwen3.8-Flash-Next 只给了包名，没说多大）、或社区榜单
+        里没探到体积的，都靠自己这一步补。补到之后立刻重排表格（不重新 Merge，
+        只更新 size/size_src 并重画列表），所以用户把页面开着就能眼看着「–」变成数。
+        用 force=False 时同一仓库 5 分钟内不重复请求（hub_repo_files_q 自带缓存）。
+        任何一项失败都静默跳过，不制造假数据。
         """
-        txt = " ".join(str(r.get(k, "")) for k in ("ctx", "arch", "cmd"))
-        m = re.search(r"(\d+(?:\.\d+)?)\s*GB", txt, re.I)
-        if m:
-            return float(m.group(1))
-        # 从模型名里读参数量：Qwen3.8-27B → 27；Qwen4-35B-A3B → 35（MoE 按总参算）
-        mm = re.search(r"(\d+(?:\.\d+)?)\s*B(?:-|$|\s)", str(r.get("model", "")), re.I)
-        if mm:
-            params = float(mm.group(1))
-            return round(params * 0.62, 1)      # NVFP4 混合精度经验系数
+        if getattr(self, "_lib_rf_busy", False) and not force:
+            return
+        todo = [r for r in (getattr(self, "lib_merged", None) or [])
+                if r.get("repo") and not r.get("size") and not r.get("local")]
+        if not todo:
+            return
+        self._lib_rf_busy = True
+        seen_repo = {}
+
+        def work():
+            try:
+                for r in todo:
+                    repo = r.get("repo") or ""
+                    if not repo:
+                        continue
+                    if repo not in seen_repo:
+                        try:
+                            ok, files, _err = _tk_backend.hub_repo_files_q(
+                                repo, timeout=6.0, force=force)
+                        except Exception:
+                            ok, files = False, []
+                        seen_repo[repo] = files if ok else []
+                    files = seen_repo.get(repo) or []
+                    want = str(r.get("pack_file") or "").lower()
+                    pick, fname = None, ""
+                    if want:
+                        for f in files:
+                            if str(f.get("name", "")).lower() == want:
+                                pick, fname = f, str(f.get("name", ""))
+                                break
+                    if pick is None and files:
+                        # 仓库里只有一种 .basalt 包时直接用它（包名对不上时的兜底）；
+                        # 有多个（如 Qwen4 的 NVFP4 与 MXFP8）不能瞎挑最大的 —— 界面上
+                        # 点的「下载」会变成另一个量化档，体积也对不上。
+                        bas = [f for f in files
+                               if str(f.get("name", "")).lower().endswith(".basalt")
+                               and int(f.get("size") or 0) > 0]
+                        if len(bas) == 1:
+                            pick, fname = bas[0], str(bas[0].get("name", ""))
+                    if not pick or not int(pick.get("size") or 0):
+                        continue
+                    self.lbq.put(("repofill", (repo, fname, int(pick["size"]))))
+            finally:
+                self._lib_rf_busy = False
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _lib_repo_filled(self, data):
+        """lbq 的 "repofill"：把探测到的真实体积写回 lib_merged 并刷新。"""
+        repo, fname, nbytes = data
+        size = parse_size_gib(nbytes)
+        if not size:
+            return
+        vram, ram = self._lib_host_res()
+        hit = False
+        for r in (self.lib_merged or []):
+            if r.get("repo") != repo or r.get("local"):
+                continue
+            r["size"] = size
+            r["size_src"] = "hub"
+            r["size_known"] = True
+            r["est"] = False
+            if fname:
+                r["pack_file"] = fname
+            verdict, ratio, _ = fit_verdict(size, vram, ram)
+            r["fit"], r["ratio"] = verdict, ratio
+            hit = True
+        if hit:
+            # 只重画，不重新 Merge（否则会把刚补到的 size 覆盖回 None）
+            self._lib_fill()
+
+    def _lib_doc_size(self, r):
+        """文档行里没有体积信息 → 返回 None。
+
+        以前这里按「参数量 B × 0.62」猜一个数（Qwen4-35B-A3B → 21.7 GiB，实际 32.0 GiB），
+        而文档表格的 Context 列里又常带 "default 8,192; ... up to 1,048,576" —— 那个正则
+        找的是数字后面跟 "GB" 的体积写法，找不到 "GB"，于是几乎所有模型都落到"猜"的分支；再拿这个编出来的
+        数去算「本机适配 / 预计解码」就等于瞎猜。v1.2.9 起体积只取两个可核来源：
+        仓库文件清单（hub_repo_files，真实字节数）与模型文档正文里明确写的包体积
+        （由 _lib_merge 从 doc 页面读取）。都没有就是 None，表里显示「–」。
+        """
         return None
 
     def lib_refresh(self):
@@ -9322,6 +9713,7 @@ class App:
         self.lib_rows = rows
         self.lib_at = time.time()
         self._lib_fill()
+        self._lib_repo_fill()
 
     def _lib_fill(self):
         if not hasattr(self, "lib_tv"):
@@ -9353,8 +9745,7 @@ class App:
                 tags.append(FIT_NO)
             if r.get("local"):
                 tags.append("installed")
-            # 速度同理：已装模型是实测推算，未装模型只是按参数量估的。
-            # 两种精度放同一列却不区分，用户会把估算当实测来比较。
+            # 速度：已装模型按真身体积推算；未装的只在体积已知时才估，且带 ~。
             speed = (fit_speed_hint(r.get("ratio"), None,
                                     (_ram_host - _RAM_FLOOR) if _ram_host else None,
                                     r.get("size")) if r.get("size") else "")
@@ -9362,20 +9753,27 @@ class App:
                          + f"{speed} t/s") if speed else "–"
             if r.get("basalt") is False:
                 speed_txt = "–"           # 不是 basalt 格式，谈不上跑多快
-            # 体积列只有两种值：本机实测、或仓库文件清单/文档表的实数，或按参数量估的。
-            # 估的一律带 ~，免得同一列里"缺数"与"~21.7 GiB"（猜的）混在一起分不清。
+            # 体积列：本机实测（精确）、仓库文件清单/文档实数（带 *）、都没有 →「–」。
+            # 不再显示「未知」或按参数量猜的数 —— 两者都会让用户不知道这个数能不能信。
             # 单位写 GiB：文件里是 34,384,266,513 字节，按 1024³ 除得 32.0，
             # 按 1000³ 除得 34.4 —— 只写 "GB" 会让人以为数字算错了。
-            sz = tr("lib.unknown")
             if r.get("size"):
-                sz = ("~" if r.get("est") else "") + f"{r['size']:.1f} GiB"
+                if r.get("local"):
+                    sz = f"{r['size']:.1f} GiB"
+                elif r.get("size_src") in ("doc", "hub"):
+                    sz = f"{r['size']:.1f} GiB*"
+                else:
+                    sz = f"~{r['size']:.1f} GiB"
+            else:
+                sz = "–"
+            fit_t = (tr("lib.fit.notBasalt") if r.get("basalt") is False
+                     else fit_txt.get(r.get("fit"), "–"))
             self.lib_tv.insert("", "end", iid=str(i), tags=tuple(tags), values=(
                 r["model"],
                 tr("lib.local.yes") if r.get("local") else tr("lib.local.no"),
                 src_txt.get(r.get("src"), r.get("src") or "–"),
                 sz,
-                (tr("lib.fit.notBasalt") if r.get("basalt") is False
-                 else fit_txt.get(r.get("fit"), tr("lib.fit.unknown"))),
+                fit_t,
                 speed_txt))
         self.lib_stat.configure(text=tr("lib.updated", t=hms(self.lib_at)) if self.lib_at else "")
         self._lib_name_w = None
@@ -9469,6 +9867,10 @@ class App:
             parts.append(f"{tr('lib.' + r['fit'])} — {tr('lib.' + r['fit'] + '.why')}")
         if r.get("est"):
             parts.append(tr("lib.sizeEst"))
+        elif r.get("size_src") == "hub" and not r.get("local"):
+            parts.append(tr("lib.sizeFromHub"))
+        elif r.get("size_src") == "doc" and not r.get("local"):
+            parts.append(tr("lib.sizeDoc"))
         # 只在有内容时占位：空标签压在表格下面会留一条无解释的空白
         if parts:
             self.lib_detail.configure(text=" \u00b7 ".join(parts))
@@ -9522,21 +9924,38 @@ class App:
             self.lib_p_act.pack_forget()
             return
         self.lib_p_name.configure(text=r.get("model") or "–", fg=C.TEXT)
-        self.lib_p_sub.configure(
-            text=tr("lib.p.installed") if r.get("local") else tr("lib.p.notInstalled"))
+        if r.get("local"):
+            if r.get("in_cfg") is False:
+                self.lib_p_sub.configure(text=tr("lib.p.installed") + "  ·  " + tr("lib.p.inCfgNo"))
+            else:
+                self.lib_p_sub.configure(text=tr("lib.p.installed") + "  ·  " + tr("lib.p.inCfg"))
+        else:
+            self.lib_p_sub.configure(text=tr("lib.p.notInstalled"))
         rows = self.lib_p_rows
         rows["alias"].configure(text=r.get("alias") or "–")
         rows["arch"].configure(text=r.get("arch") or "–")
         # 这一行的 ctx 是从上游模型文档的表格里原样抄的（如「default 8,192」），
         # 说的是**该模型文档给的默认值**，不等于本机配置里实际跑的值
         # （顶栏可能写着 ctx 262144）。不说明会被当成同一个数。
-        _ctx = r.get("ctx") or "–"
-        if _ctx != "–":
-            _ctx = tr("lib.ctxFromDoc", v=_ctx)
-        rows["ctx"].configure(text=_ctx)
+        # 文档没写（或只有「the pack's own context_length」这种空话）→ 写「文档未给出」，
+        # 不再把英文半句话原样丢给用户。
+        _ctx = r.get("ctx") or ""
+        if not _ctx or not re.search(r"\d", _ctx):
+            if r.get("src") in ("doc", "local") and r.get("doc"):
+                rows["ctx"].configure(text=tr("lib.ctxUnspec"))
+            else:
+                rows["ctx"].configure(text="–")
+        else:
+            rows["ctx"].configure(text=tr("lib.ctxFromDoc", v=_ctx))
+        # 体积：本机实测 / 仓库实数（带 *，下方注明来源）/ 都没有 →「–」
         sz = "–"
         if r.get("size"):
-            sz = ("~" if r.get("est") else "") + f"{r['size']:.1f} GiB"
+            if r.get("local"):
+                sz = f"{r['size']:.1f} GiB"
+            elif r.get("size_src") in ("doc", "hub"):
+                sz = f"{r['size']:.1f} GiB*"
+            else:
+                sz = ("~" if r.get("est") else "") + f"{r['size']:.1f} GiB"
         rows["size"].configure(text=sz)
         if r.get("basalt") is False:
             rows["fit"].configure(text=tr("lib.fit.notBasalt"))
@@ -9545,7 +9964,7 @@ class App:
             rows["fit"].configure(
                 text={FIT_OK: tr("lib.fit.ok"), FIT_TIGHT: tr("lib.fit.tight"),
                       FIT_SLOW: tr("lib.fit.slow"), FIT_NO: tr("lib.fit.no")}.get(
-                          r.get("fit"), tr("lib.fit.unknown")))
+                          r.get("fit"), "–"))
         # 适配一行给具体数字：显存能占多少比例、预计多少 tok/s
         vram, ram = self._lib_host_res()
         if r.get("fit"):
@@ -9558,10 +9977,17 @@ class App:
         else:
             self.lib_p_metric.configure(text="")
         note = []
+
+        if r.get("size_src") == "hub" and not r.get("local"):
+            note.append(tr("lib.sizeFromHub"))
+        elif r.get("size_src") == "doc" and not r.get("local"):
+            note.append(tr("lib.sizeDoc"))
         if r.get("est"):
             note.append(tr("lib.sizeEst"))
         if r.get("downloads"):
-            note.append(tr("lib.hotDL", n=num(r["downloads"])))
+            # 社区榜单接口给的这个数实际是「读取量 / 下载量合计」（API 字段 downloadCount 是读文件次数，
+            # 作者自己第一次上传就能把它顶到上万），所以标「读取量」而不是「下载」。
+            note.append(tr("lib.near") + " " + num(r["downloads"]))
         self.lib_p_note.configure(text=" \u00b7 ".join(note))
         # 社区条目：右侧给下载主按钮；本机已装的条目给「加入引擎配置 / 定位 / 删除」
         if r.get("repo") and not r.get("local"):
@@ -9581,6 +10007,12 @@ class App:
             # 240 = 详情面板的文字宽度（wraplength=P(right_w - 60)）
             self.lib_p_hint.configure(text=wrap_path(r["path"], 240, 12), fg=C.TEXT3)
             self.lib_p_dl.pack_forget()
+            if r.get("in_cfg") is False:
+                self.lib_p_use.set_text(tr("models.offUse"))
+                self.lib_p_use.set_enabled(True)
+            else:
+                self.lib_p_use.set_text(tr("models.offUsed"))
+                self.lib_p_use.set_enabled(False)
             self.lib_p_act.pack(fill="x", pady=(P(G.S1), 0))
         else:
             self.lib_p_hint.configure(text="")
@@ -9590,6 +10022,143 @@ class App:
     def _lib_cur_path(self):
         r = getattr(self, "lib_cur", {}) or {}
         return r.get("path") or ""
+
+    def _engine_running_for_dl(self):
+        """引擎当前是否在跑（用于在确认框/完成提示里说明“需要重启才生效”）。"""
+        try:
+            st = getattr(self, "engine_state", "") or ""
+            if st in ("running", "starting"):
+                return True
+            M = getattr(self, "M", None)
+            return bool(M and (M.get("live") or M.get("models")))
+        except Exception:
+            return False
+
+    def _lib_install_downloaded(self, path):
+        """下载完成后自动「安装」：把新权重写进引擎配置，并在表格里把它选中。
+
+        此前下载完成只重扫本机，新文件虽然出现在「已安装」里，但引擎
+        配置里没有它 —— 用户还要自己选中、再点「加入引擎配置」才认得。
+        这一步把它合成一个动作：下载即安装。写配置不弹任何阻塞框；写不进去
+        就把原因写进状态行，绝不悄悄吞掉。
+        """
+        path = str(path or "")
+        if not path or not os.path.isfile(path):
+            return
+        self._lib_pull_msg(tr("lib.startAuto"))
+        ok, _msg = self._lib_auto_add_cfg(path)
+        if ok:
+            # 让这张表立刻反映「已安装」：把该文件并入 lib_local（下一次本机重扫会覆盖成同样内容）
+            try:
+                if not any(path_key(r.get("path", "")) == path_key(path) for r in self.lib_local):
+                    self.lib_local.append({
+                        "file": os.path.basename(path), "path": path,
+                        "size": os.path.getsize(path),
+                        "alias": model_alias(os.path.basename(path))})
+            except Exception:
+                pass
+            try:
+                self._lib_merge()
+                if hasattr(self, "lib_tv"):
+                    self._lib_fill()
+            except Exception:
+                pass
+            self._lib_select_model(os.path.splitext(os.path.basename(path))[0])
+
+    def _lib_select_model(self, key):
+        """把合并表里 model 名含 key 的那一行选中（表格重建后选中会丢）。"""
+        key = str(key or "").lower()
+        try:
+            shown = getattr(self, "lib_shown", None) or []
+            for i, r in enumerate(shown):
+                if key and key in str(r.get("model") or "").lower():
+                    self.lib_tv.selection_set(str(i))
+                    self.lib_tv.focus(str(i))
+                    self.lib_tv.see(str(i))
+                    self._lib_select()
+                    break
+        except Exception:
+            pass
+
+    def _lib_auto_add_cfg(self, path):
+        """把 path 对应的权重条目写进引擎配置，返回 (ok, err)。
+
+        与「加入引擎配置」按钮（_models_off_add）同一套写盘口径：先重读配置，
+        追加不重复的条目，留 .bak，原子替换；区别是这条路径上不弹确认框。
+        失败时把配置恢复原样，不留下半截改动。
+        """
+        name = os.path.basename(path)
+        try:
+            self.eng_load()
+            if getattr(self, "eng_cfg", None) is None:
+                e = getattr(self, "eng_cfg_err", "") or tr("eng.cfgMissing")
+                msg = tr("lib.dlDoneNotAdded", name=name, e=e[:80])
+                self._lib_pull_msg(msg, C.ORANGE_T)
+                return False, msg
+            cfg = self.eng_cfg
+            models = cfg.setdefault("models", [])
+            rel = self._model_rel(path)
+            target = path_key(self._model_abs(rel))
+            hit = next((m for m in models if isinstance(m, dict) and m.get("model")
+                        and path_key(self._model_abs(m.get("model"))) == target), None)
+            if hit is not None:
+                # 已经在配置里：不重复追加，直接算已安装
+                self._lib_pull_msg(tr("lib.dlDoneInstalled", name=name), C.GREEN_T)
+                self._lib_refresh_after_add()
+                return True, ""
+            entry = {"alias": os.path.splitext(name)[0], "model": rel}
+            models.append(entry)
+            ok = False
+            try:
+                ok = bool(self.eng_save(ask=False))
+            finally:
+                if not ok:
+                    try:
+                        models.remove(entry)
+                    except ValueError:
+                        pass
+            if not ok:
+                # 写盘被拒（如其它条目指向不存在的文件时 eng_save 会拒绝保存）
+                msg = tr("lib.dlDonePending", name=name)
+                self._lib_pull_msg(msg, C.ORANGE_T)
+                self._toast(msg, 3600)
+                return False, msg
+            self._models_dirty = True
+            if self._engine_running_for_dl():
+                self._lib_pull_msg(tr("lib.dlDoneRestart", name=name), C.ORANGE_T)
+                try:
+                    self._toast(tr("lib.dlDoneRestart", name=name), 4200)
+                except Exception:
+                    pass
+            else:
+                self._lib_pull_msg(tr("lib.dlDoneInstalled", name=name), C.GREEN_T)
+                self._toast(tr("models.offDone", name=name), 3200)
+            self._lib_refresh_after_add()
+            return True, ""
+        except Exception as e:
+            msg = tr("lib.dlDoneNotAdded", name=name, e=str(e)[:80])
+            self._lib_pull_msg(msg, C.ORANGE_T)
+            return False, msg
+
+    def _lib_refresh_after_add(self):
+        """配置写完后的界面回执：模型页 / 引擎页的数据也顺手刷新一下。"""
+        fn = getattr(self, "_models_after_off_add", None)
+        if callable(fn):
+            try:
+                fn(os.path.basename(getattr(self, "eng_cfg_path", "") or ""))
+            except Exception:
+                pass
+        try:
+            if hasattr(self, "eng_refresh"):
+                self.eng_refresh(collect=False)
+        except Exception:
+            pass
+        try:
+            if hasattr(self, "lib_tv"):
+                self._lib_merge()
+                self._lib_fill()
+        except Exception:
+            pass
 
     def _lib_use_cur(self):
         """把选中的本机权重文件写进引擎配置。"""
@@ -9658,10 +10227,32 @@ class App:
         except Exception:
             pass
 
+    def _lib_post_done(self, name, dest, total):
+        """下载收尾（在 UI 线程）：核对文件大小 → 记下刚下载的文件名 → 让表格重扫。
+
+        放在这里而不是下载线程里做，是因为「加入引擎配置」必须等本机重扫
+        把新文件列出来之后才能选中它；两条消息走同一个队列，顺序才可控。
+        """
+        p = os.path.join(dest, name)
+        try:
+            got = os.path.getsize(p)
+        except OSError:
+            got = -1
+        if total and got != total:
+            self._lib_pull_msg(tr("lib.dlFail", e=f"size mismatch {got} != {total}"), C.ORANGE_T)
+            self._lib_just_done = ""
+            return
+        self._lib_just_done = name
+        self._lib_pending_add = p
+        self.lib_scan_local()
+
     def _lib_dl_ui(self, kind, data):
         """lbq 里与下载/体检相关的消息统一在这里落到界面。"""
         if kind == "pullmsg":
-            self._lib_pull_msg(str(data), C.TEXT2)
+            col = C.TEXT2
+            if isinstance(data, (tuple, list)):
+                data, col = data[0], (data[1] if len(data) > 1 else C.TEXT2)
+            self._lib_pull_msg(str(data), col)
             self.lib_pulling = False
             self._lib_busy_set(False)
         elif kind == "pullpct":
@@ -9677,24 +10268,42 @@ class App:
             self._lib_busy_set(False)
         elif kind == "scanlocal":
             self.lib_scan_local()
+            if hasattr(self, "lib_tv"):
+                self._lib_fill()
+        elif kind == "pulldone":
+            # 下载完成：核对大小 → 本机重扫 → 重扫结果回来（local）后自动写进引擎配置
+            self._lib_post_done(*data)
         elif kind == "local":
             self.lib_local = data or []
             if hasattr(self, "lib_tv"):
                 self._lib_fill()
+                self._lib_repo_fill()
+            _pend = getattr(self, "_lib_pending_add", "")
+            if _pend:
+                self._lib_pending_add = ""
+                self._lib_install_downloaded(_pend)
+        elif kind == "repofill":
+            self._lib_repo_filled(data)
 
     def _lib_dl_cur(self):
-        """右侧面板的「下载」按钮：下载当前选中的社区条目。"""
+        """右侧面板的「下载」按钮：下载当前选中的条目（有默认包名就只下那一个包）。"""
         r = getattr(self, "lib_cur", {}) or {}
         if r.get("repo"):
-            self._lib_dl_start(r["repo"], None, r.get("fit"))
+            self._lib_dl_start(r["repo"], r.get("pack_file") or None, r.get("fit"))
 
     def lib_pull(self):
         """按仓库名下载：owner/repo。依次试 HF 镜像、HF 官方、ModelScope。"""
         repo = self.lib_pull_in.entry.get().strip().strip("/")
+        want = None
+        if ":" in repo and repo.count("/") == 1:
+            # owner/repo:文件名.basalt —— 仓库里有多个包时精确指定
+            _r, _, _f = repo.partition(":")
+            if _f.strip().lower().endswith(".basalt"):
+                repo, want = _r.strip(), _f.strip()
         if not repo or "/" not in repo:
             self._lib_pull_msg(tr("lib.dlBadRepo"), C.ORANGE_T)
             return
-        self._lib_dl_start(repo, None, None)
+        self._lib_dl_start(repo, want, None)
 
     def _lib_dl_start(self, repo, want_name=None, fit=None):
         """发起一次下载：列出仓库 .basalt 文件 → 确认（体积/适配/盘剩余）→ 后台下载。"""
@@ -9720,7 +10329,12 @@ class App:
                     self.lbq.put(("pullmsg", tr("lib.dlFail", e=(err or err2 or "no file")[:120])))
                     return
             if want_name:
-                files = [f for f in files if os.path.basename(f["name"]) == want_name] or files
+                _hit = [f for f in files if os.path.basename(f["name"]).lower() == want_name.lower()]
+                if not _hit:
+                    # 指定的包不在仓库里：宁可报错也不能悄悄换成别的量化档
+                    self.lbq.put(("pullmsg", tr("lib.dlFailNoFile", f=want_name, repo=repo)))
+                    return
+                files = _hit
             files.sort(key=lambda f: int(f.get("size") or 0), reverse=True)
             target = files[0]
             self.lbq.put(("pullask", (repo, target, fit, len(files))))
@@ -9753,9 +10367,18 @@ class App:
             ask += tr("lib.dlAskNoSpace")
         if nfiles > 1:
             ask += "\n\n" + tr("lib.dlManyFiles", n=nfiles)
+        if self._engine_running_for_dl():
+            ask += "\n\n" + tr("lib.dlNeedRestart")
         if not mb.askyesno(tr("lib.dl"), ask):
             self._lib_pull_msg(tr("lib.pullSources"))
             return
+        # 同一个文件已经在本机：询问是否覆盖（少一个重复下载，也避免把已装模型无提示换掉）
+        if os.path.isfile(os.path.join(dest, os.path.basename(target["name"]))):
+            if not mb.askyesno(tr("lib.dl"),
+                               tr("lib.dlOverwriteAsk", name=os.path.basename(target["name"]), dir=dest),
+                               default="no"):
+                self._lib_pull_msg(tr("lib.pullSources"))
+                return
         self.lib_dl_stop = threading.Event()
         self.lib_dl_name = os.path.basename(target["name"])
         self._lib_pull_msg(tr("lib.dlRunning", name=self.lib_dl_name, p=0))
@@ -9787,9 +10410,18 @@ class App:
         except Exception as e:
             ok, msg = False, str(e)[:160]
         if ok:
-            self.lib_dl_done.add(name)
-            self.lbq.put(("pullmsg", tr("lib.dlDone", name=name)))
-            self.lbq.put(("scanlocal", None))
+            # 写完的字节数必须和仓库清单一致；不一致就是坏文件，宁可报错也不让引擎去加载
+            try:
+                got = os.path.getsize(out)
+            except OSError:
+                got = -1
+            if total and got != total:
+                self.lbq.put(("pullmsg", tr("lib.dlFail", e=f"size mismatch {got} != {total}")))
+                self.lib_dl_stop = None
+                return
+            self.lbq.put(("pullmsg", tr("lib.dlDone", name=name), C.GREEN_T))
+            self.lbq.put(("pulldone", (name, dest, total)))
+            self.lbq.put(("pullreset", None))
         elif msg == "stopped":
             self.lbq.put(("pullmsg", tr("lib.dlPaused", name=name)))
         else:
@@ -9850,6 +10482,7 @@ class App:
             self.lib_hot = list(items)
         if hasattr(self, "lib_tv"):
             self._lib_fill()
+            self._lib_repo_fill()
 
     # ---- 搜索：榜单只认 basalt 关键词，搜索按用户输入的词查两个源 ----
     def _lib_search(self):
@@ -16005,6 +16638,10 @@ class App:
                         self.lib_fetching = False
                         self.lib_at = time.time()
                         self._lib_fill()
+                        self._lib_repo_fill()
+                    elif kind == "rows_fail":
+                        # 文档索引没读到（不是"空了"）：只清 fetching，保留已有行
+                        self.lib_fetching = False
                     elif kind == "hot":
                         self._hot_done(val)
                     else:
@@ -17955,7 +18592,6 @@ class App:
         models = D["models"]
         eng = D["eng"]
         live = D["live"]
-        best = D["best"]
         reqs = D["reqs"]
         r0 = D["r0"]
         tt = D["totals"]
@@ -18058,124 +18694,44 @@ class App:
         ctx_slot = (eng.get("context") or eng.get("max_context")) if serving else None
         ctx_ceil = eng.get("elastic_kv_ceiling") if serving else None
         queued = live.get("queued") or 0
-        bd = best.get("decode") or {}
-        bsub = tr("ov.best", v=num(bd.get("tok_s"), 1), n=kt(bd.get("output_tokens"))) \
-            if (best.get("decode") and serving) else ""
-        lsub = ""
-        if serving and r0 and r0.get("prompt_tokens"):
-            _pt = r0["prompt_tokens"]
-            _ru = r0.get("reused") or 0
-            _fresh = _pt - _ru
-            # 高缓存命中时，"预填充速度"的分母只是**新增**的那几个 token，
-            # 却拿 109k 的总量做说明，读起来像"1.03 秒灌了 109k"（=106k tok/s），
-            # 与主值 174 差两个数量级。命中率 >80% 时直接讲"新增多少"。
-            if _pt and _ru / _pt > 0.8:
-                lsub = tr("ov.lastFresh", n=kt(_fresh),
-                          s=num((r0.get("prompt_ms") or 0) / 1000, 2))
-            else:
-                lsub = tr("ov.last", n=kt(_pt),
-                          s=num((r0.get("prompt_ms") or 0) / 1000, 2),
-                          p=round(_ru / _pt * 100))
-        # 预填充的样本分档：prompt 越长，单次预填的批量吞吐越高（GEMM 更饱）。
-        # 111k token 灌一次能到 4200 tok/s，而日常 4k prompt 只有 200~400。
-        # 把 4200 直接摆在「预填充」格里，等于把一次超长上下文的极限吞吐
-        # 冒充日常速度 —— 用户拿这个数去估"发一句话要等多久"会错一个数量级。
-        # 因此：只有 ≤32k 的样本才当常规读数；更长的样本照报，但必须标出来源。
-        pre_long = False
-        if serving and pre is not None and not pre_short:
-            src = r0 if (r0 and (r0.get("prompt_ms") or 0) > 0) else None
-            if src and (src.get("prompt_tokens") or 0) > 32768:
-                pre_long = True
-                lsub = tr("ov.preLong", n=kt(src["prompt_tokens"]))
-        # ---------------------------------------------------------------
-        # 分档：本机实测这两行的预填充速度**差 20 倍**，全部来自 prompt 长度 ——
-        #     prompt 111171 tok / 25913 ms / 无缓存命中 → 4291 tok/s
-        #     prompt  111353 tok /  1025 ms / 命中 111175 →   173 tok/s
-        # 同一条请求在"命中缓存"时只灌进去 178 个新 token，GEMM 吃不满，
-        # 吞吐按新增 token 算本来就只有百来 tok/s。把 4291 摆进「预填充」格，
-        # 用户会拿它估"发一句话要等几秒"，结果差一个数量级（实测首字 26.4 s）。
-        # 所以：主值优先取**有缓存命中**的样本（真实使用里第二轮起都是这个），
-        # 没有这样的样本时才退回全量样本，并把它的 batch 属性写在副行里。
-        # 这里如实给数、只是换样本，不编造、不隐藏。
-        # ---------------------------------------------------------------
-        if serving and not pre:
-            # 命中缓存的样本按"新增多少"分两档：
-            #   新增多（≥512 tok）→ 这是真实的常规预填，直接当主值，不加 ~
-            #   新增少（<512 tok）→ GEMM 吃不满，读数偏乐观，标 ~ 并注明新增量
-            # 但本机实测三次请求的新增量分别是 111473 / 178 / 111179 —— 全是
-            # 没命中缓存的全量灌入，没有一条可用的"常规"样本。这时不能把 4302
-            # 摆进指标格（首字实测 26.4 s，用户拿 4302 估会差一个数量级），
-            # 主值只能如实留空，把"为什么没有"和自己的实测速度写进副行。
-            zi = next((x for x in reqs
-                       if (x.get("prompt_ms") or 0) > 0
-                       and (x.get("prompt_tokens") or 0) > 0
-                       and 0 < (x.get("reused") or 0) < (x.get("prompt_tokens") or 0)), None)
-            zb = next((x for x in reqs
-                       if (x.get("prompt_ms") or 0) > 0
-                       and (x.get("prompt_tokens") or 0) - (x.get("reused") or 0) >= 512), None)
-            if zi and (zi["prompt_tokens"] - zi["reused"]) >= 512:
-                _fresh = zi["prompt_tokens"] - zi["reused"]
-                pre = _fresh / (zi["prompt_ms"] / 1000)
-                pre_short = pre_long = False
-                # 副行说的是**新增**多少 tok，不是整条 prompt：命中缓存的样本里
-                # 整条 prompt 有一大半是直接从缓存读的。原来这里写「139k tok
-                # 一次读完 · 单次值」—— 那句话是假的（真正读进去的只有新增那部分），
-                # 而且把 139k 这个总量摆在旁边，会让人以为 1876 tok/s 是灌 139k 的速度。
-                # 超过 32k 的新增量仍标「单次值」：那个量级的 GEMM 吃得满，
-                # 读数不能拿去估日常。
-                lsub = (tr("ov.freshOneShot", n=kt(_fresh))
-                        if _fresh > 32768 else
-                        tr("ov.lastFresh", n=kt(_fresh),
-                           s=num(zi["prompt_ms"] / 1000, 2)))
-            elif zi:
-                _fresh = zi["prompt_tokens"] - zi["reused"]
-                pre_short = True
-                pre_long = False
-                # 新增量太少就不给数：实测一条「新增 4 tok / 4.8 ms」的样本算出来
-                # 是 833 tok/s —— 那不是"读数偏乐观"，那是把固定开销当成了吞吐。
-                # 这种数摆在指标格里，用户拿它估"发一句话要等多久"会错得离谱。
-                # 128 是下限：178 tok 的实测样本仍是可用的（标 ~ 即可）。
-                if _fresh >= 128:
-                    pre = _fresh / (zi["prompt_ms"] / 1000)
-                    lsub = tr("ov.lastFresh", n=kt(_fresh),
-                              s=num(zi["prompt_ms"] / 1000, 2))
-                else:
-                    pre = None
-                    lsub = tr("ov.preTiny", n=kt(_fresh))
-            elif zb:
-                # 只有全量灌入的样本：主值留空，副行讲清原因与真实落点。
-                pre = None
-                pre_short = pre_long = False
-                lsub = tr("ov.preNoFresh",
-                          t=num((zb.get("ttft_s") or 0), 0),
-                          n=kt(zb["prompt_tokens"] - (zb.get("reused") or 0)))
-        if pre_long and serving:
-            # 超长 prompt 的单次值：主值加 ~，副行必须说清它为什么这么高。
-            src = r0 if (r0 and (r0.get("prompt_ms") or 0) > 0) else None
-            _n = kt((src or {}).get("prompt_tokens") or 0)
-            _ms = (src or {}).get("prompt_ms") or 0
-            lsub = (_bulk_sub(_n, _ms) if _ms >= 1000 else tr("ov.preLongS", n=_n)) or lsub
-        # 副行统一报「最佳」：解码与预填充同一句式 —— 原来预填充那行是"上一条
-        # 请求的样本说明"，读起来像另一套东西。没有最佳记录时写「最佳 —」而不是
-        # 留白：留白会被读成"界面坏了"，而且那行会时有时无（用户反馈的问题）。
-        bd = best.get("decode") or {}
-        bp = best.get("prefill") or {}
-        if serving:
-            bsub = (tr("ov.best", v=num(bd.get("tok_s"), 1),
-                       n=kt(bd.get("output_tokens")))
-                    if best.get("decode") else tr("ov.bestNone"))
-            lsub = (tr("ov.best", v=num(bp.get("tok_s"), 1),
-                       n=kt(bp.get("output_tokens")))
-                    if best.get("prefill") else tr("ov.bestNone"))
-
-        # 副行的三种情形，必须写清楚是哪一种，否则留白分不清"没数据"和"界面坏了"：
-        #   1. 引擎没加载 → "未加载 · 无实测数据"
-        #   2. 引擎在跑但一次请求都还没发 → "尚无请求，发一条即可看到"
-        #   3. 有历史数据 → 正常显示
+        # ---------------- 指标格副行 ----------------
+        # 两格的副行统一报「第一次 / 上一次请求」的真实结果：
+        #   解码   → 输出了多少 tok、用了多长时间（decode_ms）
+        #   预填充 → 读入了多少 tok、用了多长时间（prompt_ms）
+        # 取代原来指向的那个「最佳 N tok/s · M tok」（窗口内历史最大值）：
+        # 后者是历史峰值的复述，和主值同源、没有独立含义，用户看不懂它要说什么。
+        # 有多个样本时：解码取「不限缓存」的最近一条（输出 token 不受前缀缓存影响）；
+        # 预填充优先取「无缓存命中」的样本 —— 缓存命中时引擎只读新增的那几个 token，
+        # 耗时是固定开销，拿它算速度没有意义。没有免缓存样本才退回最近一条。
+        dec_use, pre_use = _last_out(reqs), _last_pre(reqs)
+        try:
+            _rq = list(reqs or ())
+            _pre0 = next((x for x in _rq if not (x.get("reused") or 0)
+                          and (x.get("prompt_tokens") or 0) > 0
+                          and (x.get("prompt_ms") or 0) > 0), None)
+            if _pre0 is not None:
+                pre_use = _pre0
+        except Exception:
+            pass
+        bsub = lsub = ""
+        if serving and dec_use is not None:
+            bsub = tr("ov.lastDecode", n=kt(dec_use.get("output_tokens") or 0),
+                      s=num((dec_use.get("decode_ms") or 0) / 1000.0, 1))
+        if serving and pre_use is not None:
+            lsub = tr("ov.lastPrefill", n=kt(pre_use.get("prompt_tokens") or 0),
+                      s=num((pre_use.get("prompt_ms") or 0) / 1000.0, 2))
+        # 三种情形写清楚（留白分不清"没数据"和"界面坏了"）：
+        #   1. 引擎没加载          → "未加载 · 无实测数据"
+        #   2. 在跑但没发过请求    → "尚无请求，发一条即可看到"
+        #   3. 有历史数据          → 上面两行
         if not serving:
             bsub = lsub = tr("ov.needLoad", w=s_txt)
         elif not r0:
             bsub = lsub = tr("ov.idleNoReq")
+        elif dec_use is None:
+            bsub = tr("ov.noLast")
+        elif pre_use is None:
+            lsub = tr("ov.noLast")
 
         # 第一格报引擎自身状态。此前这里是「未加载」徽标 + 模型名，
         # 而顶栏同一行已经是"未加载 · Qwen4-35B-A3B"——同一信息读两遍，
