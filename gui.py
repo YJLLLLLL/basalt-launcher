@@ -14,6 +14,7 @@
     python gui.py --config .\basalt-launcher.json   # 指定配置文件
 """
 import argparse
+import base64
 import ctypes
 import ctypes.wintypes as wintypes
 import json
@@ -22,6 +23,7 @@ import os
 import queue
 import re
 import shutil
+import socket
 import subprocess
 
 # Windows 下起子进程一律不带控制台窗口：taskkill / shell 命令否则会闪一个黑框
@@ -265,6 +267,15 @@ DEFAULTS = {
     "ui_scale": 1.0,
     "autostart": False,               # 开机自启（写入 HKCU Run）
     "auto_model": "",                 # 开机自启后自动运行的模型（别名），留空不自动
+    # ---- 启动器自更新（未发版改动）----
+    # 启动时检查一次 GitHub Releases 有没有新版启动器（结果缓存一天，不频繁联网）。
+    "auto_check_update": True,
+    # 用户在更新对话框里点过「忽略此版本」的版本号（例如 下一版号 ），该版本不再提示，
+    # 但设置页「检查更新」手动检查仍会报出来。
+    "skip_version": "",
+    # 已下载好的新版本临时文件路径 + 对应版本号（重启后提示"可直接重启更新"）
+    "pending_update": "",
+    "pending_version": "",
 }
 ENV_KEYS = {
     "ui_scale": "BASALT_UI_SCALE",
@@ -976,6 +987,38 @@ STR = {
     "svc.runtime": ("运行时", "Runtime"),
     "svc.today": ("今日 API", "Today's API"),
     "svc.connect": ("接入指南", "Connect your tools"),
+    "svc.endpoints": ("API 地址（给其他工具 / 程序调用）", "API endpoints (for other tools and apps)"),
+    "svc.engineAddr": ("引擎地址", "Engine address"),
+    "svc.keyEditable": ("API key（启动器与引擎共用）", "API key (launcher + engine)"),
+    "svc.keySave": ("保存密钥", "Save key"),
+    "svc.keyClear": ("清除密钥", "Clear key"),
+    "svc.keyShow": ("显示", "Show"),
+    "svc.keyTest": ("测试连接", "Test"),
+    "svc.keySaved": ("已保存新密钥", "Key saved"),
+    "svc.keySavedAddr": ("已保存：引擎地址已切换", "Saved: engine address switched"),
+    "svc.keySavedClient": ("已保存：后续请求用这个密钥鉴权", "Saved: later requests use this key"),
+    "svc.keySavedLocal": ("已保存：重启引擎后生效（引擎当前仍用旧密钥）", "Saved: takes effect after the engine is restarted (the running engine still uses the old key)"),
+    "svc.keyClearedLocal": ("已清空：重启引擎后不再需要密钥", "Cleared: the engine will not require a key after restart"),
+    "svc.keyClearedClient": ("已清空：后续请求不再带密钥", "Cleared: later requests no longer carry a key"),
+    "svc.keyEmpty": ("请输入密钥", "Enter a key"),
+    "svc.keyUrlBad": ("引擎地址格式不对", "Invalid engine address"),
+    "svc.keyTestOk": ("连接成功，密钥可用", "Connected, the key works"),
+    "svc.keyTestFail": ("无法连接：{e}", "Could not connect: {e}"),
+    "svc.keyTesting": ("正在测试…", "Testing…"),
+    "svc.lanTitle": ("局域网接入（同一网络的其他设备）", "LAN access (other devices on the same network)"),
+    "svc.lanNote": ("引擎默认监听 0.0.0.0:{port}，同一 Wi-Fi / 局域网里的其他设备可直接访问。要用本机地址，先把上面的引擎地址保存为 http://{ip}:{port}。",
+                    "The engine listens on 0.0.0.0:{port}, so devices on the same Wi-Fi / LAN can reach it. To use this address, save it above as the engine address first: http://{ip}:{port}"),
+    "svc.lanNoIp": ("未检测到局域网地址（请确认已连接网络）", "No LAN address detected (check the network connection)"),
+    "svc.lanUrl": ("局域网地址", "LAN address"),
+    "svc.lanWin": ("如果别的设备打不开：在 Windows 防火墙里放行端口 {port}（入站 TCP）。",
+                   "If other devices cannot connect: allow inbound TCP port {port} in Windows Firewall."),
+    "svc.lanKeyNote": ("其他设备需要填写同样的 API key；未设置密钥时任何人都能访问，建议先设一个。",
+                       "Other devices must use the same API key. With no key set, anyone on the network can use the engine — set one first."),
+    "svc.lanWarn": ("不要把地址暴露到公网；路由器端口转发 + 空密钥非常危险。",
+                    "Do not expose the address to the internet; router port-forwarding with an empty key is dangerous."),
+    "svc.engineIf": ("引擎配置的 host 必须为 0.0.0.0（或留空）。", "The engine's host must be 0.0.0.0 (or empty)."),
+    "svc.lanLabel": ("局域网", "LAN"),
+    "svc.localLabel": ("本机", "Local"),
     "svc.engine": ("引擎进程", "Engine process"),
     "svc.loading": ("加载中 {p}%", "Loading {p}%"),
     "svc.reading": ("读取提示词", "Reading prompt"),
@@ -1245,6 +1288,13 @@ STR = {
     "ov.lastDecode": ("上次 {n} tok · {s} s", "Last {n} tok · {s} s"),
     "ov.lastPrefill": ("上次读入 {n} tok · {s} s", "Last read {n} tok · {s} s"),
     "ov.noLast": ("尚无上次请求记录", "No previous request yet"),
+    "ov.noBest": ("尚无最快记录", "No best record yet"),
+    # 概览副行（未发版改动）：最快一次的速度 + 用时 + 那次的 token 数
+    "ov.bestDecode": ("最快 {v} tok/s · {n} tok 用时 {s} s", "Best {v} tok/s · {n} tok in {s} s"),
+    "ov.bestPrefill": ("最快 {v} tok/s · {n} tok 用时 {s} s", "Best {v} tok/s · {n} tok in {s} s"),
+    "ov.bestSpeed": ("最快 {v} tok/s", "Best {v} tok/s"),
+    "ov.noteDec": ("用时=该次生成耗时，不含首字等待", "time = generation time of that run"),
+    "ov.notePre": ("用时=该次读入耗时，不含队列等待", "time = prompt read time of that run"),
     "lib.sizeRepo": ("体积取自仓库文件清单，以下载页为准", "Size from the repository file listing"),
     "lib.sizeDoc": ("体积取自模型文档所述", "Size stated in the model doc"),
     "lib.sizeFromHub": ("体积取自仓库文件清单", "Size from the repository file listing"),
@@ -1259,7 +1309,8 @@ STR = {
     "lib.ctxUnspec": ("文档未给出", "not stated in the doc"),
     "lib.near": ("读取量", "reads"),
     "set.conn": ("连接", "Connection"),
-    "set.connSub": ("引擎地址与 API 密钥。", "Engine address and API key."),
+    "set.connSub": ("引擎地址与 API 密钥在「服务 → 接入指南」里设置。", "Engine address and API key are set under Service → Connect your tools."),
+    "set.connGo": ("前往服务页设置连接…", "Open Service → connection settings…"),
     "set.upstream": ("引擎地址", "Engine address"),
     "set.upstreamHint": ("本机 127.0.0.1 时可直接管理引擎进程", "A loopback address also lets this app manage the engine"),
     "set.key": ("API 密钥", "API key"),
@@ -1289,19 +1340,30 @@ STR = {
                         "The engine shrinks KV cache and context to fit available VRAM; less VRAM only lowers speed, it does not prevent running."),
     "set.estNone": ("模型未加载，无法估算", "No model loaded; nothing to estimate"),
     "set.params": ("启动参数与推荐值", "Engine parameters & suggestions"),
-    "set.paramsSub": ("根据本机显存 / 内存 / 硬盘实时计算，可一键写入引擎配置", "Computed from local VRAM / RAM / disk; can be written to the engine config in one click"),
+    "set.paramsSub": ("这里列的是启动引擎时写进配置文件的两个数：左列是当前值，右列是按本机硬件算的推荐值。",
+                      "These are the values written to the engine config at launch: current value on the left, recommended value computed from this machine on the right."),
     "set.reserveVram": ("显存预留", "VRAM reserve"),
     "set.reserveRam": ("内存预留", "RAM reserve"),
-    "set.resident": ("专家常驻预算", "Resident expert budget"),
+    "set.resident": ("专家常驻预算（MoE）", "Resident expert budget (MoE)"),
     "set.ctx": ("上下文（max-context）", "Context (max-context)"),
     "set.mib": ("MiB", "MiB"),
     "set.gib": ("GiB", "GiB"),
-    "set.rec": ("推荐", "Suggested"),
-    "set.applyRec": ("应用推荐值", "Apply suggestions"),
+    "set.rec": ("推荐值", "Suggested"),
+    "set.cur": ("当前值", "Current"),
+    "set.recNotSet": ("未设置", "Not set"),
+    "set.recBasis": ("推荐依据", "Based on"),
+    "set.recBasisTxt": ("本机显存 {vg} GiB、内存 {rg} GiB，按“每个模型按当前配置的 max-context/KV 已分配这组预留”估算。",
+                        "This machine has {vg} GiB VRAM and {rg} GiB RAM; the suggested values are sized against the max-context and KV precision in the config."),
+    "set.recScope": ("以上推荐值针对：{m}", "Suggested values above are for: {m}"),
+    "set.recScopeAll": ("多个模型的 max-context 分别看引擎页每个模型的 max-context 字段；上面的「应用推荐值」会写到每一个模型。",
+                        "Each model has its own max-context (see the Engine page); “Apply recommended values” writes it into every model."),
+    "set.recScopeNone": ("以上推荐值针对：当前配置里的第一个模型（{m}）", "Suggested values above are for: the first model in the config ({m})"),
+    "set.recApply": ("把推荐值写进引擎配置（重启引擎后生效）", "Write recommended values to the engine config (takes effect after restart)"),
+    "set.applyRec": ("应用推荐值", "Apply recommended values"),
     "set.noEngineCfg": ("未找到引擎配置文件，无法写入", "Engine config not found — cannot write"),
     "set.recApplied": ("已写入引擎配置（重启引擎后生效）", "Written to engine config (takes effect after restart)"),
-    "set.recWhy": ("预留 = 留给桌面与其他程序的余量；预留越多，引擎能用的显存 / 内存越少。",
-                   "Reserve is headroom for the desktop and other apps; more reserve leaves less for the engine."),
+    "set.recWhy": ("预留 = 留给桌面与其他程序的余量；预留越多，引擎能用的显存 / 内存越少。\n「专家常驻预算」只对 MoE 模型有意义：它决定多少专家常驻内存，dense（稠密）模型会忽略这一项。",
+                   "Reserve is headroom for the desktop and other apps; more reserve leaves less for the engine.\nResident expert budget only matters for MoE models — dense models ignore it."),
     "set.autoModel": ("启动时自动运行", "Auto-load on start"),
     "set.autoModelHint": ("启动器连接引擎后自动加载所选模型（仅限已安装的模型）", "Load the selected model automatically once the engine is reachable (installed models only)"),
     "set.autoModelNone": ("不自动", "Off"),
@@ -1311,6 +1373,66 @@ STR = {
     "set.wdStopped": ("已停止 {n} 个守护进程", "Stopped {n} watchdog process(es)"),
     "set.wdNan": ("未检测到运行中的守护进程", "No running watchdog process detected"),
     "set.wdNoCmd": ("未配置守护启动命令（watchdog_start_cmd）", "No watchdog start command configured (watchdog_start_cmd)"),
+    # ---------- 启动器自更新（未发版改动） ----------
+    "set.upd": ("启动器更新", "Launcher updates"),
+    "set.updSub": ("自动检查新版本：GitHub Releases。有新版时顶栏会出现「发现新版本」提示，可一键下载并重启更新。",
+                   "Checks GitHub Releases automatically. When a newer version is out, the top bar shows an update notice: download, restart, done."),
+    "set.updVer": ("当前版本", "Current version"),
+    "set.updAuto": ("启动时自动检查更新", "Check for updates on startup"),
+    "set.updAutoHint": ("每次启动后检查一次（结果缓存 24 小时，不频繁联网）", "Runs once per launch (result cached for 24 h)"),
+    "set.updCheck": ("检查更新", "Check for updates"),
+    "set.updChecking": ("正在检查…", "Checking…"),
+    "set.updLatest": ("已是最新版本", "Up to date"),
+    "set.updAvail": ("发现新版本 {v}（当前 {cur}）", "New version {v} available (current {cur})"),
+    "set.updFail": ("检查失败（网络不可用或 GitHub 无法访问）", "Check failed (offline or GitHub unreachable)"),
+    "set.updSource": ("源码运行中，无法自动替换 exe；请到发布页下载新版本。",
+                      "Running from source — cannot replace the exe automatically; download the release manually."),
+    "set.updDl": ("下载并更新", "Download & update"),
+    "set.updDlBusy": ("正在下载新版本… {p}%", "Downloading update… {p}%"),
+    "set.updDlFail": ("下载失败：{e}", "Download failed: {e}"),
+    "set.updReady": ("新版本 {v} 已下载，重启即可完成更新。", "Version {v} is downloaded — restart to finish updating."),
+    "set.updRestart": ("立即重启并更新", "Restart & update now"),
+    "set.updRestarting": ("正在重启完成更新…", "Restarting to finish the update…"),
+    "set.updRestartFail": ("无法启动更新程序：{e}", "Could not start the updater: {e}"),
+    "set.updPage": ("打开发布页", "Open release page"),
+    "set.updSkipped": ("此版本已忽略", "skipped"),
+    "set.updToday": ("上次检查：今天", "Last checked: today"),
+    "top.upd": ("发现新版本 {v}", "Update {v} available"),
+    "top.updTip": ("点击查看：下载并更新到 {v}", "Click to view: download and update to {v}"),
+    "top.updDismiss": ("忽略此版本", "Skip this version"),
+    "upd.title": ("发现新版本", "Update available"),
+    "upd.sub": ("当前 {cur} → 最新 {new}（发布于 {date}）", "Current {cur} → latest {new} (released {date})"),
+    "upd.subNoDate": ("当前 {cur} → 最新 {new}", "Current {cur} → latest {new}"),
+    "upd.notes": ("更新内容", "What's new"),
+    "upd.notesMore": ("说明较长，仅显示前 14 行；完整内容见发布页。", "Long notes: showing the first 14 lines — see the release page for the rest."),
+    "upd.size": ("安装包体积", "Download size"),
+    "upd.sizeUnk": ("未知", "unknown"),
+    "upd.dl": ("下载并更新", "Download & update"),
+    "upd.later": ("稍后", "Later"),
+    "upd.done": ("下载完成，点击「立即重启并更新」完成替换。", "Download finished. Click “Restart & update now” to swap the files."),
+    "upd.dlFail": ("下载失败：{e}", "Download failed: {e}"),
+    "upd.noAsset": ("该版本没有可用的 Windows 安装包，请到发布页手动下载。",
+                    "This release has no Windows asset; download it from the release page."),
+    "upd.psInBox": ("下载的安装包已校验（{name}，{size}）。\n更新程序会在启动器退出后把旧文件改名为 .old 并替换为新文件，随后自动重新打开启动器。",
+                    "The downloaded package was verified ({name}, {size}).\nAfter the launcher exits, the updater renames the old file to .old, swaps in the new one, and reopens the launcher."),
+    "upd.psInBoxSrc": ("源码运行中：无法自动替换 exe。可到发布页手动下载：", "Running from source: cannot replace the exe automatically. Download from the release page:"),
+    "upd.close": ("关闭", "Close"),
+    "upd.restart": ("立即重启并更新", "Restart & update now"),
+    "upd.restarting": ("正在重启完成更新…", "Restarting to finish the update…"),
+    "upd.restartFail": ("无法启动更新程序：{e}", "Could not start the updater: {e}"),
+    "upd.dling": ("正在下载新版本… {p}%", "Downloading update… {p}%"),
+    "upd.sizeFmt": ("{mb} MB", "{mb} MB"),
+    "upd.dlBtn": ("后台下载", "Download in background"),
+    "upd.bgHint": ("下载在后台进行，进度显示在顶栏按钮上；完成后会提示重启更新。",
+                   "The download runs in the background — progress shows on the top-bar button, and you'll be prompted to restart when it finishes."),
+    "upd.restartNeed": ("新版本 {v} 已下载，重启即可完成更新。", "Version {v} is downloaded — restart to finish updating."),
+    "upd.versionFmt": ("v{v}", "v{v}"),
+    "top.updDling": ("下载新版本 {v}… {p}%", "Downloading {v}… {p}%"),
+    "top.updReady": ("新版本 {v} 已就绪 · 点击重启更新", "Update {v} ready · click to restart"),
+    "top.updRestartTip": ("点击完成更新：重启并替换为新版本 {v}", "Click to finish: restart and switch to {v}"),
+    "set.updRestartSrc": ("源码运行中：新版本已下载到 {p}，但无法自动替换当前 Python 进程。",
+                          "Running from source: the new build was saved to {p}, but the running Python process cannot be replaced automatically."),
+    "set.updRestartNow": ("重启更新", "Restart & update"),
     "set.note": ("这些设置保存在启动器目录的 basalt-launcher.json（与 ~/.basalt-launcher.json）中。命令行参数与环境变量（如 --upstream、BASALT_*）优先于配置文件。",
                  "These settings are stored in basalt-launcher.json beside the launcher (or ~/.basalt-launcher.json). Command-line flags and BASALT_* environment variables take precedence."),
 
@@ -3779,6 +3901,259 @@ ENGINE_REPO = "jesdga95/basalt"
 ENGINE_RELEASES_PAGE = f"https://github.com/{ENGINE_REPO}/releases/latest"
 _ENGINE_CHECK_TTL = 24 * 3600        # 同一个结果缓存一天，不在每次启动都联网
 
+# ---------------------------------------------------------------- 启动器自更新
+# 启动器自己的仓库与发行版（与开发仓库 _publish 的 origin 一致）。
+LAUNCHER_REPO = "YJLLLLLL/basalt-launcher"
+LAUNCHER_RELEASES_PAGE = f"https://github.com/{LAUNCHER_REPO}/releases/latest"
+# 发行包里启动器的资产名：onefile 单文件，解压即用；ZIP 是备选（同样能放进来）
+LAUNCHER_EXE_ASSET = "basalt-launcher.exe"
+LAUNCHER_ZIP_ASSET = "basalt-launcher-windows-x64.zip"
+_LAUNCHER_CHECK_TTL = 24 * 3600      # 启动器更新同样一天查一次（手动「检查更新」强制刷新）
+
+
+def _color_notes(txt, body_txt):
+    """轻量排版更新说明：## 小标题加粗、列表圆点染色、链接用主色带下划线。"""
+    try:
+        for i, ln in enumerate(body_txt.splitlines(), 1):
+            st_ = ln.strip()
+            if st_.startswith("#"):
+                # "## 标题" → 只把「标题」加粗（保留缩进/圆点空格对齐），井号本身淡掉
+                lead = len(ln) - len(ln.lstrip(" "))
+                txt.tag_add("h", "%d.%d" % (i, lead), "%d.end" % i)
+                txt.tag_configure("h", foreground=C.TEXT, font=F(13, "bold"))
+                m_ = re.match(r"(\s*)(#+)\s*", ln)
+                if m_ and m_.end("2") > m_.start():
+                    txt.tag_add("hz", "%d.%d" % (i, m_.start(2)), "%d.%d" % (i, m_.end(2)))
+                    txt.tag_configure("hz", foreground=C.TEXT3)
+            elif st_.startswith(("- ", "* ")):
+                # 圆点染成主题色，「- 」两个字符保持隐藏前的宽度，方便对齐
+                lead_ = len(ln) - len(ln.lstrip(" "))
+                txt.tag_add("li", "%d.%d" % (i, lead_), "%d.%d" % (i, lead_ + 1))
+                txt.tag_configure("li", foreground=C.BLUE_T)
+            for m_ in re.finditer(r"https?://\S+", ln):
+                txt.tag_add("link", "%d.%d" % (i, m_.start()), "%d.%d" % (i, m_.end()))
+                txt.tag_configure("link", foreground=C.BLUE_T, underline=True)
+    except Exception:
+        pass
+
+
+def launcher_latest_release(timeout=8):
+    """查询启动器仓库的最新 release。返回 dict（tag/published/body/url/assets），失败返回 None。
+
+    与引擎版本同一条通道：API 优先，配额用完退回 /releases/latest 的 302 只取 tag。
+    assets 是 [{name,url,size}]（API 有；302 通道没有，靠下载前拼 URL）。
+    """
+    out = {"tag": None, "published": None, "body": "", "url": LAUNCHER_RELEASES_PAGE,
+           "assets": []}
+    page = f"https://github.com/{LAUNCHER_REPO}/releases/latest"
+    url = f"https://api.github.com/repos/{LAUNCHER_REPO}/releases/latest"
+    for u in (_mirror(url), url):
+        st, _, body = _http_get(u, timeout=timeout, headers={"Accept": "application/vnd.github+json"})
+        if st == 200 and body:
+            try:
+                d = json.loads(body.decode("utf-8", "replace"))
+            except Exception:
+                d = None
+            if isinstance(d, dict) and d.get("tag_name"):
+                out["tag"] = str(d.get("tag_name") or "").strip()
+                out["published"] = d.get("published_at")
+                out["body"] = d.get("body") or ""
+                out["url"] = d.get("html_url") or out["url"]
+                for a in (d.get("assets") or []):
+                    nm = a.get("name") or ""
+                    if nm:
+                        out["assets"].append({"name": nm,
+                                              "url": a.get("browser_download_url") or "",
+                                              "size": int(a.get("size") or 0)})
+                return out
+    # API 不可用：/releases/latest 302 的 Location 里有 tag
+    for u in (_mirror(page), page):
+        st, hd, _ = _http_get(u, timeout=timeout, method="HEAD", no_redirect=True)
+        loc = ""
+        for k, v in hd.items():
+            if k.lower() == "location":
+                loc = v
+                break
+        m = re.search(r"/releases/tag/([^/?#]+)", loc or "")
+        if m:
+            out["tag"] = m.group(1)
+            return out
+    return None
+
+
+def launcher_update_state(local_ver, timeout=8):
+    """本地启动器版本 vs 最新 release。返回 dict：
+    state: "latest" / "outdated" / "unknown"；latest: tag；release: 上面那个 dict
+    """
+    rel = launcher_latest_release(timeout=timeout)
+    out = {"state": "unknown", "latest": None, "local": local_ver, "release": rel}
+    tag = (rel or {}).get("tag") or ""
+    out["latest"] = tag or None
+    a, b = _ver_tuple(local_ver), _ver_tuple(tag)
+    if a and b:
+        out["state"] = "latest" if a >= b else "outdated"
+    return out
+
+
+def launcher_pick_asset(assets):
+    """从 release 资产里挑出启动器可执行文件：优先 basalt-launcher.exe，其次
+    basalt-launcher-*.exe（如 -src 构建），最后才是 zip。没有返回 None。"""
+    names = [(a.get("name") or "") for a in (assets or [])]
+    low = [n.lower() for n in names]
+    for want in (LAUNCHER_EXE_ASSET.lower(),):
+        if want in low:
+            return names[low.index(want)]
+    for i, n in enumerate(low):
+        if n.startswith("basalt-launcher") and n.endswith(".exe"):
+            return names[i]
+    if LAUNCHER_ZIP_ASSET.lower() in low:
+        return names[low.index(LAUNCHER_ZIP_ASSET.lower())]
+    for i, n in enumerate(low):
+        if n.endswith(".exe"):
+            return names[i]
+    return None
+
+
+def launcher_asset_url(tag, name, assets=None):
+    """新版本的资产下载地址：优先用 API 给的 browser_download_url，没有就按 GitHub 直链拼。"""
+    for a in (assets or []):
+        if (a.get("name") or "").lower() == name.lower() and a.get("url"):
+            return a["url"]
+    t = str(tag or "").strip()
+    if not t:
+        return ""
+    return f"https://github.com/{LAUNCHER_REPO}/releases/download/{t}/{name}"
+
+
+def _dl_to_file(url, dest, progress=None, timeout=15, total_cap=None):
+    """下载 url 到 dest（.part 断点续传，逐个镜像试）。返回 (ok, err)。
+
+    progress(done, total, rate) 可选；total 为 0 表示服务端没报总长。
+    total_cap：调用方已知的文件总长（如 release 资产 size）；服务端不给
+    Content-Length 时用它当分母算百分比。为 None 时用服务端给的长度。
+    与 download_engine 同一套「镜像列表 + Range」策略，但只下单个文件不做事。
+    """
+    part = dest + ".part"
+    last = ""
+    for tpl in DL_MIRRORS:
+        target = tpl.format(url=url)
+        have = os.path.getsize(part) if os.path.isfile(part) else 0
+        try:
+            hdr = {"User-Agent": "basalt-launcher/" + APP_VERSION}
+            if have:
+                hdr["Range"] = "bytes=%d-" % have
+            req = urllib.request.Request(target, headers=hdr)
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                status = getattr(r, "status", 200) or 200
+                if have and status != 206:
+                    have = 0            # 不支持 Range → 整包重写
+                clen = int(r.headers.get("Content-Length") or 0)
+                total = (have + clen) if clen else 0
+                if not total and total_cap:
+                    total = int(total_cap)
+                t0, d0 = time.time(), have
+                if progress:
+                    # 先报一次总长（进度条要 X/Y 才显示得出来）
+                    try:
+                        progress(have, total, 0)
+                    except Exception:
+                        pass
+                mode = "ab" if have else "wb"
+                with open(part, mode) as f:
+                    done = have
+                    while True:
+                        chunk = r.read(65536)   # socket 超时会抛异常 → 走下一镜像，.part 续传
+                        if not chunk:
+                            break
+                        f.write(chunk)
+                        done += len(chunk)
+                        if progress:
+                            dt = max(0.001, time.time() - t0)
+                            progress(done, total, int((done - d0) / dt))
+            if total and os.path.getsize(part) < total:
+                raise IOError("short read")
+            os.replace(part, dest)
+            return True, ""
+        except Exception as e:
+            last = str(e)
+            continue
+    return False, last
+
+
+def _is_frozen():
+    """是否是打包后的 exe（PyInstaller onefile/folder）。源码运行时无法自我替换。"""
+    return bool(getattr(sys, "frozen", False))
+
+
+def launcher_self_update_cmd(src_exe, target_exe, pid=None):
+    """生成「等进程退出 → 换掉 exe → 重新启动」的 PowerShell 命令行。
+
+    Windows 上正在运行的 exe 不能被覆盖（文件被锁），必须等本进程退出后再换。
+    不依赖解压目录的临时文件，整段脚本作为 -EncodedCommand 传进去。
+    """
+    pid = int(pid or os.getpid())
+    ps = (
+        "$ErrorActionPreference='SilentlyContinue'"
+        "$p=%d;"
+        "for($i=0;$i -lt 120;$i++){ if(-not (Get-Process -Id $p -ErrorAction SilentlyContinue)){break}; Start-Sleep -Milliseconds 500 }"
+        "Start-Sleep -Milliseconds 300;"
+        "$s='%s'; $t='%s';"
+        "$bak=$t+'.old';"
+        "if(Test-Path $bak){Remove-Item -Force $bak}"
+        "if(Test-Path $t){Move-Item -Force $t $bak}"
+        "Move-Item -Force $s $t;"
+        "if(Test-Path $t){Start-Process -FilePath $t}"
+    ) % (pid, src_exe.replace("'", "''"), target_exe.replace("'", "''"))
+    enc = base64.b64encode(ps.encode("utf-16le")).decode("ascii")
+    return ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass",
+            "-WindowStyle", "Hidden", "-EncodedCommand", enc]
+
+
+def launcher_download_and_install(url, dest_dir, exe_name=LAUNCHER_EXE_ASSET,
+                                  progress=None, log=None, size_hint=0):
+    """下载新版本 exe（或 zip 解出 exe）到 dest_dir，返回 (ok, new_exe_path, err)。
+
+    下载完先做基本校验（PE 头 'MZ'、体积 > 200KB），避免把错误页/半截文件当 exe。
+    size_hint：release 资产里记的大小（服务端不给 Content-Length 时当进度分母）。
+    """
+    os.makedirs(dest_dir, exist_ok=True)
+    base = exe_name or LAUNCHER_EXE_ASSET
+    dl_path = os.path.join(dest_dir, base + ".new")
+    _cap = int(size_hint or 0) if not base.lower().endswith(".zip") else 0
+    if base.lower().endswith(".zip"):
+        zpath = os.path.join(dest_dir, base)
+        ok, err = _dl_to_file(url, zpath, progress=progress)
+        if not ok:
+            return False, None, err
+        try:
+            import zipfile
+            with zipfile.ZipFile(zpath) as z:
+                names = [n for n in z.namelist() if n.lower().endswith(".exe")]
+                if not names:
+                    return False, None, "no exe in zip"
+                pick = sorted(names, key=lambda n: len(n))[0]
+                with z.open(pick) as fsrc, open(dl_path, "wb") as fdst:
+                    while True:
+                        b = fsrc.read(65536)
+                        if not b:
+                            break
+                        fdst.write(b)
+        except Exception as e:
+            return False, None, str(e)
+    else:
+        ok, err = _dl_to_file(url, dl_path, progress=progress, total_cap=_cap or None)
+        if not ok:
+            return False, None, err
+    try:
+        if os.path.getsize(dl_path) < 200 * 1024:
+            return False, None, "file too small"
+        with open(dl_path, "rb") as f:
+            if f.read(2) != b"MZ":
+                return False, None, "not a Windows executable"
+    except Exception as e:
+        return False, None, str(e)
+    return True, dl_path, ""
+
 
 def _ver_tuple(v):
     """v0.7.3 / 0.7.3 / 0.7.3-rc1 → (0, 7, 3)。取不到数字返回 ()。
@@ -4717,6 +5092,67 @@ def _last_pre(reqs):
     return None
 
 
+def _best_sample(reqs, best, kind):
+    """概览两格副行用：窗口内「最快那一次」的样本，返回 (tok_s, ms, n) 或 None。
+
+    kind = "decode"（生成速度）/ "prefill"（读入速度）。
+    优先在 requests 里找同 id 的那条（engine 的 best.decode/prefill 带 id），拿它的
+    真实耗时；悬空时退回到逐条比较速度挑最快的；再不行就用 best 自身记的 tok_s
+    （此时没有耗时，ms 返回 None）。"""
+    rq = [x for x in (reqs or ()) if isinstance(x, dict)]
+    b = (best or {}).get(kind) or {}
+    bid = b.get("id")
+    if kind == "decode":
+        ms_fn, n_fn = _req_decode_ms, _req_dec_n
+    else:
+        ms_fn, n_fn = _req_prompt_ms, _req_pre_n
+    if bid is not None:
+        for x in rq:
+            if x.get("id") != bid:
+                continue
+            ms, n = ms_fn(x), n_fn(x)
+            if kind == "decode":
+                # decode_ms 引擎不单独报，只能由 n / decode_tok_s 反推 ——
+                # 这里直接用 engine 给的 best.tok_s 做除法，才和 best 里的
+                # 速度是同一口径（反推会受四舍五入影响，得出 74.6→74.6 却配
+                # 20.4 s 这种看着对不上的组合）。n 也要按 best 记的 output_tokens。
+                n2 = b.get("output_tokens") or n
+                v = b.get("tok_s") or (n2 / (ms / 1000.0) if ms > 0 else 0)
+                if v and v > 0 and n2 > 0:
+                    return (v, n2 / v * 1000.0, n2)
+            else:
+                if ms > 0 and n > 0:
+                    return (b.get("tok_s") or (n / (ms / 1000.0)), ms, n)
+    # 没有 id（或那条已滚出列表）：从快照里挑速度最高的。
+    # 解码速度优先用记录自带的 decode_tok_s（引擎口径），反推值只作兜底。
+    top = None
+    for x in rq:
+        try:
+            ms, n = ms_fn(x), n_fn(x)
+            if ms <= 0 or n <= 0:
+                continue
+            # 预填充不算缓存命中（命中时只读新增的几个 token，速度虚高）
+            if kind == "prefill" and (x.get("reused") or 0):
+                continue
+            v = x.get("decode_tok_s") if kind == "decode" else None
+            if not (v and v > 0):
+                v = n / (ms / 1000.0)
+            if top is None or v > top[0]:
+                top = (v, ms, n)
+        except Exception:
+            continue
+    if top:
+        return top
+    # 逐条挑也没捞到（比如解码记录缺 decode_ms 只有 decode_tok_s）：
+    # 直接信任引擎给的 best（它的速度本身有出处），两者都没有才算没数据。
+    if b.get("tok_s"):
+        return (b["tok_s"], None, b.get("output_tokens") if kind == "decode" else b.get("read_tokens"))
+    return None
+    if b.get("tok_s"):
+        return (b["tok_s"], None, b.get("output_tokens") if kind == "decode" else b.get("read_tokens"))
+    return None
+
+
 def _bulk_sub(n, ms):
     """超长 prompt 单次灌入的副行。宽度必须压在 ~150px 内，
     否则会被 fit_text 截掉最关键的"单次值"三个字（实测截成「用 25.9…」）。"""
@@ -4810,7 +5246,7 @@ def group_head(cv, x, y, label, gap=38):
     return y + gap
 
 
-def metric_cell(cv, x, y, label, val, unit=None, sub=None, color=None, size=28, maxw=None):
+def metric_cell(cv, x, y, label, val, unit=None, sub=None, color=None, size=28, maxw=None, note=None):
     color = C.TEXT if color is None else color
     """概览一级指标：小标签 / 大数值 / 弱化副行。
 
@@ -4831,6 +5267,15 @@ def metric_cell(cv, x, y, label, val, unit=None, sub=None, color=None, size=28, 
             if tw(s, sz) > room:
                 s = fit_text(s, room, sz)
         cv.create_text(x, y + 56, text=s, anchor="w", font=F(sz), fill=C.TEXT3)
+    # note：副行下面再多一行更弱的小字（用于说明副行里「时间是哪来的」）。
+    # 11px、颜色 C.TEXT3，同样过宽度约束；不传就不画，不影响其它调用处。
+    if note:
+        s2, sz2 = note, 11
+        if maxw:
+            room2 = maxw - 4
+            if tw(s2, sz2) > room2:
+                s2 = fit_text(s2, room2, sz2)
+        cv.create_text(x, y + 74, text=s2, anchor="w", font=F(sz2), fill=C.TEXT3)
 
 
 def chip(cv, x, y, text, color, size=12, padx=9, h=20, anchor="w"):
@@ -5540,129 +5985,6 @@ class Chip(tk.Canvas):
         super().__init__(parent, bg=_bg_of(parent), highlightthickness=0, bd=0,
                          width=P(w), height=P(h))
         chip(SC(self), 0, 0, text, color, size=size, padx=padx, h=h)
-
-
-class ConnectDialog(tk.Toplevel):
-    """连接设置：告诉启动器「引擎在哪、用什么密钥」。
-
-    它不是"连接/断开"开关 —— 启动器一直在后台按这个地址轮询，引擎起来了
-    自动接上，停了自动显示未运行。这里只改目标：
-      · 填本机地址（127.0.0.1 / localhost）→ 本机模式，出现「引擎」页，
-        可以直接启停引擎进程；
-      · 填别的机器 → 客户端模式，只用它的 HTTP 接口，不显示「引擎」页。
-    保存即生效，不需要重启程序。
-    """
-
-    def __init__(self, master, app):
-        super().__init__(master, bg=C.BG)
-        self.app = app
-        self.title(tr("conn.title"))
-        sw, sh = self.winfo_screenwidth(), self.winfo_screenheight()
-        w, h = P(520), P(430)
-        self.geometry(f"{w}x{h}+{max(20, (sw - w) // 2)}+{max(20, (sh - h) // 3)}")
-        self.resizable(False, False)
-        self.transient(master)
-
-        pad = tk.Frame(self, bg=C.BG)
-        pad.pack(fill="both", expand=True, padx=P(G.PAGE), pady=P(G.PAGE))
-
-        tk.Label(pad, text=tr("conn.title"), bg=C.BG, fg=C.TEXT, font=F(19, "bold"),
-                 anchor="w").pack(fill="x")
-        tk.Label(pad, text=tr("conn.sub"), bg=C.BG, fg=C.TEXT2, font=F(12), anchor="w",
-                 justify="left", wraplength=P(460)).pack(fill="x", pady=(P(4), P(G.S3)))
-
-        def field(label, value, show=None):
-            tk.Label(pad, text=label, bg=C.BG, fg=C.TEXT3, font=F(12),
-                     anchor="w").pack(fill="x", pady=(P(G.S2), P(2)))
-            e = tk.Entry(pad, bg=C.CARD, fg=C.TEXT, font=F(13), relief="flat",
-                         highlightthickness=1, highlightbackground=C.SEP,
-                         highlightcolor=C.BLUE, insertbackground=C.TEXT, show=show)
-            e.insert(0, value or "")
-            e.pack(fill="x", ipady=P(6))
-            return e
-
-        self.e_url = field(tr("conn.url"), self.app.up.base or "http://127.0.0.1:8080")
-        self.e_key = field(tr("conn.key"), getattr(self.app.up, "key", "") or "", show="•")
-
-        # 当前身份 + 现在连上没有：用户打开这个框最常问的就是"我到底连的是谁"。
-        self.state_lbl = tk.Label(pad, text=self._state_text(), bg=C.BG, fg=C.TEXT3,
-                                  font=F(12), anchor="w", justify="left", wraplength=P(460))
-        self.state_lbl.pack(fill="x", pady=(P(G.S3), 0))
-
-        self.msg = tk.Label(pad, text="", bg=C.BG, fg=C.TEXT3, font=F(12), anchor="w",
-                            justify="left", wraplength=P(460))
-        self.msg.pack(fill="x", pady=(P(G.S2), 0))
-
-        bar = tk.Frame(pad, bg=C.BG)
-        bar.pack(fill="x", side="bottom", pady=(P(G.S3), 0))
-        self.save_b = Btn(bar, tr("conn.save"), self._save, kind="primary")
-        self.save_b.pack(side="right")
-        Btn(bar, tr("conn.test"), self._test, kind="secondary").pack(
-            side="right", padx=(0, P(G.S2)))
-        Btn(bar, tr("dlg.cancel"), self.destroy, kind="plain").pack(side="right",
-                                                                    padx=(0, P(G.S2)))
-        self.bind("<Escape>", lambda _e: self.destroy())
-
-    def _state_text(self):
-        mode = tr("set.modeLocal") if self.app.local else tr("set.modeClient")
-        live = tr("conn.nowOn") if self.app.connected else tr("conn.nowOff")
-        return "%s · %s" % (mode, live)
-
-    def _read(self):
-        url = self.e_url.get().strip().rstrip("/")
-        if url and not url.startswith(("http://", "https://")):
-            url = "http://" + url
-        return url, self.e_key.get().strip()
-
-    def _test(self):
-        url, key = self._read()
-        if not url:
-            self.msg.configure(text=tr("conn.badUrl"), fg=C.RED)
-            return
-        self.msg.configure(text=tr("conn.testing"), fg=C.TEXT3)
-
-        def work():
-            ok, detail = False, ""
-            try:
-                up = Upstream(url, key)
-                # 必须打一个**要鉴权**的接口：/health 是公开探活，密钥错了
-                # 也回 200，用它测连接会给出"连接成功"的假结论，用户拿着错
-                # 密钥去对话页才收到 401。/v1/models 才真正校验 Bearer。
-                d = up.get_json("/v1/models", timeout=8)
-                ok = isinstance(d, dict)
-            except urllib.error.HTTPError as e:
-                detail = ("HTTP %d" % e.code) + (" · " + tr("conn.badKey")
-                                                 if e.code in (401, 403) else "")
-            except Exception as e:
-                detail = str(e)
-            self.app._ui(self._test_done, ok, detail)
-
-        threading.Thread(target=work, daemon=True).start()
-
-    def _test_done(self, ok, detail):
-        if not App._alive(self.msg):
-            return
-        self.msg.configure(text=(tr("conn.testOk") if ok else tr("conn.testFail", e=detail)),
-                           fg=(C.GREEN_T if ok else C.RED))
-
-    def _save(self):
-        """保存即生效：换 Upstream、重算本机/客户端身份、必要时重建导航。
-
-        旧实现只写配置 + 弹一句"重启程序后完全生效"，用户改完地址看不到
-        任何变化，会以为这个框根本没用。轮询线程每轮都读 self.up，
-        换掉对象下一轮就打到新地址，不需要重启。
-        """
-        url, key = self._read()
-        if not url:
-            self.msg.configure(text=tr("conn.badUrl"), fg=C.RED)
-            return
-        try:
-            self.app._save({"upstream": url, "api_key": key})
-        except Exception as e:
-            self.msg.configure(text=str(e), fg=C.RED)
-            return
-        self.app.apply_upstream(url, key)
-        self.destroy()
 
 
 # ---------------------------------------------------------------- 引擎更新预览
@@ -7089,6 +7411,19 @@ class App:
         self._tray_hidden_tops = []
         self._tray_tipped = False
 
+        # 启动器自更新：最近一次检查结果、检查时刻、下载任务状态（见 _lupd_* / _upd_*）
+        self._lupd = None            # {"state","latest","local","release"} 或 None
+        self._lupd_skip_reset = False   # 手动检查后，即使版本在「忽略」清单里也要报出来
+        self._lupd_at = 0.0          # 检查时刻（缓存 24h；手动「检查更新」强制刷新）
+        self._lupd_busy = False
+        self._upd_dl = None          # 当前下载任务：{"ver":…, "pct":…, "new_exe":…, "err":…, "run":bool}
+        self._upd_dlg = None         # 更新对话框（Toplevel；非模态，可边下边关）
+        self._upd_stat = None        # 设置页状态文字（Label）
+        self._upd_dl_btn = None      # 设置页「下载并更新」按钮（仅在可下时建）
+        # 待写入配置的更新相关字段：延迟合并写一次，避免下载/刷新期间每个小变化都整份重写配置文件
+        self._upd_pending_patch = {}
+        self._upd_pending_at = 0.0
+
         # 让主窗口在任务栏里占一个按钮。连接设置是 Toplevel，它一出现，
         # Windows 就可能把任务栏按钮归并到对话框上；主窗口再最小化，用户在
         # 任务栏里就找不到自己的窗口了（"保留后台"看起来像关掉了）。
@@ -7279,6 +7614,20 @@ class App:
         threading.Thread(target=self._hw_loop, daemon=True).start()
         self.root.after(120, self._pump)
         self.root.after(1000, self._watchdog)
+        # 启动器自更新：启动后 2 秒在后台查一次 GitHub Releases（不阻塞界面）。
+        # 上一轮已经下好新版本的话，顶栏直接显示「已就绪」提示，不用再查。
+        try:
+            if self._upd_pending_ok():
+                self._lupd = {"state": "outdated", "latest": self.settings.get("pending_version"),
+                              "local": APP_VERSION, "release": None}
+                self._lupd_at = time.time()
+                try:
+                    self._upd_refresh_btn()
+                except Exception:
+                    pass
+            self.root.after(2000, self._lupd_startup)
+        except Exception:
+            pass
 
     # ---------- 构建 / 重建（切换语言时整体重建） ----------
     def build(self):
@@ -7499,6 +7848,34 @@ class App:
         self.cfg_path = _CFG_PATH or self.cfg_path
         return ok
 
+    def _goto_service(self):
+        """「连接」入口的唯一动作：跳到服务页（接入指南在那里），并滚到那张卡。"""
+        # 客户端模式侧栏没有「引擎」，但服务页始终在（NAV_KEYS_CLIENT 含 svc）
+        self.show("svc")
+        self.root.after(80, self._goto_service_scroll)
+
+    def _goto_service_scroll(self):
+        """把服务页滚到「接入指南」卡片，并把焦点放进引擎地址框。"""
+        try:
+            cv = getattr(self, "cv_svc", None)
+            box = getattr(self, "svc_connect_box", None)
+            e = getattr(self, "svc_url_entry", None)
+            if cv is not None and box is not None and box.winfo_exists():
+                self.root.update_idletasks()
+                bbox = cv.bbox("all")
+                if bbox and bbox[3] > 0:
+                    # 卡片在画布坐标系里的 top（box 是 inner 的直接子控件）
+                    _inner, _win = self._scroll_frames.get(cv, (None, None))
+                    top = box.winfo_rooty() - cv.winfo_rooty() + cv.canvasy(0)
+                    cv.yview_moveto(max(0.0, (top - P(12)) / float(bbox[3])))
+                if e is not None and e.winfo_exists():
+                    e.focus_set()
+                    e.icursor("end")
+            if e is not None and e.winfo_exists():
+                e.focus_set()
+        except Exception:
+            pass
+
     def set_lang(self, lang):
         global LANG
         if lang == LANG:
@@ -7607,6 +7984,15 @@ class App:
         # 九列只要 756，剩下的留给「路径」列拉伸。
         s.map("Treeview", background=[("selected", C.SEL)], foreground=[("selected", C.TEXT)])
         s.map("Treeview.Heading", background=[("active", C.CARD)])
+        # 服务页接入指南里的引擎地址 / API key 输入框：扁平、浅色底、同字体，
+        # 与设置页其余输入框一致。
+        try:
+            s.configure("Svc.TEntry", fieldbackground=C.FILL, background=C.FILL,
+                        foreground=C.TEXT, insertcolor=C.TEXT, bordercolor=C.FILL,
+                        lightcolor=C.FILL, darkcolor=C.FILL, relief="flat",
+                        borderwidth=0, padding=(P(6), P(4)))
+        except Exception:
+            pass
         # 滚动条：clam 主题下滚动条的宽度是由 arrowsize 推出来的，
         # arrowsize=0 会让它退回最小值 —— 实测只有 4px，等于看不见。
         # 用户反馈"上下滑动的都没，下面的内容我怎么看到"就是这一条。
@@ -7757,20 +8143,779 @@ class App:
         # 若 expand 的 stline 先占满，后 pack 的按钮会被挤出窗口外看不见。
         self.b_console = Btn(bar, tr("btn.console"), self.open_console, kind="secondary")
         self.b_console.pack(side="right", padx=(0, P(G.PAGE)))
-        # 连接设置对所有模式都必要：客户端首次使用要填地址和密钥，
-        # 服务端也可能要切到远端引擎。放的是一级入口，不是藏进某个页里。
-        self.b_conn = Btn(bar, tr("btn.conn"), lambda: ConnectDialog(self.root, self),
-                          kind="secondary")
+        # 「连接」不在顶栏再开一个对话框：地址 / 密钥统一在「服务」页的接入指南里
+        # 改（用户要求的「应该在服务中」）。顶栏这颗按钮只跳过去，不重复实现。
+        self.b_conn = Btn(bar, tr("btn.conn"), self._goto_service, kind="secondary")
         self.b_conn.pack(side="right", padx=(0, P(G.S2)))
+        # 启动器更新提示：平时不占位，发现新版才 pack 出来（primary 胶囊，最显眼）。
+        # 点它打开更新对话框（更新内容 / 体积 / 下载并更新 / 稍后 / 忽略此版本）。
+        # 位置固定在「连接」左边（先 pack 的在最右），下载进度/已就绪状态也复用这颗钮，
+        # 不额外加控件。
+        self.b_upd = Btn(bar, tr("top.upd", v="…"), self._upd_on_btn, kind="primary")
+        self.b_upd.bind("<Enter>", lambda _e: self._upd_tip_show(), add="+")
+        self.b_upd.bind("<Leave>", lambda _e: self._upd_tip_hide(), add="+")
+        self._upd_btn_shown = False
+        self._upd_tip = None
+        self._upd_txt = None
 
         self.stline = tk.Label(bar, text=tr("top.connecting"), bg=C.CARD, fg=C.TEXT2, font=F(13),
                                anchor="w")
         self.stline.pack(side="left", padx=(P(G.S3), 0), fill="x", expand=True)
+        # 构建期间 / 重建（切语言、主题）时，如果有已经查到的更新状态，把提示按钮补回来
+        self._upd_refresh_btn()
 
     def _dot(self, col):
         m = {"gray": C.GRAY, "on": C.GREEN, "warn": C.ORANGE, "err": C.RED}[col]
         self.dot.delete("all")
         self.dot.create_oval(0, 0, P(10), P(10), fill=m, outline="")
+
+    # ---------- 启动器自更新：检查 / 提示 / 下载 / 重启替换（未发版改动） ----------
+    # 流程：启动 2 秒后（或设置页手动点「检查更新」）后台查 GitHub Releases
+    #   api.github.com/repos/YJLLLLLL/basalt-launcher/releases/latest
+    # → 用 tag 与 APP_VERSION 比大小：有新版 → 顶栏出 primary 胶囊「发现新版本 vX」；
+    # → 点开对话框看更新内容 / 体积 → 下载 basalt-launcher.exe 到本目录 *.new（校验 MZ 头）
+    # → 「立即重启并更新」：拉起一段 PowerShell 等本进程退出 → 旧 exe 改名 .old →
+    #   新 exe 换上去 → 重新启动。源码运行时无法自替换,只提示去发布页下载。
+
+    def _upd_should_show(self, st=None):
+        """是否该在顶栏显示更新提示。"""
+        st = st or self._lupd
+        if not st or st.get("state") != "outdated" or not st.get("latest"):
+            return False
+        # 注意：不能用 st["local"] == APP_VERSION 做保护 —— exe 自更新重启后，
+        # APP_VERSION 才是新的，而配置里「上次检查结果」是旧版本查出来的
+        # （local 是旧版本号）。真正的「过期缓存」由 _on_launcher_update 里
+        # st["local"] != APP_VERSION 的检查把关（那是新查的结果）。
+        if str(self.settings.get("skip_version") or "") == str(st.get("latest")):
+            return False
+        return True
+
+    def _upd_refresh_btn(self):
+        """按当前状态刷新顶栏更新胶囊：隐藏 / 发现新版 / 下载中 / 已就绪。"""
+        b = getattr(self, "b_upd", None)
+        if b is None or not App._alive(b):
+            return
+        want = False
+        text, tip = "", ""
+        dl = self._upd_dl or {}
+        if dl.get("run"):
+            st = self._lupd or {}
+            v = str(dl.get("ver") or st.get("latest") or "")
+            pct = int(dl.get("pct") or 0)
+            text = tr("top.updDling", v=v, p=pct)
+            tip = tr("top.updTip", v=v)
+            want = True
+        elif self._upd_should_show():
+            st = self._lupd or {}
+            v = str(st.get("latest") or "")
+            if self._upd_ready_now():
+                text = tr("top.updReady", v=v)
+                tip = tr("top.updRestartTip", v=v)
+            else:
+                text = tr("top.upd", v=v)
+                tip = tr("top.updTip", v=v)
+            want = True
+        if not want and dl.get("new_exe") and dl.get("ver") and dl.get("ver") == (self._lupd or {}).get("latest"):
+            # 下载成功后发现「已被忽略/不该显示」：清掉下载标记，避免下次再弹出「已就绪」
+            self._upd_dl = None
+            self._upd_sync_dl_btn()
+            if getattr(self, "_upd_dlg", None) is not None:
+                self._upd_dlg_sync(self._lupd)
+        try:
+            if want:
+                if text != getattr(self, "_upd_txt", None):
+                    # 下载进度每几百毫秒变一次：文本真的变了才重排按钮宽度
+                    self._upd_txt = text
+                    b.set_text(text)
+                if not self._upd_btn_shown:
+                    b.pack(side="right", padx=(0, P(G.S2)), before=self.b_conn)
+                    self._upd_btn_shown = True
+                b._upd_tip_txt = tip
+            elif self._upd_btn_shown:
+                self._upd_tip_hide()
+                b.pack_forget()
+                self._upd_btn_shown = False
+                self._upd_txt = None
+        except Exception:
+            pass
+
+    def _upd_on_btn(self):
+        """点击顶栏更新胶囊：
+        下载中 → 只显示提示（不打断）；已下载就绪（frozen）→ 直接重启更新；
+        否则打开更新对话框。"""
+        dl = self._upd_dl or {}
+        if dl.get("run"):
+            return
+        st = self._lupd or {}
+        v = st.get("latest")
+        if _is_frozen() and self._upd_ready_now():
+            self._upd_restart_now()
+            return
+        self._upd_open_dialog()
+
+    def _upd_tip_show(self):
+        """鼠标停在顶栏更新胶囊上：在它下方浮一条说明。"""
+        b = getattr(self, "b_upd", None)
+        txt = getattr(b, "_upd_tip_txt", "") if b is not None else ""
+        if not txt or not getattr(self, "_upd_btn_shown", False):
+            return
+        try:
+            if self._upd_tip is not None and self._upd_tip.winfo_exists():
+                self._upd_tip.destroy()
+        except Exception:
+            pass
+        try:
+            top = tk.Toplevel(self.root)
+            top.withdraw()
+            top.overrideredirect(True)
+            top.configure(bg=C.CARD)
+            tk.Frame(top, bg=C.CARD, highlightbackground=C.SEP2, highlightthickness=1).pack(fill="both", expand=True)
+            lb = tk.Label(top, text=txt, bg=C.CARD, fg=C.TEXT, font=F(12))
+            lb.pack(padx=P(10), pady=P(5))
+            top.update_idletasks()
+            tw, th = top.winfo_reqwidth(), top.winfo_reqheight()
+
+            def _place():
+                try:
+                    if not top.winfo_exists() or not App._alive(b):
+                        return
+                    x = b.winfo_rootx() + (b.winfo_width() - tw) // 2
+                    y = b.winfo_rooty() + b.winfo_height() + P(6)
+                    x = max(0, min(x, self.root.winfo_screenwidth() - tw))
+                    top.geometry("+%d+%d" % (x, y))
+                    top.deiconify()
+                    top.lift()
+                except Exception:
+                    pass
+
+            self.root.after(380, _place)
+            self._upd_tip = top
+        except Exception:
+            self._upd_tip = None
+
+    def _upd_tip_hide(self):
+        t = getattr(self, "_upd_tip", None)
+        self._upd_tip = None
+        if t is not None:
+            try:
+                t.destroy()
+            except Exception:
+                pass
+
+    def _upd_ready_now(self):
+        """当前版本的新 exe 是否已经就绪可换（这一轮下载好的，或上一轮存在配置里的）。"""
+        st = self._lupd or {}
+        v = str(st.get("latest") or "")
+        if not v:
+            return False
+        dl = self._upd_dl or {}
+        if dl.get("new_exe") and dl.get("ver") == v:
+            try:
+                if os.path.isfile(str(dl.get("new_exe"))):
+                    return True
+            except Exception:
+                pass
+        return self._upd_pending_ok() and str(self.settings.get("pending_version") or "") == v
+
+    def _upd_pending_ok(self):
+        """上一轮是否已经把新版本下载好（重启后可直接替换）。"""
+        p = str(self.settings.get("pending_update") or "")
+        v = str(self.settings.get("pending_version") or "")
+        try:
+            return bool(p and os.path.isfile(p) and v and _ver_tuple(v) > _ver_tuple(APP_VERSION))
+        except Exception:
+            return False
+
+    def _upd_queue_save(self, patch, delay=2.0):
+        """把一个/几个更新相关字段排进延迟合并写入（delay 秒内的多次变化合成一次写盘）。"""
+        self._upd_pending_patch.update(patch)
+        self._upd_pending_at = max(self._upd_pending_at, time.time() + delay)
+
+    def _upd_flush_save(self):
+        """立刻把排队的更新字段写回配置（退出 / 重启更新前必须调一次）。"""
+        patch = getattr(self, "_upd_pending_patch", None) or {}
+        if not patch:
+            return
+        self._upd_pending_patch = {}
+        self._upd_pending_at = 0.0
+        try:
+            self._save(patch)
+        except Exception:
+            pass
+
+    def _upd_clear_pending(self):
+        """清掉「待替换」标记（正常退出 / 重启失败 / 文件已不在时用）。"""
+        if self._upd_pending_ok() and getattr(self, "_upd_relaunching", False):
+            return
+        try:
+            if self.settings.get("pending_update") or self.settings.get("pending_version"):
+                self.settings["pending_update"] = ""
+                self.settings["pending_version"] = ""
+                self._upd_queue_save({"pending_update": "", "pending_version": ""}, delay=0.5)
+        except Exception:
+            pass
+
+    def _lupd_startup(self):
+        """启动后的第一次自动检查（2 秒后）。"""
+        if self._lupd and self._upd_ready_now():
+            # 已就绪（上一轮下好的或这轮重启前的）：只刷按钮，不查网络
+            self._upd_refresh_btn()
+            return
+        if not self.settings.get("auto_check_update", True):
+            return
+        if self._lupd_busy:
+            return
+        self._lupd_check(manual=False)
+
+    def _lupd_check(self, manual=False):
+        """后台查最新版本。manual=True 时忽略缓存、并在失败时明确提示。
+
+        结果经 self._ui 回主线程（_drain_ui 每 120ms 抽一次）。
+        """
+        if self._lupd_busy:
+            if manual:
+                self._upd_set_stat(tr("set.updChecking"), fg=C.TEXT2)
+            return
+        now = time.time()
+        if not manual and self._lupd and now - self._lupd_at < _LAUNCHER_CHECK_TTL:
+            self._upd_refresh_btn()
+            self._upd_set_stat_from_state(self._lupd)
+            return
+        self._lupd_busy = True
+        if manual:
+            self._upd_set_stat(tr("set.updChecking"), fg=C.TEXT2)
+            if self._upd_dl_btn is not None and App._alive(self._upd_dl_btn):
+                self._upd_dl_btn.set_enabled(False)
+        old_ver = APP_VERSION
+
+        def work():
+            try:
+                st = launcher_update_state(old_ver)
+            except Exception:
+                st = {"state": "unknown", "latest": None, "local": old_ver, "release": None}
+            self._ui(self._on_launcher_update, st, manual)
+
+        threading.Thread(target=work, daemon=True, name="launcher-update-check").start()
+
+    def _on_launcher_update(self, st, manual=False):
+        self._lupd_busy = False
+        if self.stop.is_set():
+            return
+        if st.get("local") != APP_VERSION:
+            # 启动检查期间已升过版（理论上不会发生），作废
+            return
+        self._lupd = st
+        self._lupd_at = time.time()
+        if manual and str(self.settings.get("skip_version") or "") == str(st.get("latest") or ""):
+            # 手动检查仍要报出来（用户明确点的「检查更新」）——状态行显示，顶栏不打扰；
+            # 若用户再点一次「检查更新」，把 skip 清掉让顶栏也重新出来
+            if getattr(self, "_lupd_skip_reset", False):
+                self.settings["skip_version"] = ""
+                self._upd_queue_save({"skip_version": ""}, delay=0.3)
+            self._lupd_skip_reset = True
+        else:
+            self._lupd_skip_reset = False
+        # 之前忽略过的版本又出新版：skip_version 自然失配，提示重新出现
+        self._upd_refresh_btn()
+        self._upd_set_stat_from_state(st)
+        self._upd_dlg_sync(st)
+        if manual and st.get("state") == "unknown":
+            self._toast(tr("set.updFail"), 2600, kind="err")
+        elif manual and st.get("state") == "latest":
+            self._toast(tr("set.updLatest"), 2200)
+        elif manual and st.get("state") == "outdated":
+            self._toast(tr("set.updAvail", v=st.get("latest"), cur=st.get("local") or "–"), 2600)
+
+    def _upd_set_stat(self, text, fg=None):
+        """设置页「启动器更新」卡里的状态文字（页未建 / 已重建时控件引用会失效）。"""
+        lb = getattr(self, "_upd_stat", None)
+        if lb is not None and App._alive(lb):
+            try:
+                lb.configure(text=text, fg=(fg or C.TEXT2))
+            except Exception:
+                pass
+
+    def _upd_set_stat_from_state(self, st):
+        """把检查结果写进设置页状态行 + 「下载并更新」按钮。"""
+        if st.get("state") == "latest":
+            self._upd_set_stat(tr("set.updLatest"), fg=C.GREEN_T)
+        elif st.get("state") == "outdated":
+            _txt = tr("set.updAvail", v=st.get("latest"), cur=st.get("local") or "–")
+            if (not getattr(self, "_lupd_skip_reset", False)
+                    and str(self.settings.get("skip_version") or "") == str(st.get("latest") or "")):
+                _txt += "  ·  " + tr("set.updSkipped")
+            self._upd_set_stat(_txt, fg=C.BLUE_T)
+        elif st.get("state") == "unknown" and st.get("local"):
+            self._upd_set_stat(tr("set.updFail"), fg=C.ORANGE_T)
+        self._upd_sync_dl_btn()
+
+    def _upd_sync_dl_btn(self):
+        """设置页「启动器更新」卡里的按钮行跟随状态：
+        有新版且已下载 → （frozen）「重启更新」/（源码）「打开发布页」；
+        有新版且未下载 → 「下载并更新」；否则隐藏。"""
+        box = getattr(self, "_upd_btn_box", None)
+        if box is None or not App._alive(box):
+            return
+        st = self._lupd or {}
+        dl = self._upd_dl or {}
+        outdated = st.get("state") == "outdated" and bool(st.get("latest"))
+        ready = outdated and self._upd_ready_now()
+        want = ("none", "")
+        if outdated:
+            if ready and _is_frozen():
+                want = ("restart", tr("set.updRestartNow"))
+            elif ready:
+                want = ("page", tr("set.updPage") + "  ↗")
+            elif not dl.get("run"):
+                want = ("dl", tr("set.updDl"))
+        # 用「想要的按钮」做键：同一组按钮只建一次，不反复销毁重建
+        if getattr(self, "_upd_btn_key", None) == want:
+            return
+        self._upd_btn_key = want
+        try:
+            for w in list(box.winfo_children()):
+                w.destroy()
+            if want[0] == "restart":
+                self.btn(box, want[1], self._upd_restart_now, "primary").pack(side="left")
+            elif want[0] == "page":
+                self.btn(box, want[1], self._upd_open_release, "secondary").pack(side="left")
+            elif want[0] == "dl":
+                self.btn(box, want[1], lambda: self._upd_start_download(mode="set"),
+                         "primary").pack(side="left")
+        except Exception:
+            pass
+
+    # ---------- 更新对话框 ----------
+    def _upd_open_dialog(self):
+        """顶栏更新胶囊 / 设置页「查看更新」：打开非模态更新对话框。"""
+        st = self._lupd
+        if not st or st.get("state") != "outdated" or not st.get("latest"):
+            return
+        top = getattr(self, "_upd_dlg", None)
+        if top is not None and App._alive(top):
+            try:
+                top.deiconify()
+                top.lift()
+                top.focus_force()
+            except Exception:
+                pass
+            return
+        self._upd_tip_hide()
+        rel = st.get("release") or {}
+        title = tr("upd.title") + "  ·  " + str(st.get("latest") or "")
+        top = tk.Toplevel(self.root)
+        top.withdraw()
+        top.title(title)
+        top.transient(self.root)
+        top.resizable(False, False)
+        top.configure(bg=C.BG)
+        self._upd_dlg = top
+
+        # 宽度：跟着主窗口走但不超过 560 逻辑像素
+        try:
+            rw = self.root.winfo_width() / S
+            w = int(max(420, min(560, rw - 40)))
+        except Exception:
+            w = 520
+        pad = P(G.S4)
+        inner_w = P(w) - 2 * pad
+        f_title = F(19, "bold")
+        f_sub = F(13)
+        f_sec = F(12, "bold")
+        f_body = F(13)
+        f_small = F(12)
+        f_dot = F(11)
+        _fm = {}
+        try:
+            _fm["h"] = tkfont.Font(font=F(13, "bold")).metrics("linespace")
+        except Exception:
+            _fm["h"] = int(P(18))
+
+        # 顶：标题 + 说明（当前 → 最新，发布日期）
+        hd = tk.Frame(top, bg=C.BG)
+        hd.pack(fill="x", padx=pad, pady=(pad, P(G.S3)))
+        tk.Label(hd, text=tr("upd.title") + "  " + str(st.get("latest") or ""), bg=C.BG,
+                 fg=C.TEXT, font=f_title, anchor="w").pack(fill="x")
+        pub = rel.get("published") or ""
+        date_txt = ""
+        if pub:
+            try:
+                # 2026-01-01T12:00:00Z → 2026-01-01
+                date_txt = str(pub)[:10]
+            except Exception:
+                date_txt = ""
+        cur = st.get("local") or APP_VERSION
+        if date_txt:
+            sub_txt = tr("upd.sub", cur=cur, new=st.get("latest"), date=date_txt)
+        else:
+            sub_txt = tr("upd.subNoDate", cur=cur, new=st.get("latest"))
+        tk.Label(hd, text=sub_txt, bg=C.BG, fg=C.TEXT2, font=f_sub, anchor="w",
+                 wraplength=inner_w).pack(fill="x", pady=(P(4), 0))
+
+        card = RCard(top, pad=P(G.S4))
+        card.pack(fill="x", padx=pad, pady=(0, P(G.S3)))
+        # ---- 更新内容
+        tk.Label(card.inner, text=tr("upd.notes"), bg=C.CARD, fg=C.TEXT3, font=f_sec,
+                 anchor="w").pack(fill="x", pady=(0, P(6)))
+        body = str(rel.get("body") or "").strip()
+        # 取前 14 行 / 1400 字，避免一版说明很长把对话框撑爆；完整内容给发布页
+        if body:
+            lines = body.splitlines()
+            show_lines = lines[:14]
+            if len(lines) > 14:
+                show_lines.append("…")
+            body_txt = "\n".join(show_lines)[:1400]
+        else:
+            body_txt = "—"
+        # 宽度给个估算值：width=1 时 count("displaylines") 会把每一行折成 1 字宽 → 行数爆炸
+        try:
+            _inner_px = max(200, inner_w - P(G.S4) * 2)
+            _cw = max(20, int(_inner_px / S / 11))
+        except Exception:
+            _cw = 60
+        nb = tk.Text(card.inner, bg=C.CARD, fg=C.TEXT, font=f_body, relief="flat", bd=0,
+                     highlightthickness=0, wrap="word", width=_cw, cursor="arrow",
+                     state="normal", spacing1=1, spacing3=3, padx=2, pady=2, height=1)
+        nb.insert("1.0", body_txt)
+        _color_notes(nb, body_txt)
+        nb.pack(fill="both", expand=False)
+        # 对话框此时还没显示（withdraw 状态），update_idletasks 不等布局：先映射再量，
+        # 否则 Text 尺寸还是 1×1，count("displaylines") 按 1 字宽折行算出 138 行这种离谱值。
+        try:
+            top.deiconify()
+            top.update()          # 全量 update（不是 idletasks）才会真正映射并完成布局
+        except Exception:
+            pass
+        nb.update_idletasks()
+        try:
+            c = nb.count("1.0", "end-1c", "displaylines")
+            vis = int(c[0]) if c else 0
+        except Exception:
+            vis = 0
+        if vis <= 0:
+            # 老 Tk 没有 displaylines：滚到底看末尾 y 坐标估算；都没有就按行数兜底
+            try:
+                nb.see("end")
+                nb.update_idletasks()
+                di = nb.dlineinfo("end-2c")
+                vis = (int(di[1] / max(1, _fm["h"])) + 1) if di else (body_txt.count("\n") + 1)
+            except Exception:
+                vis = body_txt.count("\n") + 1
+        vis = max(1, vis)
+        clipped = vis > 14
+        rows = max(3, min(14, vis))
+        nb.configure(height=rows, state="disabled")
+        if clipped:
+            tk.Label(card.inner, text=tr("upd.notesMore"), bg=C.CARD, fg=C.TEXT3,
+                     font=F(11), anchor="w").pack(fill="x", pady=(P(4), 0))
+
+        # ---- 体积
+        assets = rel.get("assets") or []
+        asset_name = launcher_pick_asset(assets) or LAUNCHER_EXE_ASSET
+        exe_url = launcher_asset_url(st.get("latest"), asset_name, assets)
+        size = 0
+        for a in assets:
+            if (a.get("name") or "").lower() == asset_name.lower():
+                size = int(a.get("size") or 0)
+                break
+        sz_txt = (tr("upd.sizeFmt", mb="%.1f" % (size / 1048576.0)) if size else tr("upd.sizeUnk"))
+        row = tk.Frame(top, bg=C.BG)
+        row.pack(fill="x", padx=pad, pady=(0, P(G.S3)))
+        tk.Label(row, text=tr("upd.size"), bg=C.BG, fg=C.TEXT3, font=f_small).pack(side="left")
+        tk.Label(row, text=sz_txt, bg=C.BG, fg=C.TEXT2, font=f_small).pack(side="right")
+        tk.Label(row, text=tr("upd.size"), bg=C.BG, fg=C.TEXT3, font=f_small)
+
+        # ---- 状态 / 提示行
+        msg = tk.Label(top, text="", bg=C.BG, fg=C.TEXT2, font=f_small, anchor="w",
+                       justify="left", wraplength=inner_w)
+        msg.pack(fill="x", padx=pad, pady=(0, P(G.S2)))
+        self._upd_dlg_msg = msg
+
+        # ---- 按钮行
+        brow = tk.Frame(top, bg=C.BG)
+        brow.pack(fill="x", padx=pad, pady=(0, pad))
+        state = {"dl_btn": None}
+        b_dl = Btn(brow, tr("upd.dl"), lambda: self._upd_start_download(), kind="primary")
+        b_later = Btn(brow, tr("upd.later"), self._upd_close_dialog, kind="secondary")
+        b_skip = Btn(brow, tr("top.updDismiss"), lambda: self._upd_dismiss(), kind="plain")
+        for w_ in (b_skip, b_later, b_dl):
+            w_.pack(side="right", padx=(P(G.S2), 0))
+        self._upd_dlg_btn = b_dl
+        self._upd_dlg_later = b_later
+        self._upd_dlg_skip = b_skip
+
+        top.protocol("WM_DELETE_WINDOW", self._upd_close_dialog)
+        top.bind("<Escape>", lambda _e: self._upd_close_dialog())
+
+        # 居中显示
+        try:
+            self.root.update_idletasks()
+            top.update_idletasks()
+            wpx, hpx = top.winfo_reqwidth(), top.winfo_reqheight()
+            rx, ry = self.root.winfo_rootx(), self.root.winfo_rooty()
+            rw_, rh_ = self.root.winfo_width(), self.root.winfo_height()
+            x = rx + max(0, (rw_ - wpx) // 2)
+            y = ry + max(0, (rh_ - hpx) // 2)
+            top.geometry("+%d+%d" % (x, y))
+        except Exception:
+            pass
+        top.deiconify()
+        top.lift()
+        try:
+            top.focus_force()
+        except Exception:
+            pass
+        self._upd_dlg_sync(self._lupd)
+
+    def _upd_dlg_sync(self, st=None):
+        """把「下载进度 / 已下载可重启 / 源码模式」写进更新对话框。"""
+        top = getattr(self, "_upd_dlg", None)
+        if top is None or not App._alive(top):
+            return
+        st = st or self._lupd or {}
+        dl = self._upd_dl or {}
+        msg = getattr(self, "_upd_dlg_msg", None)
+        b_dl = getattr(self, "_upd_dlg_btn", None)
+        b_later = getattr(self, "_upd_dlg_later", None)
+        b_skip = getattr(self, "_upd_dlg_skip", None)
+        frozen = _is_frozen()
+        if dl.get("run"):
+            if App._alive(msg):
+                msg.configure(text=tr("upd.dling", p=int(dl.get("pct") or 0)), fg=C.GREEN_T)
+            if App._alive(b_dl):
+                b_dl.set_enabled(False)
+                b_dl.set_text(tr("upd.dling", p=int(dl.get("pct") or 0)))
+            return
+        if dl.get("err"):
+            if App._alive(msg):
+                msg.configure(text=tr("upd.dlFail", e=dl.get("err")), fg=C.RED_T)
+            if App._alive(b_dl):
+                b_dl.set_enabled(True)
+                b_dl.set_text(tr("upd.dl"))
+                b_dl.cmd = lambda: self._upd_start_download()
+            return
+        if dl.get("new_exe") and os.path.isfile(str(dl.get("new_exe"))) and dl.get("ver") == st.get("latest"):
+            if frozen:
+                if App._alive(msg):
+                    msg.configure(text="", fg=C.TEXT2)
+                if App._alive(b_dl):
+                    b_dl.set_text(tr("upd.restart"))
+                    b_dl.cmd = self._upd_restart_now
+                    b_dl.set_enabled(True)
+            else:
+                if App._alive(msg):
+                    msg.configure(text=tr("upd.psInBoxSrc", p=dl.get("new_exe")), fg=C.ORANGE_T)
+                if App._alive(b_dl):
+                    b_dl.set_text(tr("set.updPage") + "  ↗")
+                    b_dl.cmd = self._upd_open_release
+            if App._alive(b_skip):
+                b_skip.pack_forget()
+            return
+        if self._upd_pending_ok() and st.get("state") == "outdated":
+            # 上一轮已下好（重启后可直接替换）
+            if frozen:
+                if App._alive(msg):
+                    msg.configure(text="", fg=C.TEXT2)
+                if App._alive(b_dl):
+                    b_dl.set_text(tr("upd.restart"))
+                    b_dl.cmd = self._upd_restart_now
+                    b_dl.set_enabled(True)
+            else:
+                if App._alive(msg):
+                    msg.configure(text=tr("upd.psInBoxSrc", p=self.settings.get("pending_update")), fg=C.ORANGE_T)
+                if App._alive(b_dl):
+                    b_dl.set_text(tr("set.updPage") + "  ↗")
+                    b_dl.cmd = self._upd_open_release
+            return
+        # 初始状态：可以下载（源码模式下也能下，只是不能自动替换，见 _on_upd_done）
+        if App._alive(msg):
+            if frozen:
+                msg.configure(text="", fg=C.TEXT2)
+            else:
+                msg.configure(text=tr("upd.psInBoxSrc") + " " + str(LAUNCHER_RELEASES_PAGE),
+                              fg=C.ORANGE_T)
+        if App._alive(b_dl):
+            b_dl.set_text(tr("upd.dl"))
+            b_dl.cmd = lambda: self._upd_start_download(mode="dialog")
+            b_dl.set_enabled(True)
+
+    def _upd_open_release(self):
+        """打开发布页（源码模式 / 无可用资产时手动下载）。"""
+        rel = (self._lupd or {}).get("release") or {}
+        url = rel.get("url") or LAUNCHER_RELEASES_PAGE
+        try:
+            webbrowser.open(url)
+        except Exception:
+            pass
+
+    def _upd_close_dialog(self):
+        top = getattr(self, "_upd_dlg", None)
+        self._upd_dlg = None
+        if top is not None:
+            try:
+                top.destroy()
+            except Exception:
+                pass
+        # 关掉对话框后，下载仍在后台跑；顶栏胶囊继续显示进度
+        self._upd_refresh_btn()
+
+    def _upd_dismiss(self):
+        """忽略此版本：写 skip_version 并隐藏顶栏提示（设置页仍可手动检查到）。"""
+        st = self._lupd or {}
+        v = st.get("latest") or ""
+        if v:
+            self.settings["skip_version"] = v
+            self._upd_queue_save({"skip_version": v}, delay=0.3)
+        self._upd_close_dialog()
+        self._upd_refresh_btn()
+        self._toast(tr("top.updDismiss") + "  " + str(v), 2000)
+
+    # ---------- 下载与重启 ----------
+    def _upd_dest_dir(self):
+        if _is_frozen():
+            try:
+                return os.path.dirname(os.path.abspath(sys.executable))
+            except Exception:
+                pass
+        try:
+            import tempfile
+            d = os.path.join(tempfile.gettempdir(), "basalt-update")
+            os.makedirs(d, exist_ok=True)
+            return d
+        except Exception:
+            return ""
+
+    def _upd_start_download(self, mode="auto"):
+        """后台下载新版 exe 到程序目录（校验 MZ 头/体积），完成后提示重启。"""
+        st = self._lupd or {}
+        if st.get("state") != "outdated" or not st.get("latest"):
+            return
+        dl = self._upd_dl or {}
+        if dl.get("run"):
+            return
+        ver = st.get("latest")
+        rel = st.get("release") or {}
+        assets = rel.get("assets") or []
+        url = launcher_asset_url(ver, launcher_pick_asset(assets) or LAUNCHER_EXE_ASSET, assets)
+        if not url:
+            self._upd_set_stat(tr("upd.noAsset"), fg=C.ORANGE_T)
+            return
+        dest_dir = self._upd_dest_dir()
+        if not dest_dir:
+            self._upd_set_stat(tr("upd.dlFail", e="no destination"), fg=C.RED_T)
+            return
+        self._upd_dl = {"ver": ver, "pct": 0, "new_exe": None, "err": None, "run": True}
+        self._upd_refresh_btn()
+        self._upd_set_stat(tr("set.updDlBusy", p=0), fg=C.TEXT2)
+        self._upd_dlg_sync(st)
+        self._upd_sync_dl_btn()
+
+        def prog(done, total, rate):
+            pct = int(done * 100 / total) if total else 0
+            pct = max(0, min(100, pct))
+            cur = self._upd_dl or {}
+            if cur.get("ver") == ver and not cur.get("err"):
+                cur["pct"] = pct
+                # 进度回调每 64KB 一次（平均 20 次/秒）：限频到 ~6 次/秒再投递 UI，
+                # 每次都是 0 或 100 也照发（状态切换要用）
+                now = time.time()
+                if pct in (0, 100) or now - cur.get("t_ui", 0.0) >= 0.15:
+                    cur["t_ui"] = now
+                    self._ui(self._on_upd_progress, ver, pct)
+
+        _sz = 0
+        for a in assets:
+            if (a.get("name") or "").lower() == str(launcher_pick_asset(assets) or LAUNCHER_EXE_ASSET).lower():
+                _sz = int(a.get("size") or 0)
+                break
+
+        def work():
+            try:
+                ok, path, err = launcher_download_and_install(url, dest_dir, progress=prog,
+                                                             size_hint=_sz)
+            except Exception as e:
+                ok, path, err = False, None, str(e)
+            self._ui(self._on_upd_done, ver, ok, path, err)
+
+        threading.Thread(target=work, daemon=True, name="launcher-update-download").start()
+
+    def _on_upd_progress(self, ver, pct):
+        cur = self._upd_dl or {}
+        if cur.get("ver") != ver or not cur.get("run"):
+            return
+        self._upd_refresh_btn()
+        self._upd_set_stat(tr("set.updDlBusy", p=pct), fg=C.TEXT2)
+        self._upd_dlg_sync(self._lupd)
+
+    def _on_upd_done(self, ver, ok, path, err):
+        cur = self._upd_dl or {}
+        if cur.get("ver") != ver:
+            return
+        cur["run"] = False
+        if not ok:
+            cur["err"] = err or "failed"
+            self._upd_refresh_btn()
+            self._upd_set_stat(tr("set.updDlFail", e=cur["err"]), fg=C.RED_T)
+            self._upd_dlg_sync(self._lupd)
+            self._upd_sync_dl_btn()
+            return
+        cur["new_exe"] = path
+        cur["pct"] = 100
+        if _is_frozen():
+            # 记进配置：就算用户不立刻重启、选了退出，下次启动还能接着重启更新
+            self.settings["pending_update"] = path
+            self.settings["pending_version"] = ver
+            self._upd_queue_save({"pending_update": path, "pending_version": ver}, delay=1.0)
+        self._upd_refresh_btn()
+        self._upd_set_stat(tr("set.updReady", v=ver), fg=C.GREEN_T)
+        self._upd_dlg_sync(self._lupd)
+        self._upd_sync_dl_btn()
+        if not _is_frozen():
+            self._toast(tr("set.updRestartSrc", p=path), 3600)
+        else:
+            self._toast(tr("set.updReady", v=ver), 2600)
+
+    def _upd_restart_now(self):
+        """「立即重启并更新」：拉起更新脚本（等本进程退出→换文件→重启），然后退出。
+
+        注意：重启用的是 _do_close("exit") —— 会停掉本程序拉起的引擎；
+        外部引擎（非本程序启动）不受影响。
+        """
+        if not _is_frozen():
+            p = (self._upd_dl or {}).get("new_exe") or self.settings.get("pending_update") or ""
+            self._toast(tr("set.updRestartSrc", p=p), 3600)
+            return
+        new_exe = (self._upd_dl or {}).get("new_exe") or ""
+        if not new_exe or not os.path.isfile(new_exe):
+            self._toast(tr("upd.dlFail", e="missing file"), 2600, kind="err")
+            return
+        ver = (self._upd_dl or {}).get("ver") or (self._lupd or {}).get("latest") or ""
+        if ver and self.settings.get("pending_version") != ver:
+            self.settings["pending_update"] = new_exe
+            self.settings["pending_version"] = ver
+            self._upd_queue_save({"pending_update": new_exe, "pending_version": ver}, delay=1.0)
+        self._upd_flush_save()
+        self._upd_relaunching = True
+        try:
+            cmd = launcher_self_update_cmd(new_exe, os.path.abspath(sys.executable), os.getpid())
+            kw = {}
+            try:
+                # 隐藏窗口，但不 detach：更新脚本必须和本进程同处一个进程组，
+                # 这样资源管理器 / taskkill 结束时它也会跟着收掉（不会僵在后台）。
+                kw["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            except Exception:
+                pass
+            subprocess.Popen(cmd, close_fds=True, **kw)
+        except Exception as e:
+            self._upd_relaunching = False
+            self._upd_restart_err = traceback.format_exc()
+            self._toast(tr("upd.restartFail", e=e), 3200, kind="err")
+            self._upd_set_stat(tr("upd.restartFail", e=e), fg=C.RED_T)
+            self._upd_dlg_sync(self._lupd)
+            return
+        # 立即收尾退出：等本进程结束后，PowerShell 会把 exe 换掉并重新打开
+        self._upd_close_dialog()
+        self._do_close("exit")
 
     def show(self, key, sub=None):
         """切到某个页面。key 可以是主键（9 个入口）或逻辑页键（13 个单元）。
@@ -8477,6 +9622,7 @@ class App:
             self._models_draw()
         try:
             if hasattr(self, "eng_models_box"):
+                self.eng_scan_models()
                 self.eng_refresh(collect=False)
         except Exception:
             pass
@@ -10768,6 +11914,7 @@ class App:
                 pass
         try:
             if hasattr(self, "eng_refresh"):
+                self.eng_scan_models()
                 self.eng_refresh(collect=False)
         except Exception:
             pass
@@ -12014,8 +13161,12 @@ class App:
                  fg=C.TEXT3, font=F(11), anchor="w").pack(fill="x", pady=(P(G.S2), 0))
         self._sav_recalc()
 
-        # 4) 接入指南
-        s4 = section(tr("svc.connect"))
+        # 4) 接入指南 —— 全应用唯一处理「引擎地址 + API key」的地方
+        #    （设置页原先那张只读的「连接」卡已删，顶栏漏斗按钮只是跳到这页）。
+        #    这里能改地址、能设密钥、能测连接，还给出局域网接入地址与提示。
+        self.svc_connect_box = s4 = section(tr("svc.connect"))
+        tk.Label(s4, text=tr("svc.endpoints"), bg=C.CARD, fg=C.TEXT2, font=F(12),
+                 anchor="w").pack(fill="x", pady=(0, P(G.S1)))
         self.svc_urls = {}
         for name, path in (("OpenAI", "/v1"), ("Anthropic", "/v1/messages"),
                            ("Responses", "/v1/responses")):
@@ -12028,12 +13179,73 @@ class App:
             self.btn(r, tr("svc.copy"),
                      lambda p=path: self._copy(self.up.base + p), "plain").pack(side="right")
             self.svc_urls[name] = val
-        keyrow = tk.Frame(s4, bg=C.CARD)
-        keyrow.pack(fill="x", pady=(P(G.S2), 0))
-        tk.Label(keyrow, text="API key", bg=C.CARD, fg=C.TEXT2, font=F(13), width=11,
+
+        # 引擎地址（可改）+ 测试连接
+        arow = tk.Frame(s4, bg=C.CARD)
+        arow.pack(fill="x", pady=(P(G.S2), 0))
+        tk.Label(arow, text=tr("svc.engineAddr"), bg=C.CARD, fg=C.TEXT2, font=F(13), width=11,
                  anchor="w").pack(side="left")
-        self.svc_key = tk.Label(keyrow, text="–", bg=C.CARD, fg=C.TEXT, font=F(13), anchor="w")
-        self.svc_key.pack(side="left")
+        self._svc_url_var = tk.StringVar(value=(self.up.base or "http://127.0.0.1:8080"))
+        self.svc_url_entry = ttk.Entry(arow, textvariable=self._svc_url_var, style="Svc.TEntry",
+                                       font=F(13, mono=True))
+        self.svc_url_entry.pack(side="left", fill="x", expand=True, padx=(P(G.S1), 0))
+        self.btn(arow, tr("svc.keyTest"), self._svc_key_test, "plain").pack(side="right",
+                                                                             padx=(P(G.S2), 0))
+
+        # API key：可编辑（默认掩码，可点「显示」看/复制 —— 英文长标签曾把输入框挤到
+        # 只剩 ~450px，标签改短 + 不固定 width，输入框自适应剩余宽度）
+        krow = tk.Frame(s4, bg=C.CARD)
+        krow.pack(fill="x", pady=(P(G.S2), 0))
+        tk.Label(krow, text=tr("svc.keyEditable"), bg=C.CARD, fg=C.TEXT2, font=F(13),
+                 anchor="w").pack(side="left")
+        self._svc_key_var = tk.StringVar(value=getattr(self.up, "key", "") or "")
+        self.svc_key_entry = ttk.Entry(krow, textvariable=self._svc_key_var, style="Svc.TEntry",
+                                       font=F(13, mono=True), show="•")
+        self.svc_key_entry.pack(side="left", fill="x", expand=True, padx=(P(G.S1), 0))
+        self._svc_key_show = tk.BooleanVar(value=False)
+        self.svc_key_eye = tk.Checkbutton(
+            krow, text=tr("svc.keyShow"), variable=self._svc_key_show, bg=C.CARD, fg=C.TEXT2,
+            activebackground=C.CARD, activeforeground=C.TEXT, selectcolor=C.CARD,
+            font=F(11), bd=0, highlightthickness=0, cursor="hand2",
+            command=self._svc_toggle_key)
+        self.svc_key_eye.pack(side="left", padx=(P(G.S1), 0))
+        self.btn(krow, tr("svc.keySave"), self._svc_key_save, "primary").pack(side="left",
+                                                                               padx=(P(G.S1), 0))
+        self.btn(krow, tr("svc.keyClear"), self._svc_key_clear, "plain").pack(side="left",
+                                                                               padx=(P(G.S1), 0))
+        self.svc_key_msg = tk.Label(s4, text="", bg=C.CARD, fg=C.TEXT3, font=F(12), anchor="w",
+                                    justify="left", wraplength=P(820))
+        self.svc_key_msg.pack(fill="x", pady=(P(G.S1), 0))
+
+        # 局域网接入
+        lbox = tk.Frame(s4, bg=C.CARD)
+        lbox.pack(fill="x", pady=(P(G.S3), 0))
+        tk.Label(lbox, text=tr("svc.lanTitle"), bg=C.CARD, fg=C.TEXT, font=F(14, "bold"),
+                 anchor="w").pack(fill="x", pady=(0, P(G.S1)))
+        self._svc_lan_ip = self._lan_ip()
+        _port = self._port_of(self.up.base)
+        if self._svc_lan_ip:
+            lr = tk.Frame(lbox, bg=C.CARD)
+            lr.pack(fill="x", pady=(0, P(G.S1)))
+            tk.Label(lr, text=tr("svc.lanUrl"), bg=C.CARD, fg=C.TEXT2, font=F(12), width=11,
+                     anchor="w").pack(side="left")
+            self.svc_lan_lbl = tk.Label(lr, text=f"http://{self._svc_lan_ip}:{_port}",
+                                        bg=C.CARD, fg=C.INDIGO_T, font=F(13, "bold", mono=True),
+                                        anchor="w")
+            self.svc_lan_lbl.pack(side="left", fill="x", expand=True)
+            self.btn(lr, tr("svc.copy"),
+                     lambda: self._copy(self.svc_lan_lbl.cget("text")),
+                     "plain").pack(side="right")
+            tk.Label(lbox, text=tr("svc.lanNote", ip=self._svc_lan_ip, port=_port), bg=C.CARD,
+                     fg=C.TEXT2, font=F(12), anchor="w", justify="left",
+                     wraplength=P(820)).pack(fill="x", pady=(0, P(G.S1)))
+        else:
+            tk.Label(lbox, text=tr("svc.lanNoIp"), bg=C.CARD, fg=C.TEXT2, font=F(12),
+                     anchor="w").pack(fill="x", pady=(0, P(G.S1)))
+        for _k in ("svc.lanWin", "svc.lanKeyNote", "svc.lanWarn", "svc.engineIf"):
+            tk.Label(lbox, text=tr(_k, port=_port), bg=C.CARD, fg=C.TEXT3, font=F(11),
+                     anchor="w", justify="left", wraplength=P(820)).pack(fill="x", pady=(P(1), 0))
+
         self.svc_curl = tk.Label(s4, text="", bg=C.CARD, fg=C.TEXT3, font=F(12, mono=True),
                                  anchor="w", justify="left", wraplength=P(820))
         self.svc_curl.pack(fill="x", pady=(P(G.S2), 0))
@@ -12058,6 +13270,109 @@ class App:
             self.stline.configure(text=tr("svc.copied") + " · " + text)
         except Exception:
             pass
+
+    # ---------- 服务页：引擎地址 / API key / 局域网 ----------
+    def _svc_toggle_key(self):
+        try:
+            self.svc_key_entry.configure(show="" if self._svc_key_show.get() else "•")
+        except Exception:
+            pass
+
+    def _svc_key_save(self):
+        """保存服务页里填的地址 + 密钥：改 self.up、写配置、重建地址行。
+
+        本机引擎是把密钥放进启动命令的（engine_argv 的 --api-key），运行中的
+        引擎不会被改到 —— 所以说清楚要重启引擎才生效；客户端模式下一次请求就生效。
+        """
+        if not hasattr(self, "svc_key_entry"):
+            return
+        try:
+            url = (self._svc_url_var.get() or "").strip().rstrip("/")
+            key = (self._svc_key_var.get() or "").strip()
+            if not url.startswith(("http://", "https://")):
+                url = "http://" + url
+            old = (self.up.base or "").rstrip("/")
+            if not url:
+                self.svc_key_msg.configure(text=tr("svc.keyUrlBad"), fg=C.RED)
+                return
+            if not key:
+                self.svc_key_msg.configure(text=tr("svc.keyEmpty"), fg=C.RED)
+                return
+            same_url = (url == old)
+            self._save({"upstream": url, "api_key": key})
+            if same_url:
+                # 只换了密钥：不必清掉连接状态，换掉 Upstream 对象即可
+                self.up = Upstream(url, key)
+                self.settings["upstream"] = url
+                self.settings["api_key"] = key
+                self._svc_refresh()
+                self.svc_key_msg.configure(
+                    text=(tr("svc.keySavedLocal") if self.local else tr("svc.keySavedClient")),
+                    fg=C.GREEN_T)
+                self._toast(tr("svc.keySaved"), 2400)
+                return
+            # 地址变了：重算本机 / 客户端身份、必要时重建导航。
+            # 注意 apply_upstream 可能在身份变化时 build() 重建整棵树，
+            # 这里的 self.svc_key_msg 等控件会失效，所以写提示放在它之后重新取。
+            self.apply_upstream(url, key)
+            try:
+                msg = getattr(self, "svc_key_msg", None)
+                if msg is not None and msg.winfo_exists():
+                    msg.configure(text=tr("svc.keySavedAddr"), fg=C.GREEN_T)
+            except Exception:
+                pass
+        except Exception as e:
+            self.svc_key_msg.configure(text=str(e), fg=C.RED)
+
+    def _svc_key_clear(self):
+        if not hasattr(self, "svc_key_entry"):
+            return
+        # 清空密钥：只清配置 + 内存；运行中的引擎仍带旧 --api-key 直到重启
+        self._svc_key_var.set("")
+        self._save({"api_key": ""})
+        self.up = Upstream(self.up.base, "")
+        self.settings["api_key"] = ""
+        self._svc_refresh()
+        self.svc_key_msg.configure(
+            text=(tr("svc.keyClearedLocal") if self.local else tr("svc.keyClearedClient")),
+            fg=C.TEXT3)
+
+    def _svc_key_test(self):
+        if not hasattr(self, "svc_key_entry"):
+            return
+        try:
+            url = (self._svc_url_var.get() or "").strip().rstrip("/")
+            key = (self._svc_key_var.get() or "").strip()
+            if not url.startswith(("http://", "https://")):
+                url = "http://" + url
+        except Exception:
+            return
+        self.svc_key_msg.configure(text=tr("svc.keyTesting"), fg=C.TEXT3)
+
+        def work():
+            ok, detail = False, ""
+            try:
+                up = Upstream(url, key)
+                d = up.get_json("/v1/models", timeout=6)
+                ok = isinstance(d, dict)
+            except urllib.error.HTTPError as e:
+                detail = "HTTP %d" % e.code + (" · " + tr("conn.badKey") if e.code in (401, 403) else "")
+            except Exception as e:
+                detail = str(e)
+
+            def done():
+                if not hasattr(self, "svc_key_msg"):
+                    return
+                try:
+                    self.svc_key_msg.configure(
+                        text=(tr("svc.keyTestOk") if ok else tr("svc.keyTestFail", e=detail)),
+                        fg=(C.GREEN_T if ok else C.RED))
+                except Exception:
+                    pass
+
+            self._ui(done)
+
+        threading.Thread(target=work, daemon=True).start()
 
     def _svc_has_any(self):
         """启动器是否记录过任何请求（不限今天）。用来区分"今天还没有请求"
@@ -12245,15 +13560,22 @@ class App:
                 self.svc_today_note.configure(
                     text=tr("svc.noDataHint") if not self._svc_has_any() else tr("svc.noData"))
 
-        # 接入指南
+        # 接入指南（地址行 + 局域网地址随 self.up.base 变；密钥输入框不在这里覆盖，
+        # 免得用户敲到一半的输入被轮询刷掉）
         for name, path in (("OpenAI", "/v1"), ("Anthropic", "/v1/messages"),
                            ("Responses", "/v1/responses")):
             self.svc_urls[name].configure(text=self.up.base + path)
-        has_key = bool(self.settings.get("api_key")) or bool(hl.get("api_key"))
-        self.svc_key.configure(text=tr("svc.apiKeySet") if has_key else tr("svc.apiKeyUnset"))
+        _auth = ' -H "Authorization: Bearer $KEY"' if (getattr(self.up, "key", "") or "") else ""
         self.svc_curl.configure(
-            text=f"{tr('svc.example')}:  curl {self.up.base}/v1/chat/completions "
+            text=f"{tr('svc.example')}:  curl {self.up.base}/v1/chat/completions{_auth} "
                  f"-H 'Content-Type: application/json' -d '{{\"model\":\"{model}\",\"messages\":[{{\"role\":\"user\",\"content\":\"hi\"}}]}}'")
+        try:
+            # 引擎地址 / API key 的输入框是用户正在改的，不跟 self.up 同步
+            if hasattr(self, "svc_lan_lbl") and self._svc_lan_ip:
+                self.svc_lan_lbl.configure(
+                    text=f"http://{self._svc_lan_ip}:{self._port_of(self.up.base)}")
+        except Exception:
+            pass
 
         # 引擎进程
         state = tr("svc.st." + (self.engine_state if self.engine_state in
@@ -12501,18 +13823,59 @@ class App:
             return rel
         return os.path.normpath(os.path.join(self._cfg_base(), rel))
 
+    @staticmethod
+    def _lan_ip():
+        """本机局域网 IPv4（无则空串）。往 8.8.8.8 发一个 UDP 包只取路由出口地址，
+        不真的发包、不发 DNS。"""
+        try:
+            s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            try:
+                s.connect(("8.8.8.8", 80))
+                ip = s.getsockname()[0]
+            finally:
+                s.close()
+            if ip and not ip.startswith("127.") and ip != "0.0.0.0":
+                return ip
+        except Exception:
+            pass
+        try:
+            for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
+                ip = info[4][0]
+                if ip and not ip.startswith("127.") and not ip.startswith("169.254."):
+                    return ip
+        except Exception:
+            pass
+        return ""
+
+    @staticmethod
+    def _port_of(base, default=8080):
+        try:
+            from urllib.parse import urlsplit
+            p = urlsplit(base if "://" in (base or "") else "http://" + (base or ""))
+            return p.port or default
+        except Exception:
+            return default
+
     def eng_scan_models(self):
-        """扫描配置文件目录与 models/ 下的 .basalt 文件。"""
+        """扫描配置文件目录与 models/ 下的 .basalt 文件。
+
+        候选目录与模型页离线列表（_models_local_scan）是同一组：models_dir、
+        引擎配置所在目录、engine_cwd、引擎根目录及其 models/、配置目录的
+        models/。engine_dir 没探测到（刚装引擎 / 改了路径）时也要用配置目录
+        和 models_dir 扫，不能直接清空 —— 否则「权重文件」列表会和模型页对不上。
+        """
         files = []
         base = self.eng_engine_dir or ""
-        if not base:
-            self.eng_files = []
-            return
-        dirs = [base, os.path.join(base, "models")]
-        if self.models_dir:
-            dirs.insert(0, self.models_dir)
-        cfg_models = os.path.join(self._cfg_base(), "models")
-        dirs.append(cfg_models)
+        cfg_dir = os.path.dirname(self.eng_cfg_path) if getattr(self, "eng_cfg_path", "") else ""
+        cwd = self.engine_cwd or ""
+        dirs = []
+        for d in (self.models_dir, cfg_dir, cwd,
+                  base, os.path.join(base, "models") if base else "",
+                  os.path.join(cwd, "models") if cwd else "",
+                  os.path.join(cfg_dir, "models") if cfg_dir else "",
+                  self._cfg_base()):
+            if d:
+                dirs.append(d)
         # 同一块目录可能被写成两种样子（models_dir 用正斜杠、配置目录拼出来是
         # 反斜杠），按字符串去重会漏，同一个文件就在列表里出现两遍。
         uniq, _dk = [], set()
@@ -13083,6 +14446,13 @@ class App:
         # 第 6 张卡「引擎版本」已经能一键完成（扫描已装目录 + 安装最新版 +
         # 设为当前），不需要再走一遍问答式向导。
         self.btn(h1, tr("eng.refresh"), self.eng_refresh, "plain").pack(side="right")
+        # 服务页的地址 / 密钥编辑区：如果正在编辑中（切走再回来）保留未保存的输入
+        try:
+            if hasattr(self, "_svc_url_var"):
+                self._svc_url_var.set(self.up.base or "")
+                self._svc_key_var.set(getattr(self.up, "key", "") or "")
+        except Exception:
+            pass
 
         # 2) 配置文件
         s2, h2 = section(tr("eng.cfg"), tr("eng.cfgSub"))
@@ -14532,6 +15902,11 @@ class App:
             return
         if collect:
             self._eng_collect()
+        # 每次刷新都重扫磁盘：模型页（_models_local_scan）每次都读盘，引擎页却只
+        # 在开页 / 手动重载时扫过一次 —— 之后下载完的新模型、别处删掉的文件
+        # 都不会出现在「权重文件」里，两页就对不上。扫描只是 listdir + stat，
+        # 几十毫秒都不到；目录列表为空时 eng_scan_models 自己也什么都不做。
+        self.eng_scan_models()
         self._eng_refresh_status()
         # 配置
         if self.eng_cfg_path:
@@ -14946,7 +16321,9 @@ class App:
             used = path_key(fobj["path"]) in in_cfg
             stem = os.path.splitext(fobj["name"])[0].lower()
             is_loaded = bool(loaded_ids & {fobj["name"].lower(), stem})
-            tk.Label(row, text=fobj["rel"], bg=C.CARD, fg=C.TEXT, font=F(13, mono=True),
+            # 文件名用靛蓝加粗，与灰色的容量 / 说明拉开层次（普通黑字一眼扫过去
+            # 三个文件长得一模一样，分不出哪行是哪行）。
+            tk.Label(row, text=fobj["rel"], bg=C.CARD, fg=C.INDIGO_T, font=F(13, "bold", mono=True),
                      anchor="w").pack(side="left")
             tk.Label(row, text=gib(fobj["size"]), bg=C.CARD, fg=C.TEXT2, font=F(12),
                      anchor="w").pack(side="left", padx=(P(G.S2), 0))
@@ -15036,6 +16413,7 @@ class App:
                     init = self.models_dir or ""
         except Exception:
             init = self.models_dir or ""
+        from tkinter import filedialog          # 未发版: 原来漏了这行 import，点它直接 NameError
         path = filedialog.askopenfilename(
             title=tr("eng.modelFile"), initialdir=init or None,
             filetypes=[("Basalt model", "*.basalt"), (tr("eng.allFiles"), "*.*")])
@@ -15082,6 +16460,16 @@ class App:
         models.append({"alias": os.path.splitext(os.path.basename(rel))[0], "model": rel})
         self._eng_build_models()
         if self.eng_save(ask=True):
+            # 写完盘后模型页（离线列表 / 已在配置标记）也要同步，刷新里会重扫
+            self._models_dirty = True
+            self._models_sig = None
+            if hasattr(self, "models_box"):
+                try:
+                    self._models_local_scan(refresh_cfg=True)
+                    if self.tab == "models":
+                        self._models_draw()
+                except Exception:
+                    pass
             self.eng_refresh(collect=False)
 
     def eng_del_file(self, path, name):
@@ -17759,6 +19147,11 @@ class App:
             self._sync_scroll_page()
         except Exception:
             pass
+        try:
+            if self._upd_pending_at and time.time() >= self._upd_pending_at:
+                self._upd_flush_save()
+        except Exception:
+            pass
         got = False
         try:
             while True:
@@ -18474,24 +19867,16 @@ class App:
         _dd.pack(side="right")
 
         # ---------------- 连接 ----------------
+        # 连接设置只在「服务」页的接入指南里改（地址 / API key / 局域网）。
+        # 设置页原先这张只读卡片与顶栏「连接」对话框已删掉 —— 同一件事三处入口，
+        # 用户点名要「放到服务中」。这里只留一个指路的入口。
         s3 = section(tr("set.conn"), tr("set.connSub"))
-        r, ctl = row(s3, tr("set.upstream"), tr("set.upstreamHint"))
-        tk.Label(ctl, text=(self.settings.get("upstream") or "—"), bg=C.CARD, fg=C.TEXT2,
-                 font=F(12, mono=True), anchor="e").pack(side="right")
-        r, ctl = row(s3, tr("set.key"), tr("set.keyHint"))
-        k = (self.settings.get("api_key") or "")
-        shown = (k[:6] + "…" + k[-4:]) if len(k) > 12 else (k or "—")
-        tk.Label(ctl, text=shown, bg=C.CARD, fg=C.TEXT2, font=F(12, mono=True),
-                 anchor="e").pack(side="right")
         r, ctl = row(s3, tr("set.mode"), None)
         tk.Label(ctl, text=(tr("set.modeLocal") if self.local else tr("set.modeClient")),
                  bg=C.CARD, fg=C.TEXT2, font=F(12), anchor="e").pack(side="right")
-        # 二级入口：地址/密钥平时只读展示（免得每页都摆两个输入框），真要改
-        # 就开「连接」对话框 —— 与顶栏那颗按钮同一个窗口，不是第二套逻辑。
         rr = tk.Frame(s3, bg=C.CARD)
         rr.pack(fill="x")
-        self.btn(rr, tr("set.connEdit"),
-                 lambda: ConnectDialog(self.root, self), "secondary").pack(side="left")
+        self.btn(rr, tr("set.connGo"), self._goto_service, "secondary").pack(side="left")
 
         # ---------------- 引擎与守护 ----------------
         s4 = section(tr("set.engine"), tr("set.engineSub"))
@@ -18568,22 +19953,50 @@ class App:
         except Exception:
             _ecfg = None
         _cur_eng = ((_ecfg or {}).get("engine") or {}) if _ecfg else {}
-        _cur_model = {}
-        if _ecfg and _ecfg.get("models"):
-            _cur_model = _ecfg["models"][0]
+        _cur_models = (_ecfg or {}).get("models") or [] if _ecfg else []
+        _cur_model = _cur_models[0] if _cur_models else {}
+        _mname_cur = str(_cur_model.get("alias") or "").strip() or os.path.basename(
+            str(_cur_model.get("model") or "").strip()) or "—"
+        # 当前加载的模型若在配置里，以它为准（否则看第一个）
+        try:
+            _live_model = str(((self.M or {}).get("live") or {}).get("model") or "")
+            if _live_model:
+                for _cm in _cur_models:
+                    if isinstance(_cm, dict) and (_live_model.lower().find(
+                            str(_cm.get("alias") or "").lower()) >= 0):
+                        _cur_model = _cm
+                        _mname_cur = str(_cm.get("alias") or "").strip() or _mname_cur
+                        break
+        except Exception:
+            pass
+        # 一行一个参数，三列：参数名 | 当前值 | 推荐值。
+        # 旧版把当前值和推荐值挤在一行「当前 → 推荐」里，还带一个没有表头的
+        # 小字「推荐」，用户看不懂两边各是什么。这里两列各自有表头、颜色不同
+        # （当前值黑字，推荐值绿字加粗）。
+        _row = tk.Frame(s6, bg=C.CARD)
+        _row.pack(fill="x", pady=(0, P(G.S1)))
+        tk.Label(_row, text="", bg=C.CARD, fg=C.TEXT3, font=F(11)).pack(side="left", fill="x", expand=True)
+        # 右对齐的两列：先 推荐值，再 当前值（pack side=right 先放的在最右）
+        tk.Label(_row, text=tr("set.rec"), bg=C.CARD, fg=C.TEXT3, font=F(11),
+                 width=12, anchor="e").pack(side="right")
+        tk.Label(_row, text=tr("set.cur"), bg=C.CARD, fg=C.TEXT3, font=F(11),
+                 width=12, anchor="e").pack(side="right")
         _prow = (("set.reserveVram", _cur_eng.get("vram-reserve-mib"), _rec["vram_reserve_mib"], tr("set.mib")),
                  ("set.reserveRam", _cur_eng.get("ram-reserve-mib"), _rec["ram_reserve_mib"], tr("set.mib")),
                  ("set.resident", _cur_eng.get("resident-budget-gib"), _rec["resident_gib"], tr("set.gib")),
                  ("set.ctx", _cur_model.get("max-context"), _rec["max_context"], ""))
         for _k, _cur, _rc, _unit in _prow:
             rr3, ctl3 = row(s6, tr(_k), None)
-            _txt = ("%s  →  %s" % (_cur if _cur is not None else "–", _rc)) + (" " + _unit if _unit else "")
-            tk.Label(ctl3, text=_txt, bg=C.CARD, fg=C.TEXT2, font=F(12, mono=True),
-                     anchor="e").pack(side="right")
-            tk.Label(ctl3, text=tr("set.rec"), bg=C.CARD, fg=C.TEXT3, font=F(11),
-                     anchor="e").pack(side="right", padx=(0, P(G.S2)))
-        # 推荐预设：匹配「模型 × 显存档」的实测预设（toolkit.recommend_suggest）。
-        # 图形化：标准值 / 实测值并排横条 + 一句预设说明；可以一键写进引擎配置。
+            _cur_txt = ((str(_cur) if _cur is not None else tr("set.recNotSet")) + (" " + _unit if _unit else ""))
+            _rc_txt = (str(_rc) if _rc is not None else "–") + (" " + _unit if _unit else "")
+            # 两列：当前值（黑字） | 推荐值（绿字加粗）
+            _vcell = tk.Frame(ctl3, bg=C.CARD)
+            _vcell.pack(side="right")
+            tk.Label(_vcell, text=_cur_txt, bg=C.CARD, fg=C.TEXT, font=F(13, mono=True),
+                     width=12, anchor="e").pack(side="left")
+            tk.Label(_vcell, text=_rc_txt, bg=C.CARD, fg=C.GREEN_T, font=F(13, "bold"),
+                     width=12, anchor="e").pack(side="left")
+        # 推荐依据（一行的数据来源，以及它针对的模型）
         _vg, _rg = 0.0, 0.0
         try:
             _gp0 = (_hw or {}).get("gpus") or []
@@ -18591,6 +20004,15 @@ class App:
             _rg = float((_hw or {}).get("ram_total") or 0) / 1073741824.0
         except Exception:
             pass
+        if _vg or _rg:
+            tk.Label(s6, text=tr("set.recBasis") + "：" + tr("set.recBasisTxt", vg="%.0f" % _vg, rg="%.0f" % _rg),
+                     bg=C.CARD, fg=C.TEXT3, font=F(11), anchor="w", justify="left",
+                     wraplength=P(640)).pack(fill="x", pady=(P(G.S1), 0))
+        tk.Label(s6, text=tr("set.recScopeNone", m=_mname_cur) + ("\n" + tr("set.recScopeAll") if len(_cur_models) > 1 else ""),
+                 bg=C.CARD, fg=C.TEXT3, font=F(11),
+                 anchor="w", justify="left", wraplength=P(640)).pack(fill="x", pady=(P(2), 0))
+        # 推荐预设：匹配「模型 × 显存档」的实测预设（toolkit.recommend_suggest）。
+        # 图形化：标准值 / 实测值并排横条 + 一句预设说明；可以一键写进引擎配置。
         _mname = str(_cur_model.get("model") or "")
         if not _mname:
             try:
@@ -18609,9 +20031,11 @@ class App:
             if "ram_reserve_mib" in _st:
                 _srec["ram_reserve_mib"] = _st["ram_reserve_mib"]
         _pr = tk.Frame(s6, bg=C.CARD)
-        _pr.pack(fill="x", pady=(P(G.S1), 0))
+        _pr.pack(fill="x", pady=(P(G.S2), 0))
         self.btn(_pr, tr("set.applyRec"), lambda: self._apply_rec_params(_srec or _rec),
                  "primary").pack(side="left")
+        tk.Label(_pr, text=tr("set.recApply"), bg=C.CARD, fg=C.TEXT3, font=F(11),
+                 anchor="w").pack(side="left", padx=(P(G.S2), 0))
         self.preset_cv = tk.Canvas(s6, bg=C.CARD, highlightthickness=0, height=P(64), width=1)
         self.preset_cv.pack(fill="x", pady=(P(G.S2), 0))
         self.preset_data = _sgp
@@ -18619,6 +20043,37 @@ class App:
         self._preset_paint()
         tk.Label(s6, text=tr("set.recWhy"), bg=C.CARD, fg=C.TEXT3, font=F(11),
                  anchor="w", justify="left", wraplength=P(640)).pack(fill="x", pady=(P(G.S1), 0))
+
+        # ---------------- 启动器更新（未发版改动） ----------------
+        s7 = section(tr("set.upd"), tr("set.updSub"))
+        r, ctl = row(s7, tr("set.updVer"), None)
+        tk.Label(ctl, text="v" + APP_VERSION, bg=C.CARD, fg=C.TEXT, font=F(13, mono=True),
+                 anchor="e").pack(side="right")
+        r, ctl = row(s7, tr("set.updAuto"), tr("set.updAutoHint"))
+        self._sw_upd = tk.BooleanVar(value=bool(self.settings.get("auto_check_update", True)))
+        Switch(ctl, self._sw_upd,
+               cmd=lambda: self._set_auto_update(self._sw_upd.get())).pack(side="right")
+        # 状态行 + 操作按钮
+        _ur = tk.Frame(s7, bg=C.CARD)
+        _ur.pack(fill="x", pady=(0, P(G.S2)))
+        self._upd_stat = tk.Label(_ur, text="", bg=C.CARD, fg=C.TEXT2, font=F(12),
+                                 anchor="w", justify="left", wraplength=P(420))
+        self._upd_stat.pack(side="left", fill="x", expand=True)
+        self._upd_btn_box = tk.Frame(_ur, bg=C.CARD)
+        self._upd_btn_box.pack(side="right")
+        self._upd_btn_key = None          # 新页的按钮行还没建过
+        self.btn(_ur, tr("set.updCheck"), lambda: self._lupd_check(manual=True),
+                 "secondary").pack(side="right", padx=(P(G.S2), 0))
+        _ub = tk.Frame(s7, bg=C.CARD)
+        _ub.pack(fill="x")
+        self.btn(_ub, tr("set.updPage") + "  ↗", self._upd_open_release,
+                 "plain").pack(side="left")
+        # 进页时把已有结果写回（检查结果在后台可能早于设置页构建完成）
+        try:
+            self._upd_set_stat_from_state(self._lupd)
+            self._upd_sync_dl_btn()
+        except Exception:
+            pass
 
         # 底部说明
         tk.Label(inner, text=tr("set.note"), bg=C.BG, fg=C.TEXT3, font=F(11),
@@ -18715,6 +20170,15 @@ class App:
     def _set_lang(self, v):
         self.set_lang("zh" if v == "lang_zh" else "en")
 
+    def _set_auto_update(self, on):
+        on = bool(on)
+        self.settings["auto_check_update"] = on
+        self._save({"auto_check_update": on})
+        self._toast(tr("set.saved"))
+        if on:
+            # 打开开关后立刻查一次（有缓存则直接复用）
+            self._lupd_check(manual=False)
+
     def _set_autostart(self, on):
         on = bool(on)
         self.settings["autostart"] = on
@@ -18753,7 +20217,13 @@ class App:
         self.root.after(3000, self._refresh_set)
 
     def _apply_rec_params(self, rec):
-        """把推荐值写回引擎配置（只动 engine 段与第一个模型的 max-context）。"""
+        """把推荐值写回引擎配置。
+
+        显存预留 / 内存预留 / 常驻预算写在 engine 段；max-context 是**每个模型的
+        独立字段**（不是全局引擎参数），所以逐个模型写进去 —— 旧版只写第一个
+        模型，其余模型仍用旧上下文，用户看到「推荐 262144、模型实际 65536」时
+        会以为没生效。同时把备份写成 .bak。
+        """
         ep = self.eng_cfg_path or (self.settings.get("engine_config") or "")
         if not ep or not os.path.isfile(ep):
             self._toast(tr("set.noEngineCfg"))
@@ -18772,8 +20242,9 @@ class App:
         eng["ram-reserve-mib"] = int(rec.get("ram_reserve_mib") or 4096)
         eng["resident-budget-gib"] = int(rec.get("resident_gib") or 4)
         ms = cfg.get("models") or []
-        if ms and isinstance(ms[0], dict):
-            ms[0]["max-context"] = int(rec.get("max_context") or 524288)
+        for m in ms:
+            if isinstance(m, dict):
+                m["max-context"] = int(rec.get("max_context") or 524288)
         try:
             with open(ep + ".bak", "wb") as g:
                 with open(ep, "rb") as f:
@@ -19260,9 +20731,12 @@ class App:
         if seq != getattr(self, "_ov_seq", 0):
             return
         # 同步路径直接画在真画布上，没有"记录 + id"的对应关系：禁用增量更新。
+        # 同时作废仍在续贴的旧帧批次（_ov_ops 置 None 后 _ov_pump 的 is 检查会中止它），
+        # 否则它会把旧 item 续贴到刚全量重画好的画布上，接着 find_all 覆盖 _ov_cur_ids。
         self._ov_prev_ops = None
         self._ov_prev_ids = None
         self._ov_cur_ids = None
+        self._ov_ops = None
         self._ov_pumping = False
         try:
             cv, W, H = self.cv_ov, self._ov_wh[0], self._ov_wh[1]
@@ -19406,7 +20880,9 @@ class App:
                 if _k == "configure" and _kw.get("scrollregion"):
                     reg = tuple(_kw["scrollregion"])
                     break
-            cv.configure(scrollregion=reg or (0, 0, self._ov_wh[0] * S, self._ov_wh[1] * S))
+            # 写底层画布：SC.configure 会再乘一次 S，而记录已乘过（见 _ov_pump）
+            raw = cv.cv if isinstance(cv, SC) else cv
+            raw.configure(scrollregion=reg or (0, 0, self._ov_wh[0] * S, self._ov_wh[1] * S))
             self._scroll_restore(cv, top)
         except Exception:
             pass
@@ -19518,7 +20994,12 @@ class App:
                     if _k == "configure" and _kw.get("scrollregion"):
                         reg = tuple(_kw["scrollregion"])     # 记录里已乘过 S
                         break
-                cv.configure(scrollregion=reg or (0, 0, self._ov_wh[0] * S, self._ov_wh[1] * S))
+                # 这里必须写到底层 Tk 画布：cv 可能是 SC 包装，它的 configure
+                # 会把 scrollregion 再乘一次 S，而记录里的坐标已经乘过 —— 变成 S²
+                # （125% 缩放下滚动区域被放大 1.56 倍，下面留出大片空白、滚不到位）；
+                # 也可能是裸 Canvas（_scroll_host 注册的页），裸的才能直接 configure。
+                raw = cv.cv if isinstance(cv, SC) else cv
+                raw.configure(scrollregion=reg or (0, 0, self._ov_wh[0] * S, self._ov_wh[1] * S))
                 self._scroll_restore(cv, top)
             except Exception:
                 pass
@@ -19894,7 +21375,16 @@ class App:
         show = serving or stale      # 引擎停了也把上一轮的趋势/专家留着
         dec = pre = None
         pre_short = False
+        # 未发版：pre_long 在 v1.2.9 的「上次请求」改版里被删了定义，但指标格里的
+        # 「~」前缀还在引用它 —— `pre_short or pre_long` 会对**任何** serving 状态
+        # 的后台重绘抛 NameError（预填充格取值那一刻）。异常被 _ov_submit 吞掉后
+        # 那次重绘整个失败，走同步兜底在半空的旧画布上直接重画，观感就是「发问
+        # 那一刻概览整个消失、再重新刷出来」。这里把定义补回来：预填充正在读入的
+        # 是超长 prompt（>32k）时才加 ~。
+        pre_long = False
         if serving:
+            if pre is not None and (live.get("prompt_tokens") or 0) > 32768:
+                pre_long = True
             # 解码回退：state 记录有 decode_tok_s；monitor 记录没有，只有 timings
             # 里的 predicted_per_second（同一口径：生成速度 tok/s）。只认前一个的话，
             # 某些记录形态下主值会空成 "–"，副行却有数 —— 同样读不通。
@@ -19931,31 +21421,26 @@ class App:
         ctx_ceil = eng.get("elastic_kv_ceiling") if serving else None
         queued = live.get("queued") or 0
         # ---------------- 指标格副行 ----------------
-        # 两格的副行统一报「第一次 / 上一次请求」的真实结果：
-        #   解码   → 输出了多少 tok、用了多长时间（decode_ms）
-        #   预填充 → 读入了多少 tok、用了多长时间（prompt_ms）
-        # 取代原来指向的那个「最佳 N tok/s · M tok」（窗口内历史最大值）：
-        # 后者是历史峰值的复述，和主值同源、没有独立含义，用户看不懂它要说什么。
-        # 有多个样本时：解码取「不限缓存」的最近一条（输出 token 不受前缀缓存影响）；
-        # 预填充优先取「无缓存命中」的样本 —— 缓存命中时引擎只读新增的那几个 token，
-        # 耗时是固定开销，拿它算速度没有意义。没有免缓存样本才退回最近一条。
-        dec_use, pre_use = _last_out(reqs), _last_pre(reqs)
-        try:
-            _rq = list(reqs or ())
-            _pre0 = next((x for x in _rq if not (x.get("reused") or 0)
-                          and _req_pre_n(x) > 0
-                          and _req_prompt_ms(x) > 0), None)
-            if _pre0 is not None:
-                pre_use = _pre0
-        except Exception:
-            pass
+        # 未发版：两格副行改为显示「最快那一次」的速度与用时（用户要求）：
+        #   解码   → 最快 N tok/s，那一次输出 M tok、生成用了 S s
+        #   预填充 → 最快 N tok/s，那一次读入 M tok、读入用了 S s
+        # 时间是该次请求的「生成耗时 / 读入耗时」（引擎 decode_ms / prompt_ms），
+        # 不是请求总时长（总时长还包含排队与首字延迟）。
+        # v1.3.x 中间版本曾改成「上次 N tok · S s」，用户看不懂时间含义，已改回。
+        # 预填充只算未命中缓存的样本（命中时只读新增几个 token，速度虚高）；
+        # 数据来自 engine 的 best.decode / best.prefill，缺省时从 requests 里算。
+        _best = D.get("best") or {}
+        _bd = _best_sample(reqs, _best, "decode")
+        _bp = _best_sample(reqs, _best, "prefill")
         bsub = lsub = ""
-        if serving and dec_use is not None:
-            bsub = tr("ov.lastDecode", n=kt(_req_dec_n(dec_use)),
-                      s=num(_req_decode_ms(dec_use) / 1000.0, 1))
-        if serving and pre_use is not None:
-            lsub = tr("ov.lastPrefill", n=kt(_req_pre_n(pre_use)),
-                      s=num(_req_prompt_ms(pre_use) / 1000.0, 2))
+        if serving and _bd is not None:
+            _v, _ms, _n = _bd
+            bsub = (tr("ov.bestDecode", v=num(_v, 1), n=kt(_n), s=num(_ms / 1000.0, 1))
+                    if _ms else tr("ov.bestSpeed", v=num(_v, 1)))
+        if serving and _bp is not None:
+            _v, _ms, _n = _bp
+            lsub = (tr("ov.bestPrefill", v=num(_v, 0), n=kt(_n), s=num(_ms / 1000.0, 1))
+                    if _ms else tr("ov.bestSpeed", v=num(_v, 0)))
         # 三种情形写清楚（留白分不清"没数据"和"界面坏了"）：
         #   1. 引擎没加载          → "未加载 · 无实测数据"
         #   2. 在跑但没发过请求    → "尚无请求，发一条即可看到"
@@ -19964,10 +21449,10 @@ class App:
             bsub = lsub = tr("ov.needLoad", w=s_txt)
         elif not r0:
             bsub = lsub = tr("ov.idleNoReq")
-        elif dec_use is None:
-            bsub = tr("ov.noLast")
-        elif pre_use is None:
-            lsub = tr("ov.noLast")
+        elif _bd is None:
+            bsub = tr("ov.noBest")
+        elif _bp is None:
+            lsub = tr("ov.noBest")
 
         # 第一格报引擎自身状态。此前这里是「未加载」徽标 + 模型名，
         # 而顶栏同一行已经是"未加载 · Qwen4-35B-A3B"——同一信息读两遍，
@@ -20067,8 +21552,16 @@ class App:
             # 注意：副行的截断必须与**实际绘制字号**一致 —— 之前调用处按 11pt
             # 截断、metric_cell 内部却用 12pt 画，11pt 算出的"安全长度"在 12pt
             # 下仍然越界 22px。现在统一交给 metric_cell 用同一个 maxw 处理。
+            # 未发版：解码/预填充两格的副行改成「最快 N tok/s · M tok 用时 S s」，
+            # 而 S 是那一次请求的生成/读入耗时（引擎 decode_ms / prompt_ms），
+            # 不是整条请求的总时长。副行后面留不下解释，再补一行小注。
+            _note = ""
+            if i == 1 and serving and _bd is not None:
+                _note = tr("ov.noteDec")
+            elif i == 2 and serving and _bp is not None:
+                _note = tr("ov.notePre")
             metric_cell(cv, cx, hero_y0, lbl, val, unit, sub, col, sz,
-                        maxw=cw - 20)
+                        maxw=cw - 20, note=_note)
             # 分隔线放在每格左缘（第 0 格除外），不放在右缘：
             # 放右缘时第 4 格的线会正好压在卡片内边距上，而且"共 4 格就画 3 条线"
             # 需要额外判断 —— 用左缘就自然成立。
@@ -21110,6 +22603,10 @@ class App:
         exit 只停**本程序启动的**引擎。外部已有引擎不动它 —— 用户的服务器
         不该因为关了一个客户端窗口就掉线。
         """
+        # 自更新重启途中（_upd_relaunching）：更新脚本在等本进程退出后替换 exe。
+        # 这里必须真的退出（不能缩到托盘/最小化），否则脚本一直等、换不了文件。
+        if action == "hide" and getattr(self, "_upd_relaunching", False):
+            action = "exit"
         if action == "hide":
             # 缩到右下角通知区（托盘），不是留在任务栏中间。
             # 用户的原话是"跟微信一样缩到右下角"：任务栏那一格要占用位置，
@@ -21181,6 +22678,12 @@ class App:
             return
         self.stop.set()
         self.chat_abort.set()
+        # 自更新重启：由更新脚本（等本进程退出 → 换文件 → 再启动）接手。
+        # 正常退出（含「停引擎并退出」）则清掉「待替换」标记，免得下次启动
+        # 顶栏还挂着过期的「新版本已就绪」。
+        if not getattr(self, "_upd_relaunching", False):
+            self._upd_clear_pending()
+        self._upd_flush_save()
         # 托盘图标必须先摘掉：晚于 root.destroy() 时句柄已失效，
         # 图标会一直留在右下角，直到鼠标划过去才消失。
         try:
