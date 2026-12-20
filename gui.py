@@ -63,7 +63,7 @@ def tk_plan(model_path, opts=None):
 # 版本号的唯一来源。
 # basalt-gui.spec 会从这个变量读出来注入 exe 的文件属性（右键 → 属性 → 详细信息），
 # 界面顶栏也显示它。改版本只改这一处，别在别处再写死一个字符串。
-APP_VERSION = "1.3.1"
+APP_VERSION = "1.3.2"
 
 # PyInstaller 打包后 Tcl/Tk 脚本库被放到 _tcl_data / _tk_data，需在导入 tkinter 前指路
 if getattr(sys, "frozen", False):
@@ -1178,6 +1178,15 @@ STR = {
                           "In-place swap did not succeed; restarting the engine on the target model…"),
     "models.switchFailed": ("切换到 {m} 失败：请在「引擎」页点击「重启」，或查看日志",
                             "Switch to {m} failed: restart the engine from the Engine page, or check the log"),
+    # 显存装不下的几种说法（引擎原话 + 下一步）。中文里数字与单位用 \u00a0 绑住。
+    "models.noVram": ("切换到 {m} 失败：模型文件约 {w} GiB，而这台机器能给它的大约只有 {a} GiB（显卡空闲 {f} GiB − 预留 {r} GiB − 工作区约 {k} GiB）。\n它装不进当前显卡，调小上下文也救不了；请换更小的模型，或关掉占显存的程序后重试。",
+                      "Switch to {m} failed: the model file is about {w} GiB but only about {a} GiB of VRAM can be given to it (free {f} GiB − reserve {r} GiB − workspace ~{k} GiB).\nIt does not fit this GPU at any context; pick a smaller model, or close programs using VRAM and retry."),
+    "models.noVramWeights": ("切换到 {m} 失败：模型权重需要 {w} GiB，这张卡只剩 {f} GiB 空闲显存。\n它是 dense 模型，权重整份都要放进显存、不能像 MoE 那样把专家放内存；请换更小的模型或更大显存的卡。",
+                              "Switch to {m} failed: the weights need {w} GiB but only {f} GiB of VRAM is free.\nIt is a dense model — the whole weight set must live on the card (no expert offload to RAM like MoE). Use a smaller model or a bigger GPU."),
+    "models.noVramCtx": ("切换到 {m} 失败：上下文 {c} 至少要 {w} GiB 显存，这张卡只剩 {f} GiB 可用。\n请在引擎配置里调低该模型的 max-context（或改用更省的 kv，如 int8 / nvfp4），再切一次。",
+                         "Switch to {m} failed: context {c} needs at least {w} GiB of VRAM but only {f} GiB is available.\nLower this model's max-context in the engine config (or use a smaller kv such as int8 / nvfp4), then switch again."),
+    "models.failPort": ("旧引擎未能停止，端口仍被占用，已放弃切换；请稍后重试",
+                        "The old engine did not stop and the port is still in use; switch aborted — try again shortly"),
     "models.failedHint": ("该模型加载失败，重试前需先重启引擎进程",
                           "The engine failed to load this model; restart the engine before retrying"),
     # 切换失败的原因分两种：引擎内部 swap 报错，或换完没变成 loaded。
@@ -8890,8 +8899,115 @@ class App:
         self._switch_note = ""      # 清掉上一次切换留下的"正在重启引擎…"
         self._switch_fail = ""      # 清掉上次的失败提示
         self._models_sig = None
+        # 先做显存预检：装不下的模型直接说清原因（缺多少 GiB），
+        # 不要停掉引擎、重启一遍再失败 —— 那样用户只会看到"又失败了"。
+        pre_ok, pre_msg = self._model_vram_precheck(mid)
+        if not pre_ok:
+            self.switching = None
+            self._switch_fail = pre_msg
+            self._switch_fail_at = time.time()
+            self.lq.put(("lines", [{"t": time.time(), "src": "gui", "lvl": "error",
+                                    "msg": pre_msg}]))
+            self._models_sig = None
+            self._models_draw()
+            return
         self._models_draw()
         threading.Thread(target=self._model_switch, args=(mid,), daemon=True).start()
+
+    # 引擎「装不下」的两种报错（都来自引擎自己的规划/日志）：
+    #   A) "--max-context 262144 needs 5604 MiB, 0 MiB available; lower --max-context"
+    #      —— KV 缓存没地方，通常还能靠调低 max-context / 改 kv 解决；
+    #   B) "out of device memory for 18985 MiB of weights, 11035 MiB are free"
+    #      —— 连权重都放不进显存（dense 模型整体在卡上，不能像 MoE 那样把专家放到内存），
+    #         任何上下文都救不了，只能换更小的模型/更大显存的卡。
+    @staticmethod
+    def _parse_vram_need(err):
+        """从引擎报错里解析显存装不下的信息；不是这类错误返回 None。
+
+        返回里的 need_mib / free_mib 是引擎原样的 MiB 数（量级），
+        need_gib / free_gib 是展示用（向上取整到 GiB，1 位小数），别用来算账。
+        """
+        s = str(err or "")
+        m = re.search(r"out of device memory for\s+(\d+)\s*MiB of weights,\s*(\d+)\s*MiB are free", s)
+        if m:
+            n, f = int(m.group(1)), int(m.group(2))
+            return {"kind": "weights", "need_mib": n, "free_mib": f,
+                    "need_gib": round((n + 1023) // 1024), "free_gib": round((f + 1023) // 1024)}
+        m = re.search(r"--max-context\s+(\d+)\s+needs\s+(\d+)\s+MiB,\s*(\d+)\s*MiB available", s)
+        if m:
+            n, f = int(m.group(2)), int(m.group(3))
+            return {"kind": "context", "ctx": int(m.group(1)), "need_mib": n, "free_mib": f,
+                    "need_gib": round((n + 1023) // 1024), "free_gib": round((f + 1023) // 1024)}
+        return None
+
+    @staticmethod
+    def _gpu_free_vram_mib():
+        """当前主卡的空闲显存（MiB）；读不到返回 None。只用 nvidia-smi，失败就静默放弃。"""
+        try:
+            r = subprocess.run(["nvidia-smi", "--query-gpu=memory.free",
+                                "--format=csv,noheader,nounits"],
+                               capture_output=True, text=True, timeout=6,
+                               creationflags=0x08000000 if sys.platform == "win32" else 0)
+            if r.returncode != 0:
+                return None
+            m = re.search(r"(\d+)", r.stdout or "")
+            return int(m.group(1)) if m else None
+        except Exception:
+            return None
+
+    def _model_vram_precheck(self, mid):
+        """切换/加载前的显存体检：大概率装不下就别把引擎停掉白白重启。
+
+        最小化推理：取「卡上空闲显存 - 目标模型的 vram 预留 - 约 1.2 GiB 工作区」
+        当做权重能用的额度，和权重文件体积（.basalt 基本就是权重本体）比较。
+        宁可漏报（放行让引擎自己判）也不误报：只有 权重 > 可用 时才拦。
+        返回 (ok, 原因文案)；ok=False 表示明确装不下。
+        """
+        path = ""
+        try:
+            p = self._cfg_file_path()
+            if p and os.path.isfile(p):
+                with open(p, encoding="utf-8-sig") as fh:
+                    cfg = json.loads(self._strip_json_comments(fh.read()))
+                for m in cfg.get("models") or []:
+                    if str(m.get("alias")) == mid and m.get("model"):
+                        path = self._model_abs(m.get("model"))
+                        break
+        except Exception:
+            path = ""
+        if not path or not os.path.isfile(path):
+            return True, ""
+        try:
+            wbytes = os.path.getsize(path)
+        except Exception:
+            return True, ""
+        mib = 1024 * 1024
+        need_mib = wbytes // mib
+        free = self._gpu_free_vram_mib()
+        reserve = 1024
+        try:
+            p = self._cfg_file_path()
+            if p and os.path.isfile(p):
+                with open(p, encoding="utf-8-sig") as fh:
+                    cfg = json.loads(self._strip_json_comments(fh.read()))
+                reserve = int((cfg.get("engine") or {}).get("vram-reserve-mib") or 1024)
+        except Exception:
+            pass
+        # 工作区 / CUDA 运行时 / 批次缓冲：留 1.2 GiB 余量（实测 Muse 约 0.85 GiB + 预留）
+        WORK_MIB = 1229
+        budget = (free - reserve - WORK_MIB) if free is not None else None
+        if budget is None:
+            return True, ""
+        if need_mib > budget:
+            avail = max(budget, 0)
+            # 向上取整：两处都按整 GiB 报，免得「11 − 1 − 1」和「9」对不上
+            def _up(v):
+                return (int(v) + 1023) // 1024
+            msg = tr("models.noVram", m=model_display(mid) or mid,
+                     w=_up(need_mib), f=_up(free), r=_up(reserve),
+                     a=_up(avail), k=round(WORK_MIB / 1024))
+            return False, msg
+        return True, ""
 
     def _model_switch(self, mid):
         """切换模型：先试引擎自带的 swap，不行就重启引擎换配置。
@@ -8906,18 +9022,32 @@ class App:
         所以这里做成两级：先给引擎一次机会（有些部署/版本 swap 是好的），
         503 或超时未成，就按"重启 + 单模型配置"走，并明确告知用户。
         """
-        ok, why = self._try_api_load(mid)
+        ok, why, err_text = self._try_api_load(mid)
         if ok:
             return
         self.lq.put(("lines", [{"t": time.time(), "src": "gui", "lvl": "warn",
                                 "msg": tr("lg.switchFallback", w=why, m=mid)}]))
+        # 引擎内 swap 报的是「显存装不下」：重启也改不了这个事实（除非配置里把上下文调小），
+        # 直接把引擎给的原因摆出来，别把引擎停掉再试一遍。
+        info = self._parse_vram_need(err_text)
+        if info:
+            self.lq.put(("swfail", self._vram_fail_msg(mid, info)))
+            return
         self.lq.put(("swmsg", tr("models.restarting")))
         self._wait_engine_quiet()
-        fine = self._restart_with_model(mid)
+        fine, why2 = self._restart_with_model(mid)
         if not fine:
-            self.lq.put(("swfail", tr("models.switchFailed", m=model_display(mid) or mid)))
+            self.lq.put(("swfail", why2 or tr("models.switchFailed",
+                                                m=model_display(mid) or mid)))
     def _try_api_load(self, mid):
-        """走引擎自己的 /v1/load。返回 (是否成功, 失败原因)。"""
+        """走引擎自己的 /v1/load。返回 (是否成功, 失败原因, 引擎原始报错)。
+
+        引擎失败时两条通道都能拿到原因：
+          - HTTP 503 的响应体 {"error":{"message":"... did not load: --max-context ... needs ..."}}
+          - /v1/models 里该模型 status = {"value":"failed","error":"--max-context ..."}
+        以前只看状态值、把原因丢了，用户只看到一句"切换失败"；现在把原始原因带出来。
+        """
+        http_err = ""
         try:
             self.up.post("v1/load", {"model": mid}, timeout=120)
             # 接口回 200 不代表真跑起来了：引擎有时先应答再失败。
@@ -8929,14 +9059,32 @@ class App:
                     if str(x.get("id")) == mid:
                         st = (x.get("status") or {}).get("value")
                         if st == "loaded":
-                            return True, ""
+                            return True, "", ""
                         if st == "failed":
-                            return False, tr("models.failSwap")
-            return False, tr("models.failNotLoaded")
+                            e = str((x.get("status") or {}).get("error") or "")
+                            return False, tr("models.failSwap"), e
+            return False, tr("models.failNotLoaded"), http_err
         except urllib.error.HTTPError as e:
-            return False, f"HTTP {e.code}"
+            try:
+                body = e.read().decode("utf-8", "replace")
+            except Exception:
+                body = ""
+            m = re.search(r'"message"\s*:\s*"((?:[^"\\]|\\.)*)"', body or "")
+            if m:
+                http_err = m.group(1).replace('\\"', '"').replace("\\n", " ")
+            return False, f"HTTP {e.code}", http_err
         except Exception as e:
-            return False, str(e)[:80]
+            return False, str(e)[:80], http_err
+
+    def _vram_fail_msg(self, mid, info):
+        """把引擎的显存装不下翻译成用户能看懂的一句（并给出下一步）。"""
+        name = model_display(mid) or mid
+        need = info.get("need_gib", 0)
+        free = info.get("free_gib", 0)
+        if info.get("kind") == "weights":
+            return tr("models.noVramWeights", m=name, w=need, f=free)
+        return tr("models.noVramCtx", m=name, w=need, f=free,
+                  c=info.get("ctx", 0))
 
     def _wait_engine_quiet(self, limit=40):
         """等引擎不再处于 loading/starting。
@@ -9040,20 +9188,20 @@ class App:
             self.lq.put(("lines", [{"t": time.time(), "src": "gui", "lvl": "error",
                                     "msg": tr("lg.noRestart", c=cfg_path, e=exe,
                                               x=os.path.isfile(cfg_path or ""))}]))
-            return False
+            return False, ""
         try:
             with open(cfg_path, "r", encoding="utf-8-sig") as fh:
                 cfg = json.load(fh)
         except Exception as e:
             self.lq.put(("lines", [{"t": time.time(), "src": "gui", "lvl": "error",
                                     "msg": tr("lg.cfgReadErr", e=e)}]))
-            return False
+            return False, ""
         models = cfg.get("models") or []
         keep = [m for m in models if str(m.get("alias")) == mid]
         if not keep:
             self.lq.put(("lines", [{"t": time.time(), "src": "gui", "lvl": "error",
                                     "msg": tr("lg.noAlias", m=mid)}]))
-            return False
+            return False, ""
         cfg["models"] = keep
         tmp = os.path.join(os.path.dirname(cfg_path) or ".", "_switch_model.json")
         try:
@@ -9062,7 +9210,7 @@ class App:
         except Exception as e:
             self.lq.put(("lines", [{"t": time.time(), "src": "gui", "lvl": "error",
                                     "msg": tr("lg.tmpWriteErr", e=e)}]))
-            return False
+            return False, ""
 
         # 启动命令统一由 engine_argv() 拼（含 exe / venv python / api-key），
         # 这里只负责提供"只含目标模型"的临时配置路径。
@@ -9072,7 +9220,7 @@ class App:
             # 用户只会看到"又失败了一次"而不知道原因是旧引擎没停掉。
             self.lq.put(("lines", [{"t": time.time(), "src": "gui", "lvl": "error",
                                     "msg": tr("lg.portBusy")}]))
-            return False
+            return False, tr("models.failPort")
         time.sleep(1.0)
         # 切换时让引擎读「只含目标模型」的临时配置：靠 overrides 传给
         # engine_argv()，而不是去改 engine_cmd 这种字符串状态。
@@ -9089,6 +9237,7 @@ class App:
         # 中间靠横幅秒表反馈进度；同时一旦发现进程已经退出就立刻失败，
         # 不必空等满 180 秒。
         ok = False
+        why = ""
         for _ in range(180):
             time.sleep(1.0)
             # 进程已退出 = 起不来（端口被占 / 配置错），立即收手
@@ -9096,18 +9245,35 @@ class App:
             if p is not None and p.poll() is not None:
                 self.lq.put(("lines", [{"t": time.time(), "src": "gui", "lvl": "error",
                                         "msg": tr("lg.exitedAtOnce", c=p.returncode)}]))
+                # 起不来的真正原因在子进程输出里（_eng_last_err 由 _engine_reader 写好）：
+                # 显存装不下 → 翻成人话；其它 → 原样带出。
+                last = getattr(self, "_eng_last_err", "") or ""
+                info = self._parse_vram_need(last)
+                if info:
+                    why = self._vram_fail_msg(mid, info)
+                elif last:
+                    why = last
+                else:
+                    why = tr("lg.exitedAtOnce", c=p.returncode)
                 break
             try:
                 d = self.up.get_json("/v1/models", timeout=4)
                 lst = d.get("data") or d.get("models") or []
                 for x in lst:
-                    if str(x.get("id")) == mid and \
-                            (x.get("status") or {}).get("value") == "loaded":
+                    if str(x.get("id")) != mid:
+                        continue
+                    st = (x.get("status") or {}).get("value")
+                    if st == "loaded":
                         ok = True
+                        break
+                    if st == "failed":
+                        info = self._parse_vram_need((x.get("status") or {}).get("error") or "")
+                        why = self._vram_fail_msg(mid, info) if info else \
+                            tr("models.switchFailed", m=model_display(mid) or mid)
                         break
             except Exception:
                 continue
-            if ok:
+            if ok or why:
                 break
         # 无论成败都要还原，否则下次在引擎页点"重启"会继续用只含一个模型的
         # 临时配置，另一个模型就永远回不来了。
@@ -9125,7 +9291,9 @@ class App:
                 self.lq.put(("lines", [{"t": time.time(), "src": "gui", "lvl": "warn",
                                         "msg": tr("models.singleModelNote",
                                                   m=model_display(mid) or mid, n=n_total)}]))
-        return ok
+        if not ok and not why:
+            why = tr("models.switchFailed", m=model_display(mid) or mid)
+        return ok, why
 
     def model_unload(self, mid):
         if self.switching or not mid:
