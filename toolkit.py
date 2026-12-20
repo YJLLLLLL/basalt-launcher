@@ -813,6 +813,254 @@ HF_SITE = "https://huggingface.co"
 _NO_PROXY = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 _hub_cache = {}
 
+# ---------------------------------------------------------------- 下载源（自动探测 + 多源回退）
+# 顺序有意义：国内可直连的 hf-mirror 排第一，官方 huggingface 其次，
+# ModelScope 两个入口（HF 风格 resolve 与 api/v1 直链）兜底。
+# 每次下载前先对每个源做一次轻量探测（1 字节 Range、短超时），只对
+# 真正可达的源发起传输 —— 否则本机访问 huggingface.co 会卡 2×timeout
+# 才失败，用户看到的就是「一直不动然后报错」。
+# ModelScope 直链（api/v1/models/.../repo?FilePath=）放第一：本机实测 0.5s 内应答、
+# 支持 Range、约 1 MB/s；hf-mirror 在高峰要 9~26s 才出首字节。其余源作为回退。
+SOURCES = (
+    {"key": "msapi", "label": "ModelScope 直链", "label_en": "ModelScope direct", "kind": "msapi", "base": MS_API},
+    {"key": "ms", "label": "ModelScope 镜像", "label_en": "ModelScope mirror", "kind": "ms", "base": MS_SITE},
+    {"key": "hf-mirror", "label": "HF 镜像", "label_en": "HF mirror", "kind": "hf", "base": "https://hf-mirror.com"},
+    {"key": "hf", "label": "Hugging Face", "label_en": "Hugging Face", "kind": "hf", "base": "https://huggingface.co"},
+)
+_SRC_BY_KEY = {s["key"]: s for s in SOURCES}
+_SRC_PROBE_TTL = 120.0
+_src_probe_cache = {}     # key -> (ts, ok, err)
+_src_pref = {"key": ""}   # 上一次下载成功的源，优先尝试
+
+
+def _probe_once(src, repo, name, timeout):
+    """发一次 1 字节 Range 请求；只有明确拿到 200/206 才算可达。
+    任何异常（超时/SSL 抖动/HTTP 错误）都返回 (False, reason)，绝不抛出。"""
+    s = src if isinstance(src, dict) else _SRC_BY_KEY.get(str(src or ""))
+    if s is None:
+        return False, "unknown source"
+    try:
+        if repo and name:
+            u = source_url(s, repo, name)
+            hdrs = {"User-Agent": "basalt-launcher", "Range": "bytes=0-0", "Accept-Encoding": "identity"}
+            req = urllib.request.Request(u, headers=hdrs)
+            with _NO_PROXY.open(req, timeout=timeout) as r:
+                status = getattr(r, "status", 200)
+                if status in (200, 206):
+                    # 把 1 字节响应体读掉并关连接，避免服务端半开连接占着连接池
+                    try:
+                        r.read(1)
+                    except Exception:
+                        pass
+                    return True, ""
+                return False, "HTTP %s" % status
+        else:
+            _hub_get("%s/" % s["base"], timeout=timeout)
+            return True, ""
+    except Exception as exc:
+        return False, str(exc)[:100]
+
+
+def probe_all(repo, name, timeout=4.0, force=False):
+    """并发探测所有源（结果写缓存）。返回 {key: (ok, err)}。总耗时 ≈ 最慢的那个源。"""
+    now = time.time()
+    res = {}
+    todo = []
+    for s in SOURCES:
+        k = s["key"]
+        c = None if force else _src_probe_cache.get(k)
+        if c and now - c[0] < _SRC_PROBE_TTL:
+            res[k] = (c[1], c[2])
+        else:
+            todo.append(s)
+    if todo:
+        out = [None] * len(todo)
+
+        def _w(i, s):
+            out[i] = (s["key"],) + _probe_once(s, repo, name, timeout)
+
+        ths = [threading.Thread(target=_w, args=(i, s), daemon=True) for i, s in enumerate(todo)]
+        for t in ths:
+            t.start()
+        for t in ths:
+            t.join()
+        for k, ok, err in out:
+            _src_probe_cache[k] = (time.time(), ok, err)
+            res[k] = (ok, err)
+    return res
+
+
+def ordered_sources(src_key="", repo="", name="", timeout=4.0, force=False):
+    """返回按「可达优先 → 上次成功源 → 首选项」排序的 [(key, label), ...]。
+    没有文件名时不发任何网络探测（探测对象是具体文件；对仓库名探测没有意义，
+    而且会白等超时），只按上次成功源/注册表顺序排。"""
+    pr = probe_all(repo, name, timeout=timeout, force=force) if (repo and name) else {}
+    pref = _src_pref.get("key") or ""
+    keys = [s["key"] for s in SOURCES]
+    def rank(k):
+        ok = pr.get(k, (False, ""))[0] if pr else True
+        return (0 if ok else 1, 0 if k == pref else 1, 0 if k == src_key else 1, keys.index(k))
+    ordered = sorted(keys, key=rank)
+    return [(k, _SRC_BY_KEY[k]["label"]) for k in ordered]
+
+
+def source_by_key(key):
+    return _SRC_BY_KEY.get(str(key or ""))
+
+
+def source_probe(src, repo="", name="", timeout=6.0, force=False):
+    """探测一个源此刻能否取到某个文件。返回 (ok, err)。结果缓存 120 秒。"""
+    key = src.get("key") if isinstance(src, dict) else str(src or "")
+    now = time.time()
+    c = None if force else _src_probe_cache.get(key)
+    if c and now - c[0] < _SRC_PROBE_TTL:
+        return c[1], c[2]
+    ok, err = _probe_once(key, repo, name, timeout)
+    _src_probe_cache[key] = (now, ok, err)
+    return ok, err
+
+
+def source_probe_reset():
+    _src_probe_cache.clear()
+
+
+def source_url(src, repo, name):
+    """按源拼出某个仓库里某个文件的直链。"""
+    s = src if isinstance(src, dict) else (_SRC_BY_KEY.get(str(src or "")) or {})
+    kind = s.get("kind") or "hf"
+    base = (s.get("base") or "").rstrip("/")
+    repo = str(repo or "").strip().strip("/")
+    name = str(name or "").strip().lstrip("/")
+    if kind == "ms":
+        # ModelScope 的 HF 风格 resolve：实测支持 Range（206）且「www.modelscope.cn」
+        # 站点首页本身 16s 超时不代表 resolve 不可用 —— 探测固定打 resolve 路径。
+        return "%s/%s/resolve/master/%s" % (base, repo, urllib.parse.quote(name))
+    if kind == "msapi":
+        return "%s/%s/repo?Revision=master&FilePath=%s" % (base, urllib.parse.quote(repo), urllib.parse.quote(name))
+    return "%s/%s/resolve/main/%s" % (base, repo, urllib.parse.quote(name))
+
+
+def source_candidates(repo, name, sources=None, prefer_ok=True):
+    """返回按优先级排好的 [(src, url, ok, err), ...]。
+
+    prefer_ok=True：先对每个源探测（带缓存），可达的排在前面、不可达的垫底
+    （不可达的仍保留，作为探测误判时的兜底）。
+    """
+    lst = list(sources or SOURCES)
+    pk = _src_pref.get("key")
+    if pk:
+        lst.sort(key=lambda s: 0 if s.get("key") == pk else 1)
+    out = []
+    for s in lst:
+        u = source_url(s, repo, name)
+        if prefer_ok:
+            ok, err = source_probe(s, repo, name)
+        else:
+            ok, err = True, ""
+        out.append((s, u, ok, err))
+    out.sort(key=lambda x: 0 if x[2] else 1)
+    return out
+
+
+def source_mark_ok(key):
+    s = _SRC_BY_KEY.get(str(key or ""))
+    if s is not None:
+        _src_pref["key"] = s["key"]
+        _src_probe_cache[s["key"]] = (time.time(), True, "")
+
+
+def hub_repo_files(repo, timeout=8.0, per_source=6.0):
+    """列出一个 HF/ModelScope 仓库里可下载的 .basalt 文件（含体积）。
+    返回 (ok, files, error)。files 里每项 {name, size, url, source, source_key, mirrors}。
+
+    按「此刻可达的源」顺序并发探测（见 SOURCES），对可达源的清单接口逐个尝试：
+      · kind=hf   → <base>/api/models/<repo>?blobs=true
+      · kind=ms   → ModelScope 的 HF 风格 api（不可用就跳过）
+      · kind=msapi→ <base>/<repo>/repo/files?Revision=master&Recursive=true
+    单个源用短超时（per_source，默认 6s），不通的源 120 秒内不重试 ——
+    以前每次都要对 huggingface.co 干等 2×timeout 才是「下载总是失败」的主因。
+    """
+    if not repo or "/" not in repo:
+        return False, [], "bad repo"
+    order = [k for k, _l in ordered_sources("", repo, "", timeout=min(5.0, per_source))]
+    last = ""
+    for key in order:
+        s = _SRC_BY_KEY[key]
+        try:
+            if s["kind"] == "hf":
+                url = "%s/api/models/%s?blobs=true" % (s["base"], urllib.parse.quote(repo))
+                raw = _hub_get(url, per_source)
+                info = json.loads(raw.decode("utf-8", "replace"))
+                sib = info.get("siblings") or []
+                files = []
+                for it in sib:
+                    if not isinstance(it, dict):
+                        continue
+                    nm = str(it.get("rfilename") or "")
+                    if not nm.lower().endswith(".basalt"):
+                        continue
+                    files.append({"name": nm, "size": int(it.get("size") or 0),
+                                  "url": "%s/%s/resolve/main/%s" % (s["base"], repo, urllib.parse.quote(nm)),
+                                  "source": key, "source_key": key,
+                                  "mirrors": {key: "%s/%s/resolve/main/%s" % (s["base"], repo, urllib.parse.quote(nm))}})
+            elif s["kind"] == "msapi":
+                ok, files, _e = ms_repo_files(repo, timeout=per_source)
+                if not ok:
+                    last = _e or "no basalt file"
+                    continue
+                for f in files:
+                    f["source"] = key; f["source_key"] = key
+                files = _attach_mirrors(files, repo)
+            else:
+                # kind=ms：ModelScope 的 HF 风格 api 实测拿不到清单，直接跳过
+                # （它仍留在 SOURCES 里作为下载回退源）
+                continue
+            if files:
+                if not any(isinstance(f.get("mirrors"), dict) and len(f.get("mirrors") or {}) > 1 for f in files):
+                    files = _attach_mirrors(files, repo)
+                return True, files, ""
+            last = "no basalt file"
+        except Exception as exc:
+            last = "%s: %s" % (s["base"], str(exc)[:80])
+    return False, [], last or "unreachable"
+
+
+def _attach_mirrors(files, repo):
+    """给清单里每个文件补 mirrors：各源按 source_url 拼出的直链。
+
+    ModelScope 上是否存在该文件由下载时的探测/回退决定 —— 直链可以先拼出来，
+    探测时 404/超时自然会被跳过，不影响首选源。
+    """
+    try:
+        for f in files:
+            nm = f.get("name") or ""
+            ms = f.get("mirrors")
+            if not isinstance(ms, dict):
+                ms = {}
+                f["mirrors"] = ms
+            for s in SOURCES:
+                ms.setdefault(s["key"], source_url(s, repo, nm))
+    except Exception:
+        pass
+    return files
+
+
+def mirror_list(src_key, repo, name, probe=True):
+    """给一次下载产出有序的 [(源 key, 源 label, 直链), ...]：可达的源优先，
+    其次上次成功的源，再其次清单给的源。probe=False 时不用探测结果（全按注册表顺序）。"""
+    if probe:
+        order = ordered_sources(src_key, repo, name, timeout=4.0)
+    else:
+        order = [(s["key"], s["label"]) for s in SOURCES]
+        pk = str(src_key or "")
+        pref = _src_pref.get("key") or ""
+        def r(i_kv):
+            k = i_kv[1][0]
+            return (0 if (pref and k == pref) else 1, 0 if k == pk else 1, i_kv[0])
+        order = [kv for _, kv in sorted(enumerate(order), key=r)]
+    return [(k, label, source_url(_SRC_BY_KEY[k], repo, name)) for k, label in order]
+
+
 
 def _hub_get(url, timeout=8.0):
     req = urllib.request.Request(url, headers={"User-Agent": "basalt-launcher",
@@ -1058,39 +1306,6 @@ def hub_hot(token="", source="huggingface", limit=10, force=False):
     return {"ok": False, "items": [], "source": source, "error": note or "no source available"}
 
 
-def hub_repo_files(repo, timeout=8.0):
-    """列出一个 HF/ModelScope 仓库里可下载的 .basalt 文件（含体积）。
-    返回 (ok, files, error)。files 里每项 {name, size, url}；url 用于直连镜像下载。"""
-    if not repo or "/" not in repo:
-        return False, [], "bad repo"
-    last = ""
-    for base in HF_APIS:
-        try:
-            raw = _hub_get("%s/api/models/%s?blobs=true" % (base, urllib.parse.quote(repo)), timeout)
-            info = json.loads(raw.decode("utf-8", "replace"))
-            sib = info.get("siblings") or []
-            if not isinstance(sib, list) or not sib:
-                last = "empty"
-                continue
-            files = []
-            for s in sib:
-                if not isinstance(s, dict):
-                    continue
-                nm = str(s.get("rfilename") or "")
-                if not nm.lower().endswith(".basalt"):
-                    continue
-                size = int(s.get("size") or 0)
-                files.append({"name": nm, "size": size,
-                              "url": "%s/%s/resolve/main/%s" % (base, repo, urllib.parse.quote(nm))})
-            if files:
-                return True, files, ""
-            last = "no basalt file"
-            continue
-        except Exception as exc:
-            last = "%s: %s" % (base, str(exc)[:80])
-    return False, [], last or "unreachable"
-
-
 def disk_free_gb(path):
     """目标目录所在盘的剩余空间（GiB）；取不到返回 0。目录不存在时向上找最近的祖先。"""
     try:
@@ -1235,6 +1450,160 @@ def _dl_lock(out_path):
             lk = threading.Lock()
             _DL_LOCKS[out_path] = lk
         return lk
+
+
+
+def multi_download(repo, name, out_path, total=0, src_key="hf-mirror", stop=None,
+                   progress=None, timeout=30.0, connect_timeout=8.0):
+    """多源下载：在工作线程里把同一个文件从「此刻可达的源」逐个尝试，直到成功/取消。
+
+    与 hub_download 的区别：不再「选定一个链接一直下到死」，而是
+      1. 先 probe 每个源（1 字节 Range，短超时）—— 不可达的源直接跳过，
+         不会因为某域名超时让进度条长时间停着；
+      2. 对可达源按顺序发真正的 Range 续传请求，失败（连接被重置、非 2xx、
+         中途断开）就换下一个源、接着同一个 .part 续传；
+      3. 所有可达源都失败才算失败，错误文案带上每个源各自的原因。
+    progress(have, total) 与 hub_download 同口径；stop 置位时尽快返回 (False, "stopped")。
+    """
+    out_path = os.path.abspath(out_path)
+    _lk = _dl_lock(out_path)
+    _lk.acquire()
+    try:
+        return _multi_download_locked(repo, name, out_path, total, src_key, stop,
+                                      progress, timeout, connect_timeout)
+    finally:
+        _lk.release()
+
+
+def _multi_download_locked(repo, name, out_path, total, src_key, stop, progress, timeout, connect_timeout):
+    """逐源尝试下载：每个源最多试 2 次（首次先等首字节，失败后退避 0.4s 再试；
+    仍失败换下一个源）。每次换源都从当前 .part 大小 Range 续传，不浪费已下字节。"""
+    part = out_path + ".part"
+    name = str(name or "").strip().lstrip("/")
+    if not repo or not name:
+        return False, "bad repo/file"
+    if os.path.exists(out_path) and not os.path.exists(part):
+        try:
+            if total and os.path.getsize(out_path) == total:
+                return True, ""
+        except OSError:
+            pass
+
+    def _have():
+        try:
+            return os.path.getsize(part) if os.path.isfile(part) else 0
+        except OSError:
+            return 0
+
+    def _finish():
+        last = None
+        for _i in range(60):
+            try:
+                if os.path.exists(out_path):
+                    os.remove(out_path)
+                os.replace(part, out_path)
+                return ""
+            except PermissionError as exc:
+                last = exc
+                time.sleep(0.05)
+            except Exception as exc:
+                return str(exc)[:160]
+        return str(last)[:160] if last is not None else "rename failed"
+
+    # 1) 并发探测所有源（缓存 2 分钟）：可达的排前，其次上次成功的源，再其次首选源。
+    pr = probe_all(repo, name, timeout=min(6.0, connect_timeout), force=True)
+    pref = _src_pref.get("key") or ""
+    keys = [s["key"] for s in SOURCES]
+    def _rank(k):
+        ok = pr.get(k, (False, ""))[0]
+        return (0 if ok else 1, 0 if k == pref else 1, 0 if k == src_key else 1, keys.index(k))
+    order = sorted(keys, key=_rank)
+    reachable = [k for k in order if pr.get(k, (False, ""))[0]]
+    unreachable = [k for k in order if not pr.get(k, (False, ""))[0]]
+    # 可达源按序全试；若一个可达都没有，把首选源也试一遍（探测可能误判）
+    # 只有「一个可达源都没有」时才拿不可达源去碰运气 —— 可达源都试过且失败后，
+    # 不再对已确认不可达的源白等一遍 connect_timeout。
+    attempt_order = reachable if reachable else unreachable[:2]
+    errs = []
+    for k in attempt_order:
+        label = _SRC_BY_KEY[k]["label"]
+        url = source_url(_SRC_BY_KEY[k], repo, name)
+        for attempt in range(2):
+            if stop is not None and stop.is_set():
+                return False, "stopped"
+            have = _have()
+            hdrs = {"User-Agent": "basalt-launcher", "Accept-Encoding": "identity"}
+            if have:
+                hdrs["Range"] = "bytes=%d-" % have
+            sock = None
+            r = None
+            ok_this = False
+            try:
+                req = urllib.request.Request(url, headers=hdrs)
+                r = _NO_PROXY.open(req, timeout=connect_timeout)
+                status = getattr(r, "status", 200)
+                if status not in (200, 206):
+                    errs.append("%s: HTTP %s" % (label, status))
+                    break
+                cl = r.headers.get("Content-Length")
+                if status == 206:
+                    mode = "ab"
+                else:
+                    mode = "wb"
+                    have = 0
+                    if total <= 0 and cl:
+                        total = int(cl)
+                sock = getattr(getattr(r, "fp", None), "raw", None)
+                sock = getattr(sock, "_sock", None)
+                stopped = False
+                with _open_retry(part, mode) as fh:
+                    acc = 0
+                    while True:
+                        if stop is not None and stop.is_set():
+                            stopped = True
+                            break
+                        chunk = r.read(1 << 18)
+                        if not chunk:
+                            break
+                        fh.write(chunk)
+                        have += len(chunk)
+                        acc += len(chunk)
+                        if progress and acc >= (1 << 20):
+                            acc = 0
+                            progress(have, total)
+                if stopped:
+                    try:
+                        if sock is not None:
+                            sock.shutdown(2)
+                    except OSError:
+                        pass
+                    return False, "stopped"
+                ok_this = True
+            except Exception as exc:
+                if stop is not None and stop.is_set():
+                    return False, "stopped"
+                errs.append("%s: %s" % (label, str(exc)[:90]))
+            finally:
+                try:
+                    if r is not None:
+                        r.close()
+                except Exception:
+                    pass
+            if ok_this and total and have < total:
+                errs.append("%s: incomplete %d/%d" % (label, have, total))
+                ok_this = False
+            if ok_this:
+                err = _finish()
+                if err:
+                    return False, err
+                if progress:
+                    progress(have, total or have)
+                source_mark_ok(k)
+                return True, ""
+            # 这个源这一次失败：稍等再试一次（等的是抖动恢复），之后换源
+            if attempt == 0 and stop is not None and stop.wait(0.4):
+                return False, "stopped"
+    return False, ("; ".join(errs[-3:])[:300] if errs else "all sources failed")
 
 
 

@@ -63,7 +63,7 @@ def tk_plan(model_path, opts=None):
 # 版本号的唯一来源。
 # basalt-gui.spec 会从这个变量读出来注入 exe 的文件属性（右键 → 属性 → 详细信息），
 # 界面顶栏也显示它。改版本只改这一处，别在别处再写死一个字符串。
-APP_VERSION = "1.3.0"
+APP_VERSION = "1.3.1"
 
 # PyInstaller 打包后 Tcl/Tk 脚本库被放到 _tcl_data / _tk_data，需在导入 tkinter 前指路
 if getattr(sys, "frozen", False):
@@ -793,7 +793,14 @@ STR = {
     "lib.pull": ("按仓库下载", "Download by repo"),
     "lib.pullHint": ("owner/repo；多包仓库写 owner/repo:文件名.basalt", "owner/repo, or owner/repo:file.basalt for multi-pack repos"),
     "lib.pullBtn": ("拉取", "Pull"),
-    "lib.pullSources": ("依次尝试 Hugging Face 镜像、Hugging Face 官方、ModelScope", "Tries HF mirror, Hugging Face, then ModelScope"),
+    "lib.pullSources": ("下载时自动探测并回退：ModelScope 直链 → ModelScope 镜像 → HF 镜像 → Hugging Face；单源断开自动换源续传",
+                        "Sources are probed and failed over automatically: ModelScope direct -> ModelScope mirror -> HF mirror -> Hugging Face. A dropped source is replaced and the download resumes."),
+    "lib.srcFind": ("寻找可用下载源", "Find a working source"),
+    "lib.srcFinding": ("正在探测 4 个下载源…", "Probing 4 download sources…"),
+    "lib.srcFound": ("可达 {n}/{t}：{l}", "{n}/{t} reachable: {l}"),
+    "lib.srcOk": ("{s} ✓", "{s} ok"),
+    "lib.srcBad": ("{s} ✗", "{s} down"),
+    "lib.srcRetry": ("重试下载", "Retry download"),
     # 三段筛选与「本机体检摘要 + 上次更新 + 刷新」挤在同一行：实测整行请求 980px、
     # 容器只有 907px，最后 pack 的分段控件被压掉 93px，「只看社区」整段被裁在画布外。
     # 标签收成两个字的短词（全部 / 已安装 / 社区）后整行降到 750px 左右。
@@ -9415,7 +9422,15 @@ class App:
         self.lib_p_hint.pack(fill="x", pady=(P(G.S2), 0))
         self.lib_p_dl = Btn(pi, tr("lib.dl") + "  ↓", self._lib_dl_cur, "primary", h=32)
         self.lib_p_dl.pack(anchor="w", pady=(P(G.S1), 0))
+        # 「自动寻找可下载的源」：对选中的仓库并发探测 4 个源，按可达性排序显示在右侧。
+        self.lib_p_src = tk.Label(pi, text="", bg=C.CARD, fg=C.TEXT3, font=F(12),
+                                  anchor="w", justify="left", wraplength=P(right_w - 60))
+        self.lib_p_src.pack(anchor="w", pady=(P(G.S1), 0))
+        self.lib_p_find = Btn(pi, tr("lib.srcFind"), self._lib_src_find, "secondary", h=28)
+        self.lib_p_find.pack(anchor="w", pady=(P(G.S1), 0))
         self.lib_p_dl.pack_forget()
+        self.lib_p_src.pack_forget()
+        self.lib_p_find.pack_forget()
         # 已安装的条目原来一个动作都没有：既不能加进引擎配置，也不能删文件、
         # 不能打开所在文件夹 —— 下载完就卡在这里。现在给齐三个动作。
         self.lib_p_act = tk.Frame(pi, bg=C.CARD)
@@ -10336,6 +10351,11 @@ class App:
             self.lib_p_hint.configure(text="")
             self.lib_p_dl.pack_forget()
             self.lib_p_act.pack_forget()
+            for _w in ("lib_p_src", "lib_p_find"):
+                try:
+                    getattr(self, _w).pack_forget()
+                except Exception:
+                    pass
             return
         self.lib_p_name.configure(text=r.get("model") or "–", fg=C.TEXT)
         if r.get("local"):
@@ -10419,11 +10439,19 @@ class App:
             self.lib_p_hint.configure(text=tr("lib.p.notInstalled") + "  ·  " + r["repo"],
                                       fg=C.TEXT3)
             self.lib_p_dl.pack(anchor="w", pady=(P(G.S1), 0))
+            self.lib_p_src.pack(anchor="w", pady=(P(G.S1), 0))
+            self.lib_p_find.pack(anchor="w", pady=(P(G.S1), 0))
             self.lib_p_act.pack_forget()
+            self._lib_src_paint()
         elif r.get("path"):
             # 240 = 详情面板的文字宽度（wraplength=P(right_w - 60)）
             self.lib_p_hint.configure(text=wrap_path(r["path"], 240, 12), fg=C.TEXT3)
             self.lib_p_dl.pack_forget()
+            for _w in ("lib_p_src", "lib_p_find"):
+                try:
+                    getattr(self, _w).pack_forget()
+                except Exception:
+                    pass
             if r.get("in_cfg") is False:
                 self.lib_p_use.set_text(tr("models.offUse"))
                 self.lib_p_use.set_enabled(True)
@@ -10434,6 +10462,11 @@ class App:
         else:
             self.lib_p_hint.configure(text="")
             self.lib_p_dl.pack_forget()
+            for _w in ("lib_p_src", "lib_p_find"):
+                try:
+                    getattr(self, _w).pack_forget()
+                except Exception:
+                    pass
             self.lib_p_act.pack_forget()
 
     def _lib_cur_path(self):
@@ -10806,6 +10839,8 @@ class App:
             if _pend:
                 self._lib_pending_add = ""
                 self._lib_install_downloaded(_pend)
+        elif kind == "srcfound":
+            self._lib_src_paint()
         elif kind == "repofill":
             self._lib_repo_filled(data)
 
@@ -11032,6 +11067,69 @@ class App:
         self._lib_dl_draw(now=time.time(), force=True)
         threading.Thread(target=self._lib_dl_run, args=(target, dest), daemon=True).start()
 
+    # ---------- 自动寻找可下载的源 ----------
+    def _lib_src_find(self):
+        """并发探测 4 个源（ModelScope 直链 / ModelScope 镜像 / HF 镜像 / Hugging Face），
+        按「此刻可达」排序显示，并记住首选源供下载用。"""
+        r = getattr(self, "lib_cur", {}) or {}
+        repo = r.get("repo") or ""
+        if not repo:
+            return
+        name = r.get("pack_file") or ""
+        if not name:
+            # 没指定包名：用仓库名探测（只验证清单/首页可达）
+            name = ""
+        if getattr(self, "lib_src_busy", False):
+            return
+        self.lib_src_busy = True
+        self._lib_src_res = {"repo": repo, "name": name, "items": None, "busy": True}
+        self._lib_src_paint()
+        threading.Thread(target=self._lib_src_work, args=(repo, name), daemon=True).start()
+
+    def _lib_src_work(self, repo, name):
+        try:
+            res = _tk_backend.probe_all(repo, name, timeout=5.0, force=True)
+            order = _tk_backend.ordered_sources("", repo, name, timeout=5.0)
+            order = [(k, (_tk_backend.source_by_key(k) or {}).get("label") or k) for k, _l in order]
+        except Exception as e:
+            res, order = {}, []
+        self._lib_src_res = {"repo": repo, "name": name, "items": res, "order": order,
+                             "busy": False}
+        self.lib_src_busy = False
+        self.lbq.put(("srcfound", (repo, name)))
+
+    def _lib_src_paint(self):
+        try:
+            lab = getattr(self, "lib_p_src", None)
+            if lab is None:
+                return
+            res = getattr(self, "_lib_src_res", None) or {}
+            r = getattr(self, "lib_cur", {}) or {}
+            if res.get("repo") != (r.get("repo") or ""):
+                lab.configure(text="")
+                return
+            if res.get("busy"):
+                lab.configure(text=tr("lib.srcFinding"), fg=C.TEXT3)
+                return
+            items = res.get("items") or {}
+            if not items:
+                lab.configure(text="", fg=C.TEXT3)
+                return
+            ok_n = sum(1 for v in items.values() if v[0])
+            parts = []
+            for k, label in (res.get("order") or []):
+                ok, err = items.get(k, (False, ""))
+                _src = _tk_backend.source_by_key(k) or {}
+                _lbl = (_src.get("label_en") or _src.get("label") or label) if LANG == "en" else label
+                if ok:
+                    parts.append(tr("lib.srcOk", s=_lbl))
+                else:
+                    parts.append(tr("lib.srcBad", s=_lbl))
+            lab.configure(text=tr("lib.srcFound", n=ok_n, t=len(items), l=" · ".join(parts)),
+                          fg=C.GREEN_T if ok_n else C.ORANGE_T)
+        except Exception:
+            pass
+
     def _lib_dl_cur(self):
         """右侧面板的「下载」按钮：下载当前选中的条目（有默认包名就只下那一个包）。"""
         r = getattr(self, "lib_cur", {}) or {}
@@ -11071,13 +11169,20 @@ class App:
 
     def _lib_dl_work(self, repo, want_name, fit):
         try:
-            ok, files, err = _tk_backend.hub_repo_files_q(repo)
+            # 列仓库文件清单：每次强制刷新（force=True）。旧实现走 5 分钟缓存，
+            # 上一次查询失败（比如当时 hf-mirror 正好抖了一下）会把「失败」缓存住，
+            # 用户随后点「重试」还是同一个失败结果 —— 这正是「下载总是失败」的
+            # 原因之一。现在每次点下载/重试都重新查一次，单个源短超时（6s）。
+            ok, files, err = _tk_backend.hub_repo_files_q(repo, force=True)
             if not ok:
-                # HF 镜像/官方都没有：再试 ModelScope
+                # HF 清单拿不到：再试 ModelScope 的 api/v1 清单（可能只挂在 ModelScope 上）
                 ok2, files2, err2 = _tk_backend.ms_repo_files(repo)
                 if ok2:
                     ok, files, err = ok2, files2, ""
-                else:
+                    for f in files:
+                        f.setdefault("source", "msapi")
+                        f.setdefault("source_key", "msapi")
+                if not ok:
                     # 列表阶段失败：给一句可读原因，并把原因记进体积查询结果，界面显示「仓库查询失败」
                     rfe = getattr(self, "_lib_rf_err", None)
                     if rfe is None:
@@ -11109,6 +11214,11 @@ class App:
         try:
             if hasattr(self, "lib_p_dl"):
                 self.lib_p_dl.set_enabled(not on)
+        except Exception:
+            pass
+        try:
+            if hasattr(self, "lib_p_find"):
+                self.lib_p_find.set_enabled(not on)
         except Exception:
             pass
 
@@ -11164,7 +11274,11 @@ class App:
         # 读的是 target.get("cancel") —— 两份 dict 的话取消标记永远传不到线程里。
         target = dict(target)
         target.update({"name": name, "stop": stop, "seq": self.lib_dl_seq, "cancel": False})
+        # 下载不再依赖单一 URL：repo + 文件名 + 首选源 就足以让 multi_download 自己
+        # 探测各源、自动选路与换源续传。url 仅作记录/兜底。
+        _src0 = str(target.get("source") or target.get("source_key") or "msapi")
         ctx = {"repo": repo, "name": name, "url": target.get("url") or "",
+               "source": _src0, "mirrors": target.get("mirrors") or {},
                "dest": dest, "total": total, "fit": fit, "paused": False}
         ctx.update(target)
         target = ctx
@@ -11230,10 +11344,13 @@ class App:
             _put("pullpct", (int(have), tot, pct, seq))
 
         try:
-            if is_ms:
-                ok, msg = _tk_backend._ms_download(url, out, total=total, stop=stop, progress=prog)
-            else:
-                ok, msg = _tk_backend.hub_download(url, out, total=total, stop=stop, progress=prog)
+            # v1.3.1：多源自动选路 —— 先并发探测所有源（ModelScope 直链 / ModelScope 镜像 /
+            # HF 镜像 / Hugging Face），可达的按优先级逐个尝试；某源连接重置或断开时
+            # 自动换下一个源、从同一个 .part 续传。以前只认单一链接，镜像一抖就整单失败。
+            ok, msg = _tk_backend.multi_download(
+                target.get("repo") or "", name, out, total=total,
+                src_key=target.get("source") or "msapi",
+                stop=stop, progress=prog, timeout=30.0, connect_timeout=8.0)
             if not ok and msg != "stopped" and stop is not None and stop.is_set():
                 # 这一路是被叫停（暂停/取消）时碰巧撞上的传输错误（例如连接被 reset）：
                 # 按「已停止」处理 —— 暂停就保留 .part、取消就删 .part，不要把
@@ -11318,6 +11435,8 @@ class App:
                 have = os.path.getsize(out + ".part")
             except OSError:
                 have = 0
+            # 失败信息后面附上「已试过哪些源」：multi_download 返回的是各源原因拼接，
+            # 界面文案保持简洁，先给原因。
             _put("pullmsg", (tr("lib.dlFail", e=str(msg)[:160]), C.ORANGE_T, f"fail:{have}", seq))
 
     # ---------- 社区榜单（并进模型库表格） ----------
