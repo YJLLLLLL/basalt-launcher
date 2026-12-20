@@ -17,6 +17,8 @@ basalt-launcher.json
 config.json
 basalt-diagnostics.txt
 *.tmp
+# 启动器数据目录（程序旁）：配置、价格表、按日用量、uv、诊断——全含本机状态
+basalt-launcher-data/
 
 # 网关的 key 账本与用量记录：里面有明文 key，绝对不能入库
 keys.json

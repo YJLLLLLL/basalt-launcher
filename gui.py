@@ -65,7 +65,7 @@ def tk_plan(model_path, opts=None):
 # 版本号的唯一来源。
 # basalt-gui.spec 会从这个变量读出来注入 exe 的文件属性（右键 → 属性 → 详细信息），
 # 界面顶栏也显示它。改版本只改这一处，别在别处再写死一个字符串。
-APP_VERSION = "1.3.3"
+APP_VERSION = "1.3.4"
 
 # PyInstaller 打包后 Tcl/Tk 脚本库被放到 _tcl_data / _tk_data，需在导入 tkinter 前指路
 if getattr(sys, "frozen", False):
@@ -217,12 +217,12 @@ _SCROLL_PARENT = {}
 
 # ---------------------------------------------------------------- 配置
 # 优先级：命令行 > 环境变量 > 配置文件 > 内置默认。
-# 配置文件按顺序查找：程序所在目录的 basalt-launcher.json → ~/.basalt-launcher.json
+# 配置文件按顺序查找：数据目录（数据目录/basalt-launcher.json）→ 旧版 exe 同目录/上一级的 basalt-launcher.json → ~/.basalt-launcher.json
 # 仓库里只放 config.example.json；真实配置（含密钥）不要提交。
 #
-# 打包成 onefile exe 后 sys.executable 指向 dist\basalt-launcher.exe，
-# 配置却放在仓库根目录 —— 只看 exe 同目录会读不到 api_key，界面就报
-# "无法连接"而 curl 明明 200。所以 frozen 时要同时看 exe 所在目录与它的上一级。
+# 数据目录（DATA_DIR）见 toolkit.data_dir()：exe 旁边的 basalt-launcher-data\（不可写时
+# 退回 <用户目录>\.basalt-launcher-data\）。启动器自己的状态都放这里，旧版散在用户目录的
+# ~/.basalt-launcher.json / .basalt-prices.json / .basalt-usage-daily.json 启动时迁移过来。
 if getattr(sys, "frozen", False):
     _EXE_DIR = os.path.dirname(sys.executable)
     APP_HOME = _EXE_DIR
@@ -230,9 +230,15 @@ if getattr(sys, "frozen", False):
 else:
     APP_HOME = os.path.dirname(os.path.abspath(__file__))
     _CFG_DIRS = [APP_HOME]
-CFG_CANDIDATES = [os.path.join(d, "basalt-launcher.json") for d in _CFG_DIRS]
+DATA_DIR = str(_tk_backend.data_dir())
+CFG_CANDIDATES = [os.path.join(DATA_DIR, "basalt-launcher.json")] + \
+                 [os.path.join(d, "basalt-launcher.json") for d in _CFG_DIRS]
 CFG_LOCAL = CFG_CANDIDATES[0]
 CFG_USER = os.path.join(os.path.expanduser("~"), ".basalt-launcher.json")
+# 旧版散落文件的来源目录（~）。设了 BASALT_LEGACY_HOME 时改读它 —— 测试/便携
+# 部署用，避免迁移逻辑碰到真实用户目录；默认就是当前用户主目录。
+LEGACY_HOME = (os.environ.get("BASALT_LEGACY_HOME", "").strip()
+               or os.path.expanduser("~"))
 
 DEFAULTS = {
     "upstream": "http://127.0.0.1:8080",   # 引擎地址，本机默认端口 8080
@@ -347,7 +353,7 @@ def load_cfg(path=None):
     原因：exe 可能把一个只含 {"slots":3} 的残缺文件留在 ~ 下，
     先命中的话 upstream/api_key 全丢，界面会恒报"无法连接"。
     """
-    cands = [path] if path else (CFG_CANDIDATES + [CFG_USER])
+    cands = [path] if path else (CFG_CANDIDATES + [CFG_USER, os.path.join(LEGACY_HOME, ".basalt-launcher.json")])
     best, best_path, best_score = {}, None, -1
     for p in cands:
         if not p or not os.path.isfile(p):
@@ -366,11 +372,113 @@ def load_cfg(path=None):
     return best, best_path
 
 
+def _migrate_legacy_data():
+    """把旧版散在 %USERPROFILE% 下的状态迁进数据目录（只做一次，不丢数据）。
+
+    · ~/.basalt-launcher.json     → 数据目录/basalt-launcher.json（数据目录没有时写一份）
+    · ~/.basalt-prices.json       → 数据目录/basalt-prices.json
+    · ~/.basalt-usage-daily.json  → 数据目录/basalt-usage-daily.json（旧文件保留）
+    · ~/.basalt-launcher/uv       → 数据目录/uv
+    旧文件改名 .bak_legacy 留着（不删除，万一迁移错了还能找回）。
+    返回迁移的文件数。"""
+    moved = 0
+    try:
+        dd = DATA_DIR
+        os.makedirs(dd, exist_ok=True)
+        # 1) 配置：只有数据目录还没有配置时才迁；用「最完整的那份」而不是第一份
+        dst_cfg = os.path.join(dd, "basalt-launcher.json")
+        if not os.path.isfile(dst_cfg):
+            cands = [os.path.join(d, "basalt-launcher.json") for d in _CFG_DIRS] + \
+                    [os.path.join(LEGACY_HOME, ".basalt-launcher.json")]
+            best, best_path, best_score = {}, None, -1
+            for p in cands:
+                if not p or not os.path.isfile(p) or os.path.normcase(p) == os.path.normcase(dst_cfg):
+                    continue
+                try:
+                    with open(p, encoding="utf-8") as f:
+                        d = json.load(f)
+                except Exception:
+                    continue
+                if not isinstance(d, dict):
+                    continue
+                score = sum(1 for k in ("upstream", "api_key", "engine_cwd", "engine_config")
+                            if d.get(k) not in (None, ""))
+                if score > best_score:
+                    best, best_path, best_score = d, p, score
+            if best_path and best:
+                try:
+                    tmp = dst_cfg + ".tmp"
+                    with open(tmp, "w", encoding="utf-8") as f:
+                        json.dump(best, f, ensure_ascii=False, indent=2)
+                    os.replace(tmp, dst_cfg)
+                    moved += 1
+                    # 旧配置留个备份再删（只删显式的旧名文件）
+                    try:
+                        if os.path.isfile(best_path):
+                            os.replace(best_path, best_path + ".bak_legacy")
+                    except Exception:
+                        pass
+                except Exception:
+                    pass
+        # 2) 价格表 / 按日用量：数据目录没有才搬
+        for old_name, new_name in ((".basalt-prices.json", "basalt-prices.json"),
+                                   (".basalt-usage-daily.json", "basalt-usage-daily.json")):
+            src = os.path.join(LEGACY_HOME, old_name)
+            dst = os.path.join(dd, new_name)
+            if os.path.isfile(src) and not os.path.isfile(dst):
+                try:
+                    with open(src, "rb") as f:
+                        raw = f.read()
+                    tmp = dst + ".tmp"
+                    with open(tmp, "wb") as f:
+                        f.write(raw)
+                    os.replace(tmp, dst)
+                    moved += 1
+                    try:
+                        os.replace(src, src + ".bak_legacy")
+                    except Exception:
+                        pass
+                except Exception:
+                    pass
+        # 3) 旧 ~/.basalt-launcher/uv 整个目录（只搬 uv 子目录，别的不动）
+        old_uv = os.path.join(LEGACY_HOME, ".basalt-launcher", "uv")
+        new_uv = os.path.join(dd, "uv")
+        if os.path.isdir(old_uv) and not os.path.exists(new_uv):
+            try:
+                shutil.copytree(old_uv, new_uv)
+                moved += 1
+            except Exception:
+                pass
+    except Exception:
+        pass
+    return moved
+
+
+def _cleanup_old_exe():
+    """清掉自更新留下的旧 exe 备份（basalt-launcher.exe.old）。失败无害。"""
+    try:
+        if not getattr(sys, "frozen", False):
+            return
+        exe = sys.executable
+        old = exe + ".old"
+        if os.path.isfile(old):
+            try:
+                os.remove(old)
+            except Exception:
+                pass
+    except Exception:
+        pass
+
+
 def save_cfg(d, path=None):
     """原子写入配置文件，成功返回 True。"""
     global _CFG, _CFG_PATH
-    path = path or _CFG_PATH or CFG_USER
+    path = path or _CFG_PATH or CFG_LOCAL
     try:
+        try:
+            os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+        except Exception:
+            pass
         tmp = path + ".tmp"
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump(d, f, ensure_ascii=False, indent=2)
@@ -625,6 +733,11 @@ def recommend_params(M=None, settings=None):
 def resolve_settings(cli, config_path=None):
     """合并四层来源，返回 (设置, 来源)。cli 为 dict（argparse 的 vars()）。"""
     global _CFG, _CFG_PATH
+    # 先迁移旧版散落的文件（只做一次；旧文件改名 .bak_legacy 保留），再读配置
+    try:
+        _migrate_legacy_data()
+    except Exception:
+        pass
     _CFG, _CFG_PATH = load_cfg(config_path)
     out, src = {}, {}
     for key, default in DEFAULTS.items():
@@ -1433,8 +1546,8 @@ STR = {
     "set.updRestartSrc": ("源码运行中：新版本已下载到 {p}，但无法自动替换当前 Python 进程。",
                           "Running from source: the new build was saved to {p}, but the running Python process cannot be replaced automatically."),
     "set.updRestartNow": ("重启更新", "Restart & update"),
-    "set.note": ("这些设置保存在启动器目录的 basalt-launcher.json（与 ~/.basalt-launcher.json）中。命令行参数与环境变量（如 --upstream、BASALT_*）优先于配置文件。",
-                 "These settings are stored in basalt-launcher.json beside the launcher (or ~/.basalt-launcher.json). Command-line flags and BASALT_* environment variables take precedence."),
+    "set.note": ("这些设置保存在启动器数据目录（basalt-launcher-data）的 basalt-launcher.json 中。命令行参数与环境变量（如 --upstream、BASALT_*）优先于配置文件。",
+                 "These settings are stored in basalt-launcher.json inside the launcher data folder (basalt-launcher-data). Command-line flags and BASALT_* environment variables take precedence."),
 
     "nav.system": ("系统", "System"),
     "nav.work": ("工作台", "Work"),
@@ -18760,7 +18873,11 @@ class App:
             lines.append(f"[{hms(it.get('t', 0))}] {it.get('lvl', '')} {it.get('src', '')} "
                          f"{it.get('msg', '')}")
         text = "\n".join(lines)
-        path = os.path.join(os.path.dirname(self.cfg_path or CFG_USER), "basalt-diagnostics.txt")
+        try:
+            os.makedirs(DATA_DIR, exist_ok=True)
+        except Exception:
+            pass
+        path = os.path.join(DATA_DIR, "basalt-diagnostics.txt")
         try:
             with open(path, "w", encoding="utf-8") as f:
                 f.write(text)
@@ -20283,7 +20400,7 @@ class App:
     def _sav_recalc(self):
         """从 self.mon（请求记录）聚合；纯计算，直接画指标卡与柱状图。
 
-        同时把聚合结果并入本地按日历史（~/.basalt-usage-daily.json）：
+        同时把聚合结果并入本地按日历史（<数据目录>/basalt-usage-daily.json）：
         引擎的 monitor 只在内存里留 100 条/模型、重启即清，不落盘的话
         「昨天/前天」的数据第二天必然归零（实测：今天 41 条全在 12-20，
         12-14~12-19 全是空柱）。历史与当前按「最大」合并（见
@@ -20349,7 +20466,7 @@ class App:
         """柱状图下方的一句说明：没有记录的日期为什么是空的。
 
         引擎的 monitor 只在内存里留最近 100 条/模型，重启即清 → 昨天/前天
-        在内存里根本不存在。启动器现在会把每天的量存进 ~/.basalt-usage-daily.json
+        在内存里根本不存在。启动器现在会把每天的量存进数据目录的 basalt-usage-daily.json
         （从本版本开始），所以：
           · 历史文件还不存在（升级后第一个版本）→ 说明之前的日子为什么空；
           · 近 7 天里有 ≥1 天「空」（reqs=0）→ 标一句「N 天无记录」；
@@ -22779,6 +22896,7 @@ def main():
 
     settings, sources = resolve_settings(vars(args), args.config)
     LANG = settings["lang"]
+    _cleanup_old_exe()
 
     # ---- 单实例：同一用户下只允许一个启动器 ----
     # 双击多少次 exe 都只会把已有窗口唤到前台，而不是再开一个。

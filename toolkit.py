@@ -21,10 +21,66 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import zipfile
+import sys
 from pathlib import Path
 
 GiB = 1024 ** 3
 CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0
+
+
+# ---------------------------------------------------------------- 数据目录
+# 启动器自己的所有状态（配置 / 价格表 / 按日用量 / 诊断 / uv 私有安装）都放在
+# 程序旁边的 basalt-launcher-data\ 里，而不是散在 %USERPROFILE% 下的
+# ~/.basalt-prices.json、~/.basalt-usage-daily.json、~/.basalt-launcher\ 等。
+# · exe 目录可写      → <exe 目录>\basalt-launcher-data\
+# · exe 目录不可写    → <用户目录>\.basalt-launcher-data\（便携盘 / Program Files）
+# · 源码运行          → <脚本目录>\basalt-launcher-data\（测试用 BASALT_DATA_DIR 覆盖）
+# 环境变量 BASALT_DATA_DIR / BASALT_THEME 等一样：命令行 > 环境变量 > 配置文件 > 默认。
+_DATA_DIR = Path()
+
+
+def data_dir():
+    """启动器数据目录（Path）。"""
+    return _DATA_DIR
+
+
+def _pick_data_dir():
+    """定下数据目录：程序旁可写就用程序旁，否则退回用户目录；最后兜底临时目录。"""
+    global _DATA_DIR
+    env = os.environ.get("BASALT_DATA_DIR", "").strip()
+    if env:
+        try:
+            p = Path(env).expanduser()
+            p.mkdir(parents=True, exist_ok=True)
+            _DATA_DIR = p
+            return
+        except Exception:
+            pass
+    frozen = bool(getattr(sys, "frozen", False))
+    if frozen:
+        base = Path(sys.executable).resolve().parent
+        cands = [base / "basalt-launcher-data", Path.home() / ".basalt-launcher-data"]
+    else:
+        cands = [Path(__file__).resolve().parent / "basalt-launcher-data"]
+    for cand in cands:
+        try:
+            cand.mkdir(parents=True, exist_ok=True)
+            probe = cand / ".write-probe"
+            probe.write_text("x", encoding="utf-8")
+            probe.unlink()
+            _DATA_DIR = cand
+            return
+        except Exception:
+            continue
+    try:
+        import tempfile
+        _DATA_DIR = Path(tempfile.gettempdir()) / "basalt-launcher-data"
+        _DATA_DIR.mkdir(parents=True, exist_ok=True)
+    except Exception:
+        _DATA_DIR = Path.cwd() / "basalt-launcher-data"
+
+
+_pick_data_dir()
 
 
 def _run(args, timeout=8.0, cwd=None, env=None):
@@ -549,7 +605,7 @@ def engine_doctor(path, timeout=25.0):
 
 
 # ---------------------------------------------------------------- 自动修复
-UV_HOME = os.path.join(os.path.expanduser("~"), ".basalt-launcher", "uv")
+UV_HOME = os.path.join(str(data_dir()), "uv")
 # 自动装 uv 时的索引顺序：官方源不行就换国内镜像（国内机器直连 pypi 常超时）
 UV_INDEXES = (None, "https://pypi.tuna.tsinghua.edu.cn/simple",
               "https://mirrors.aliyun.com/pypi/simple/")
@@ -595,8 +651,8 @@ def uv_usable(timeout=15.0):
 def ensure_uv(timeout=900.0):
     """拿到能用的 uv；本机没有就自动装到用户目录（不动系统环境）。
 
-    修复不能把「先去装 uv」甩给用户 —— 装 uv 只是手段，装到
-    ~/.basalt-launcher/uv 私有前缀里，不写 PATH、不动系统 Python。
+    修复不能把「先去装 uv」甩给用户 —— 装 uv 只是手段，装到数据目录的
+    uv 子目录私有前缀里，不写 PATH、不动系统 Python。
     """
     argv = uv_usable()
     if argv:
@@ -1884,7 +1940,7 @@ def check_env(settings, model_path=""):
 
 
 # ---------------------------------------------------------------- 省钱统计（本地定价）
-# 价格表存在本机 JSON（默认 ~/.basalt-prices.json），单位：元 / 百万 token，
+# 价格表存在数据目录的 basalt-prices.json（见上方 data_dir()），单位：元 / 百万 token，
 # 数值取自各官方定价页快照（2026-12 查证）。模型名做大小写无关的子串匹配，
 # 匹配不到时回退到 default 档（deepseek-flash）。
 DEFAULT_PRICES = {
@@ -1905,7 +1961,7 @@ DEFAULT_PRICES = {
 
 
 def prices_path():
-    return str(Path.home() / ".basalt-prices.json")
+    return str(data_dir() / "basalt-prices.json")
 
 
 def load_prices(path=None):
@@ -1964,7 +2020,7 @@ def request_cost(row, prices=None):
 
 def usage_daily_path():
     """按日用量历史的本地文件（跨重启保留「昨天/前天用了多少」）。"""
-    return str(Path.home() / ".basalt-usage-daily.json")
+    return str(data_dir() / "basalt-usage-daily.json")
 
 
 def _req_day(ts):
