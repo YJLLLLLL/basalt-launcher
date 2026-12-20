@@ -11,23 +11,26 @@ import ctypes
 import json
 import os
 import re
+import shutil
 import struct
 import subprocess
+import tempfile
 import threading
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import zipfile
 from pathlib import Path
 
 GiB = 1024 ** 3
 CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0
 
 
-def _run(args, timeout=8.0):
+def _run(args, timeout=8.0, cwd=None, env=None):
     try:
         proc = subprocess.run(args, capture_output=True, text=True, encoding="mbcs",
-                              errors="replace", timeout=timeout,
+                              errors="replace", timeout=timeout, cwd=cwd, env=env,
                               creationflags=CREATE_NO_WINDOW)
         return proc.returncode, (proc.stdout or "") + (proc.stderr or "")
     except FileNotFoundError:
@@ -468,11 +471,281 @@ def engine_probe(path):
     # 标出来（pymissing / cublasmissing），不让用户切完才在报错里发现。
     info["pymissing"] = not (p / ".venv" / "Scripts" / "python.exe").is_file() and \
         not (p / ".venv" / "bin" / "python").is_file()
-    bindir = p / "bin"
-    has_cublas = any((bindir / n).is_file() for n in ("cublasLt64_13.dll", "libcublasLt.so.13",
-                                                       "libcublasLt.so"))
-    info["cublasmissing"] = (not has_cublas) if os.name == "nt" else False
+    info["cublasmissing"] = (not cublas_available(p)) if os.name == "nt" else False
     return info
+
+
+_CUBLAS_LOCAL = ("cublasLt64_13.dll", "cublas64_13.dll", "libcublasLt.so.13", "libcublasLt.so")
+_CUBLAS_DLL = ("cublas64_13.dll", "cublasLt64_13.dll")
+
+
+def cublas_available(engine_dir):
+    """引擎能不能找到 CUDA 13 cuBLAS。
+
+    引擎在运行时加载 cuBLAS：先看 exe 同目录（引擎的 bin\\），找不到就走系统
+    搜索路径（PATH / 已装的 CUDA 工具包）。只查引擎自己的 bin\\ 会把「装了
+    CUDA 13 工具包」的机器误报成缺件 —— 本机实测 `basalt doctor` 报的是
+    C:\\Program Files\\NVIDIA GPU Computing Toolkit\\CUDA\\v13.5\\bin\\x64\\cublas64_13.dll。
+    """
+    p = Path(engine_dir)
+    try:
+        if any((p / "bin" / n).is_file() for n in _CUBLAS_LOCAL):
+            return True
+    except OSError:
+        pass
+    if os.name != "nt":
+        return False
+    for d in os.environ.get("PATH", "").split(os.pathsep):
+        if not d:
+            continue
+        try:
+            if any((Path(d) / n).is_file() for n in _CUBLAS_DLL):
+                return True
+        except OSError:
+            continue
+    for root in (r"C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA",
+                 r"C:\Program Files (x86)\NVIDIA GPU Computing Toolkit\CUDA",
+                 os.environ.get("CUDA_PATH", ""), os.environ.get("CUDA_HOME", "")):
+        if not root:
+            continue
+        try:
+            for d in sorted(Path(root).glob("v*"), reverse=True):
+                for sub in (d / "bin" / "x64", d / "bin"):
+                    if any((sub / n).is_file() for n in _CUBLAS_DLL):
+                        return True
+            # CUDA_PATH / CUDA_HOME 直接指向版本目录时没有 v* 这一层
+            for sub in (Path(root) / "bin" / "x64", Path(root) / "bin"):
+                if any((sub / n).is_file() for n in _CUBLAS_DLL):
+                    return True
+        except OSError:
+            continue
+    return False
+
+
+def engine_doctor(path, timeout=25.0):
+    """跑引擎自带的自检（`basalt doctor --json`），返回解析后的结果。
+
+    引擎自己的诊断最权威：一行一个缺失项并直接给修法。返回原样的 JSON dict
+    （ok / python / cuda / checks[...]）；跑不起来时返回 {"error": ...} ——
+    Windows 上缺 VC++ 运行库会让 exe 静默退出（0xC0000135），这时也要说清楚。
+    """
+    p = Path(path)
+    exe = p / "bin" / ("basalt.exe" if os.name == "nt" else "basalt")
+    if not exe.is_file():
+        return {"error": "missing bin/basalt.exe"}
+    code, out = _run([str(exe), "doctor", "--json"], timeout=timeout)
+    txt = (out or "").strip()
+    i = txt.find("{")
+    if i < 0:
+        return {"error": "timeout" if code == 124 else "exit %s, no JSON output" % code}
+    try:
+        d, _ = json.JSONDecoder().raw_decode(txt[i:])
+    except Exception as e:
+        return {"error": "unparsable output: %s" % e}
+    if not isinstance(d, dict):
+        return {"error": "unexpected output"}
+    d["_exit"] = code
+    return d
+
+
+# ---------------------------------------------------------------- 自动修复
+UV_HOME = os.path.join(os.path.expanduser("~"), ".basalt-launcher", "uv")
+# 自动装 uv 时的索引顺序：官方源不行就换国内镜像（国内机器直连 pypi 常超时）
+UV_INDEXES = (None, "https://pypi.tuna.tsinghua.edu.cn/simple",
+              "https://mirrors.aliyun.com/pypi/simple/")
+
+
+def _uv_exe_in(prefix):
+    for sub in ("Scripts", "bin"):
+        p = os.path.join(prefix, sub, "uv.exe" if os.name == "nt" else "uv")
+        if os.path.isfile(p):
+            return p
+    return None
+
+
+def uv_candidates():
+    """uv 的候选命令前缀（只做路径查找，不起子进程）。"""
+    out = []
+    u = shutil.which("uv")
+    if u:
+        out.append([u])
+    exe = _uv_exe_in(UV_HOME)          # 之前自动装到私有目录的那份
+    if exe:
+        out.append([exe])
+    for py in ("python", "py"):
+        p = shutil.which(py)
+        if p:
+            out.append([p, "-m", "uv"])
+    return out
+
+
+def uv_usable(timeout=15.0):
+    """真跑一次 `uv --version` 确认可用；返回可用的命令前缀或 None。
+
+    只查 PATH 会把「有 python 但没装 uv 模块」的机器误判成有 uv，修复跑到
+    一半才报错。调用方必须在后台线程里用它（要起子进程）。
+    """
+    for argv in uv_candidates():
+        code, _out = _run(argv + ["--version"], timeout=timeout)
+        if code == 0:
+            return argv
+    return None
+
+
+def ensure_uv(timeout=900.0):
+    """拿到能用的 uv；本机没有就自动装到用户目录（不动系统环境）。
+
+    修复不能把「先去装 uv」甩给用户 —— 装 uv 只是手段，装到
+    ~/.basalt-launcher/uv 私有前缀里，不写 PATH、不动系统 Python。
+    """
+    argv = uv_usable()
+    if argv:
+        return argv
+    py = shutil.which("python") or shutil.which("py") or shutil.which("python3")
+    if not py:
+        return None
+    try:
+        os.makedirs(UV_HOME, exist_ok=True)
+    except OSError:
+        return None
+    for idx in UV_INDEXES:
+        args = [py, "-m", "pip", "install", "--prefix", UV_HOME, "--disable-pip-version-check",
+                "--no-warn-script-location", "uv"]
+        if idx:
+            args += ["-i", idx]
+        code, _out = _run(args, timeout=timeout)
+        exe = _uv_exe_in(UV_HOME)
+        if exe and code == 0 and _run([exe, "--version"], timeout=30)[0] == 0:
+            return [exe]
+    return None
+
+
+def engine_fix_venv(path, uv=None, timeout=1800.0):
+    """在引擎目录跑 `uv sync`，按 uv.lock 建 .venv。返回 (ok, 文本)。
+
+    官方源拉不动就换国内镜像重试 —— 装依赖失败绝大多数是网络问题，
+    不该把「你换个源再试」甩给用户。
+    """
+    if not path or not os.path.isdir(path):
+        return False, "dir missing"
+    argv = uv or ensure_uv()
+    if not argv:
+        return False, "uv not found"
+    made = os.path.isfile(os.path.join(path, ".venv", "Scripts", "python.exe")) or \
+        os.path.isfile(os.path.join(path, ".venv", "bin", "python"))
+    txt = ""
+    for idx in UV_INDEXES:
+        env = None
+        if idx:
+            env = dict(os.environ, UV_INDEX_URL=idx, UV_DEFAULT_INDEX=idx)
+        code, out = _run(argv + ["sync"], timeout=timeout, cwd=path, env=env)
+        txt = (out or "").strip()[-1500:]
+        if code == 0 and (made or os.path.isfile(os.path.join(path, ".venv", "Scripts",
+                                                             "python.exe")) or
+                          os.path.isfile(os.path.join(path, ".venv", "bin", "python"))):
+            return True, txt
+    return False, txt or "uv sync failed"
+
+
+_CUBLAS_REDIST = "https://developer.download.nvidia.com/compute/cuda/redist/libcublas/"
+
+
+def _cublas_arch(engine_dir):
+    return "windows-arm64" if "arm64" in str(engine_dir).lower() else "windows-x86_64"
+
+
+def engine_fix_cublas(path, sources=(), stop=None, progress=None, timeout=60.0):
+    """把 CUDA 13 cuBLAS DLL 补进引擎的 bin\\。
+
+    先从本机其它已装引擎复制（离线、最快）；都没有再去 NVIDIA 官方 redist
+    下载对应架构的 libcublas 包，只取 cublas64_13.dll 与 cublasLt64_13.dll。
+    只补缺的，不覆盖已有文件。返回 (ok, 文本)。
+    """
+    if os.name != "nt":
+        return False, "only supported on Windows"
+    if not path or not os.path.isdir(path):
+        return False, "dir missing"
+    bindir = Path(path) / "bin"
+    try:
+        bindir.mkdir(parents=True, exist_ok=True)
+    except OSError as e:
+        return False, str(e)[:160]
+    need = [n for n in _CUBLAS_DLL if not (bindir / n).is_file()]
+    if not need:
+        return True, "already present"
+    # 1) 本机其它已装引擎里现成的 DLL
+    for src in sources or ():
+        if not src or os.path.normcase(os.path.realpath(src)) == \
+                os.path.normcase(os.path.realpath(path)):
+            continue
+        sbin = Path(src) / "bin"
+        got = []
+        for n in list(need):
+            f = sbin / n
+            try:
+                if f.is_file():
+                    shutil.copy2(str(f), str(bindir / n))
+                    got.append(n)
+                    need.remove(n)
+            except OSError:
+                continue
+        if got and not need:
+            return True, "copied from %s" % os.path.basename(str(src).rstrip("\\/"))
+    if not need:
+        return True, "copied"
+    # 2) NVIDIA 官方 redist
+    arch = _cublas_arch(path)
+    url = _CUBLAS_REDIST + arch + "/"
+    try:
+        with _NO_PROXY.open(urllib.request.Request(url, headers={"User-Agent": "basalt-launcher"}),
+                            timeout=timeout) as r:
+            html = r.read().decode("utf-8", "replace")
+    except Exception as e:
+        return False, "cannot read %s (%s)" % (url, str(e)[:120])
+    pat = re.compile(r"libcublas-%s-(\d+)\.(\d+)\.(\d+)\.(\d+)-archive\.zip" % re.escape(arch))
+    hits = pat.findall(html)
+    if not hits:
+        return False, "no libcublas archive listed at %s" % url
+    ver = max(hits, key=lambda t: tuple(int(x) for x in t))
+    name = "libcublas-%s-%s-archive.zip" % (arch, ".".join(ver))
+    try:
+        free = shutil.disk_usage(tempfile.gettempdir()).free
+    except OSError:
+        free = 0
+    if free and free < 1.6 * (1 << 30):
+        return False, "not enough free space for %s" % name
+    out = os.path.join(tempfile.gettempdir(), name)
+    ok, err = _ms_download(url + name, out, stop=stop, progress=progress, timeout=timeout)
+    if not ok:
+        return False, err or "download failed"
+    sub = "arm64" if arch.endswith("arm64") else "x64"
+    try:
+        with zipfile.ZipFile(out) as z:
+            names = z.namelist()
+            for n in list(need):
+                want = None
+                for cand in ("bin/%s/%s" % (sub, n), "bin/%s" % n, n):
+                    for m in names:
+                        if m.replace("\\", "/").endswith(cand):
+                            want = m
+                            break
+                    if want:
+                        break
+                if not want:
+                    continue
+                with z.open(want) as src_f, open(str(bindir / n), "wb") as dst_f:
+                    shutil.copyfileobj(src_f, dst_f, 1 << 20)
+                need.remove(n)
+    except Exception as e:
+        return False, "extract failed: %s" % str(e)[:160]
+    finally:
+        try:
+            os.remove(out)
+        except OSError:
+            pass
+    if need:
+        return False, "still missing: %s" % ", ".join(need)
+    return True, "downloaded %s" % name
 
 
 def _engine_version(p, exe):
@@ -646,6 +919,112 @@ def hub_modelscope(token, limit=10):
         items = bl
     items.sort(key=lambda x: (x["downloads"], x["stars"]), reverse=True)
     return {"ok": True, "items": items[:limit], "source": "modelscope"}
+
+
+def hub_search(token="", kw="", limit=20):
+    """按关键词搜 HuggingFace + ModelScope，**不加 basalt 过滤**。
+
+    榜单只列带 basalt 关键词的仓库（那些能直接跑），但用户想找的模型未必带这个
+    词 —— 没有搜索就只会得到一句"没检测到"。
+    """
+    kw = str(kw or "").strip()
+    if not kw:
+        return {"ok": False, "items": [], "source": "search", "error": "empty keyword"}
+    items, err = [], ""
+
+    def find(node):
+        if isinstance(node, list):
+            if node and isinstance(node[0], dict) and ("Name" in node[0] or "ModelName" in node[0]):
+                return node
+            for x in node:
+                r = find(x)
+                if r is not None:
+                    return r
+        elif isinstance(node, dict):
+            for x in node.values():
+                r = find(x)
+                if r is not None:
+                    return r
+        return None
+
+    q = urllib.parse.quote(kw)
+
+    def _fmt(lib, ident):
+        """这个仓库是不是 basalt 格式：True/False/None(看不出来)。"""
+        s = str(lib or "").lower()
+        low = str(ident or "").lower()
+        if s == "basalt" or "basalt" in low:
+            return True
+        if s in ("gguf", "transformers", "safetensors", "mlx", "onnx", "pytorch"):
+            return False
+        if "gguf" in low or "awq" in low or "gptq" in low:
+            return False
+        return None
+
+    for base in HF_APIS:
+        try:
+            data = json.loads(_hub_get(
+                "%s/api/models?search=%s&sort=downloads&direction=-1&limit=40" % (base, q),
+                10).decode("utf-8", "replace"))
+        except Exception as exc:
+            err = "%s: %s" % (base, str(exc)[:90])
+            continue
+        if isinstance(data, list):
+            for it in data:
+                if not isinstance(it, dict):
+                    continue
+                ident = str(it.get("id") or "")
+                if not ident:
+                    continue
+                ns, _, name = ident.partition("/")
+                if not name:
+                    ns, name = "", ident
+                items.append({"id": ident, "name": name, "namespace": ns,
+                              "downloads": int(it.get("downloads") or 0),
+                              "stars": int(it.get("likes") or 0),
+                              "lib": str(it.get("library_name") or ""),
+                              "basalt": _fmt(it.get("library_name"), ident),
+                              "url": "%s/%s" % (HF_SITE, ident), "base": base})
+            break
+    try:
+        payload = {"PageSize": 30, "PageNumber": 1, "SortBy": "Default",
+                   "Target": "", "SingleCriterion": [], "Name": kw}
+        req = urllib.request.Request(
+            MS_API, data=json.dumps(payload).encode("utf-8"),
+            headers={"Content-Type": "application/json", "Accept": "application/json",
+                     "Authorization": "Bearer " + (token or ""), "User-Agent": "basalt-launcher"},
+            method="POST")
+        with _NO_PROXY.open(req, timeout=10) as resp:
+            data = json.loads(resp.read().decode("utf-8", "replace"))
+        for m in (find(data) or []):
+            if not isinstance(m, dict):
+                continue
+            name = m.get("Name") or m.get("ModelName") or ""
+            ns = m.get("Path") or ""
+            if not ns:
+                org = m.get("Organization") or {}
+                ns = org.get("Name") or org.get("Path") or ""
+            if not name:
+                continue
+            ident = "%s/%s" % (ns, name) if ns else name
+            items.append({"id": ident, "name": name, "namespace": ns,
+                          "downloads": int(m.get("Downloads") or 0),
+                          "stars": int(m.get("Stars") or 0), "lib": "",
+                          "basalt": _fmt("", ident),
+                          "url": "%s/%s" % (MS_SITE, ident),
+                          "base": "https://www.modelscope.cn"})
+    except Exception as exc:
+        err = err or ("modelscope: %s" % str(exc)[:90])
+
+    seen, out = set(), []
+    for it in items:
+        if it["id"] in seen:
+            continue
+        seen.add(it["id"])
+        out.append(it)
+    out.sort(key=lambda x: (x["downloads"], x["stars"]), reverse=True)
+    return {"ok": bool(out), "items": out[:limit], "source": "search",
+            "error": "" if out else err}
 
 
 def hub_hot(token="", source="huggingface", limit=10, force=False):

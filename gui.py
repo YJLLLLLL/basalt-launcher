@@ -23,6 +23,10 @@ import queue
 import re
 import shutil
 import subprocess
+
+# Windows 下起子进程一律不带控制台窗口：taskkill / shell 命令否则会闪一个黑框
+# （用户点「停止引擎」时看到的那个）。
+_NO_WINDOW = 0x08000000 if os.name == "nt" else 0
 import sys
 import threading
 import time
@@ -59,7 +63,7 @@ def tk_plan(model_path, opts=None):
 # 版本号的唯一来源。
 # basalt-gui.spec 会从这个变量读出来注入 exe 的文件属性（右键 → 属性 → 详细信息），
 # 界面顶栏也显示它。改版本只改这一处，别在别处再写死一个字符串。
-APP_VERSION = "1.2.1"
+APP_VERSION = "1.2.8"
 
 # PyInstaller 打包后 Tcl/Tk 脚本库被放到 _tcl_data / _tk_data，需在导入 tkinter 前指路
 if getattr(sys, "frozen", False):
@@ -487,7 +491,8 @@ def _eng_pids():
 def _kill_pid(pid):
     try:
         r = subprocess.run(["taskkill", "/PID", str(pid), "/F", "/T"],
-                           capture_output=True, timeout=20)
+                           capture_output=True, timeout=20,
+                           creationflags=_NO_WINDOW)
         return r.returncode == 0
     except Exception:
         return False
@@ -1288,6 +1293,56 @@ STR = {
                           "Latest upstream release {v} is already on this machine; switch to it directly"),
     "ev.unknownLine": ("当前 {cur} · 暂未查到上游版本号", "Current {cur} · upstream version not available"),
     "ev.skippedHint": ("已暂缓，可稍后从上方重新检测", "Postponed; check again any time"),
+    # ---- 缺件怎么修（引擎自检）----
+    "ev.doctor": ("引擎自检", "Engine self-check"),
+    "ev.fixTitle": ("这个版本现在起不来", "This version cannot start"),
+    "ev.fixIntro": ("点「一键修复」，程序自己做完下面这些：",
+                    "Press \"Fix automatically\" and the launcher does all of this:"),
+    "ev.fixWillVenv": ("自动装好 uv，并按引擎自带的 uv.lock 建好 .venv",
+                       "install uv and create .venv from the engine's uv.lock"),
+    "ev.fixWillCublas": ("自动补齐 CUDA 13 cuBLAS 动态库（本机别的版本有就复制，没有就自动下载）",
+                         "install the CUDA 13 cuBLAS libraries (copied from another local version, or downloaded)"),
+    "ev.fixOpen": ("打开引擎目录", "Open engine folder"),
+    "ev.fixDoctorBusy": ("正在运行引擎自检…", "Running the engine self-check…"),
+    "ev.fixDoctorOk": ("引擎自检通过：当前环境可以启动。",
+                       "Engine self-check passed: it can start in this environment."),
+    "ev.fixDoctorPy": ("引擎自检：Python 环境不完整（{p}）。",
+                       "Engine self-check: the Python environment is incomplete ({p})."),
+    "ev.fixDoctorCublas": ("引擎自检：找不到 cuBLAS 13。",
+                           "Engine self-check: cuBLAS 13 was not found."),
+    "ev.fixDoctorFail": ("引擎自检没能运行：{e}",
+                         "The engine self-check could not run: {e}"),
+    "ev.fixDoctorOther": ("引擎自检：{m}", "Engine self-check: {m}"),
+    "ev.fixAuto": ("一键修复", "Fix automatically"),
+    "ev.fixBusy": ("修复正在进行中…", "A fix is already running…"),
+    "ev.fixStepUv": ("正在自动安装 uv（装在用户目录，不动系统环境）",
+                     "Installing uv automatically (user folder, system untouched)"),
+    "ev.fixStepVenv": ("正在按 uv.lock 建 .venv，首次可能要几分钟",
+                       "Creating .venv from uv.lock; the first run may take a few minutes"),
+    "ev.fixStepCublas": ("正在补齐 cuBLAS 13 动态库",
+                         "Installing the cuBLAS 13 libraries"),
+    "ev.fixStepCheck": ("正在复检", "Re-checking"),
+    "ev.fixDone": ("已修好，引擎自检通过，可以启动了",
+                   "Fixed; the engine self-check passed and it can start"),
+    "ev.fixDonePartial": ("修复做完了，但引擎自检还有没通过的项目",
+                          "The fix ran, but the engine self-check still reports failures"),
+    "ev.fixFail": ("修复失败：{e}", "Fix failed: {e}"),
+    "ev.fixUvFail": ("自动安装 uv 失败：{e}", "Automatic uv installation failed: {e}"),
+    "ev.fixNothing": ("没有可自动修复的项", "Nothing to fix automatically"),
+    "lib.searchPh": ("搜模型名，例如 Muse Glimmer", "Search a model name, e.g. Muse Glimmer"),
+    "lib.search": ("搜索", "Search"),
+    "lib.searchClear": ("清除搜索", "Clear search"),
+    "lib.searching": ("正在搜索「{k}」…", "Searching for \"{k}\"…"),
+    "lib.searchGot": ("搜索「{k}」：{n} 条", "{n} results for \"{k}\""),
+    "lib.searchNone": ("没搜到「{k}」，换个关键词试试", "Nothing found for \"{k}\" — try another keyword"),
+    "lib.searchEmpty": ("先输入模型名再搜索", "Type a model name first"),
+    "lib.fit.notBasalt": ("非 basalt 格式", "Not basalt format"),
+    "lib.p.notBasalt": ("这个仓库不是 basalt 格式（{repo}），引擎跑不了，所以不给下载",
+                        "This repo is not in basalt format ({repo}); the engine cannot run it, so no download is offered"),
+    "ev.readyStart": ("引擎安装已就绪，请启动引擎",
+                      "The engine is installed and ready — start it"),
+    "ev.switchTo": ("切换到 {v}", "Switch to {v}"),
+    "ev.readyRunning": ("引擎已在运行", "The engine is running"),
     # ---- 检测更新 / 更新预览 ----
     "ev.check": ("检测更新", "Check for updates"),
     "ev.checking": ("正在检查更新…", "Checking for updates…"),
@@ -1423,6 +1478,9 @@ STR = {
     "ov.decode": ("解码", "Decode"),
     "ov.prefill": ("预填充", "Prefill"),
     "ov.best": ("最佳 {v} tok/s · {n} tok", "Best {v} tok/s · {n} tok"),
+    "ov.bestNone": ("最佳 —", "Best —"),
+    "ov.staleNote": ("引擎已停止 · 显示上一轮的数据",
+                     "Engine stopped · showing the last run"),
     "ov.last": ("上次 {n} tok / {s} s · {p}% 缓存", "Last {n} tok / {s} s · {p}% cached"),
     # 缓存命中很高时，真正送进模型算的只有**新增**那几个 token。
     # 这时拿总 prompt 做说明会和主值差两个数量级，换成新增量。
@@ -7637,6 +7695,10 @@ class App:
             _fit_height()
         cv.bind("<Configure>", _resize)
         self._bind_scroll(cv, key)
+        fr = getattr(self, "_scroll_frames", None)
+        if fr is None:
+            fr = self._scroll_frames = {}
+        fr[cv] = (inner, win)
         return inner
 
     def _scroll_host(self, parent, key):
@@ -7671,6 +7733,10 @@ class App:
         # （Tk 的滚轮事件不冒泡到父画布，只在绑定的那个控件上触发一次）。
         setattr(self, "cv_" + key, cv)
         self._register_scroll(cv, key)
+        fr = getattr(self, "_scroll_frames", None)
+        if fr is None:
+            fr = self._scroll_frames = {}
+        fr[cv] = (inner, win)
         return inner
 
     def _page_slots(self):
@@ -8782,6 +8848,17 @@ class App:
                             value="all", cmd=self._lib_set_filter, h=28, padx=10)
         self.lib_mask.pack(side="right", padx=(P(G.S2), 0))
 
+        # ---- 搜索：默认榜单只列 basalt 格式的仓库（那些能直接跑）。想找别的模型
+        # 就得能自己搜 —— 否则用户只会得到一句"没检测到"，还得去网页找。
+        srow = tk.Frame(f, bg=C.BG)
+        srow.pack(fill="x", pady=(0, P(G.S2)))
+        self.lib_kw = self.field(srow, placeholder=tr("lib.searchPh"))
+        self.lib_kw.pack(side="left", fill="x", expand=True, padx=(0, P(G.S2)))
+        self.lib_kw.entry.bind("<Return>", lambda e: self._lib_search())
+        self.btn(srow, tr("lib.search"), self._lib_search, "primary").pack(side="left")
+        self.btn(srow, tr("lib.searchClear"), self._lib_search_clear, "secondary").pack(
+            side="left", padx=(P(G.S2), 0))
+
         # ---- 列表 + 右侧详情：左右分栏
         # 原来表格只占左边约 560px，右边 400 多像素是一片纯白，用户直接问
         # "你实在想不到有用的东西来放了吗"。那里的空间正好放选中模型的详情
@@ -9184,6 +9261,8 @@ class App:
                                       "downloads": int(it.get("downloads") or 0),
                                       "stars": int(it.get("stars") or 0),
                                       "size_known": bool(size),
+                                      "basalt": it.get("basalt"),
+                                      "from_search": it.get("from_search"),
                                       "arch": "", "ctx": "",
                                       "cmd": "", "doc": ""}))
         # 3) 本机有、前面没提的
@@ -9257,7 +9336,10 @@ class App:
         # 速度区间要按内存余量下调； ram 在 _lib_merge 里是局部变量，这里取一次
         _vram_host, _ram_host = self._lib_host_res()
         rows = []
+        kw_on = bool(getattr(self, "lib_search_kw", ""))
         for r in self.lib_merged:
+            if kw_on and not r.get("from_search"):
+                continue          # 搜索时只给搜到的结果，别把本机其它模型混进来
             if self.lib_filter == "installed" and not r.get("local"):
                 continue
             if self.lib_filter == "community" and r.get("src") != "hub":
@@ -9267,7 +9349,7 @@ class App:
         for i, r in enumerate(rows):
             tags = []
             # 只有"不可行"挂红字；其余档位靠文字说明，不整行染色
-            if r.get("fit") == FIT_NO:
+            if r.get("fit") == FIT_NO or r.get("basalt") is False:
                 tags.append(FIT_NO)
             if r.get("local"):
                 tags.append("installed")
@@ -9278,6 +9360,8 @@ class App:
                                     r.get("size")) if r.get("size") else "")
             speed_txt = (("~" if (speed and not r.get("local")) else "")
                          + f"{speed} t/s") if speed else "–"
+            if r.get("basalt") is False:
+                speed_txt = "–"           # 不是 basalt 格式，谈不上跑多快
             # 体积列只有两种值：本机实测、或仓库文件清单/文档表的实数，或按参数量估的。
             # 估的一律带 ~，免得同一列里"缺数"与"~21.7 GiB"（猜的）混在一起分不清。
             # 单位写 GiB：文件里是 34,384,266,513 字节，按 1024³ 除得 32.0，
@@ -9290,7 +9374,8 @@ class App:
                 tr("lib.local.yes") if r.get("local") else tr("lib.local.no"),
                 src_txt.get(r.get("src"), r.get("src") or "–"),
                 sz,
-                fit_txt.get(r.get("fit"), tr("lib.fit.unknown")),
+                (tr("lib.fit.notBasalt") if r.get("basalt") is False
+                 else fit_txt.get(r.get("fit"), tr("lib.fit.unknown"))),
                 speed_txt))
         self.lib_stat.configure(text=tr("lib.updated", t=hms(self.lib_at)) if self.lib_at else "")
         self._lib_name_w = None
@@ -9453,10 +9538,14 @@ class App:
         if r.get("size"):
             sz = ("~" if r.get("est") else "") + f"{r['size']:.1f} GiB"
         rows["size"].configure(text=sz)
-        rows["fit"].configure(
-            text={FIT_OK: tr("lib.fit.ok"), FIT_TIGHT: tr("lib.fit.tight"),
-                  FIT_SLOW: tr("lib.fit.slow"), FIT_NO: tr("lib.fit.no")}.get(
-                      r.get("fit"), tr("lib.fit.unknown")))
+        if r.get("basalt") is False:
+            rows["fit"].configure(text=tr("lib.fit.notBasalt"))
+            self.lib_p_metric.configure(text="")
+        else:
+            rows["fit"].configure(
+                text={FIT_OK: tr("lib.fit.ok"), FIT_TIGHT: tr("lib.fit.tight"),
+                      FIT_SLOW: tr("lib.fit.slow"), FIT_NO: tr("lib.fit.no")}.get(
+                          r.get("fit"), tr("lib.fit.unknown")))
         # 适配一行给具体数字：显存能占多少比例、预计多少 tok/s
         vram, ram = self._lib_host_res()
         if r.get("fit"):
@@ -9476,12 +9565,21 @@ class App:
         self.lib_p_note.configure(text=" \u00b7 ".join(note))
         # 社区条目：右侧给下载主按钮；本机已装的条目给「加入引擎配置 / 定位 / 删除」
         if r.get("repo") and not r.get("local"):
-            self.lib_p_hint.configure(text=tr("lib.p.notInstalled") + "  ·  " + r["repo"])
+            if r.get("basalt") is False:
+                # GGUF / transformers 之类的仓库：拉下来引擎也跑不了。与其让人
+                # 花几十分钟下几十 GB 再发现用不了，不如现在就说清楚、不给按钮。
+                self.lib_p_hint.configure(text=tr("lib.p.notBasalt", repo=r["repo"]),
+                                          fg=C.ORANGE_T)
+                self.lib_p_dl.pack_forget()
+                self.lib_p_act.pack_forget()
+                return
+            self.lib_p_hint.configure(text=tr("lib.p.notInstalled") + "  ·  " + r["repo"],
+                                      fg=C.TEXT3)
             self.lib_p_dl.pack(anchor="w", pady=(P(G.S1), 0))
             self.lib_p_act.pack_forget()
         elif r.get("path"):
             # 240 = 详情面板的文字宽度（wraplength=P(right_w - 60)）
-            self.lib_p_hint.configure(text=wrap_path(r["path"], 240, 12))
+            self.lib_p_hint.configure(text=wrap_path(r["path"], 240, 12), fg=C.TEXT3)
             self.lib_p_dl.pack_forget()
             self.lib_p_act.pack(fill="x", pady=(P(G.S1), 0))
         else:
@@ -9539,7 +9637,7 @@ class App:
         def go():
             try:
                 r = subprocess.run(cmd, shell=True, capture_output=True, text=True,
-                                   errors="replace",
+                                   errors="replace", creationflags=_NO_WINDOW,
                                    cwd=getattr(self, "eng_engine_dir", None) or None)
                 for line in (r.stdout or "").splitlines()[-200:]:
                     self._eng_log(line)
@@ -9742,12 +9840,105 @@ class App:
         raw, items = res
         self.hot_data = raw or {}
         if items:
-            self.lib_hot = list(items)
+            self._lib_hot_default = list(items)
             self.lib_hot_error = ""
         else:
             self.lib_hot_error = str((raw or {}).get("error") or "")
+        if getattr(self, "lib_search_kw", ""):
+            return                      # 正在看搜索结果，别把榜单盖回来
+        if items:
+            self.lib_hot = list(items)
         if hasattr(self, "lib_tv"):
             self._lib_fill()
+
+    # ---- 搜索：榜单只认 basalt 关键词，搜索按用户输入的词查两个源 ----
+    def _lib_search(self):
+        kw = ""
+        try:
+            kw = (self.lib_kw.entry.get() or "").strip()
+            ph = tr("lib.searchPh")
+            if ph and kw.startswith(ph):
+                kw = kw[len(ph):].strip()      # 占位文字没被 FocusIn 清掉时兜底
+        except Exception:
+            pass
+        if not kw:
+            self._toast(tr("lib.searchEmpty"), 2200)
+            return
+        if getattr(self, "lib_search_busy", False):
+            return
+        self.lib_search_busy = True
+        self.lib_stat.configure(text=tr("lib.searching", k=kw))
+
+        def work():
+            try:
+                res = _tk_backend.hub_search("", kw, 20)
+            except Exception as ex:
+                res = {"ok": False, "items": [], "error": str(ex)[:160]}
+            out = []
+            for it in (res.get("items") or []):
+                e = dict(it)
+                e.setdefault("size_gib", 0.0)
+                e.setdefault("files", [])
+                e["from_search"] = True
+                out.append(e)
+            # 先把结果摆出来：搜索本身就要几秒，再等体积探测就变成"点了没反应"。
+            self._ui(lambda r=res, o=list(out), k=kw: self._lib_search_done(r, o, k, False))
+            for e in out:
+                if e.get("basalt") is False:
+                    continue          # 已知不是 basalt 格式，探体积没意义
+                repo = e.get("id") or ""
+                if not repo:
+                    continue
+                try:
+                    ok, files, _err = _tk_backend.hub_repo_files_q(repo, timeout=5.0)
+                    if ok and files:
+                        files = sorted(files, key=lambda f: int(f.get("size") or 0),
+                                       reverse=True)
+                        e["files"] = [{"name": f["name"], "size": f.get("size") or 0}
+                                      for f in files]
+                        e["size_gib"] = parse_size_gib(files[0].get("size") or 0)
+                        e["basalt"] = any(str(f.get("name", "")).lower().endswith(".basalt")
+                                          for f in e["files"])
+                except Exception:
+                    pass
+                self._ui(lambda r=res, o=list(out), k=kw:
+                         self._lib_search_done(r, o, k, False))
+            self._ui(lambda r=res, o=out, k=kw: self._lib_search_done(r, o, k, True))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _lib_search_done(self, res, items, kw, final=True):
+        self.lib_search_busy = not final
+        self.lib_search_kw = kw if items else ""
+        self.lib_hot = list(items or [])
+        self.lib_filter = None
+        try:
+            self.lib_mask.set_value("all")
+        except Exception:
+            pass
+        if hasattr(self, "lib_tv"):
+            self._lib_fill()
+        if items:
+            self.lib_stat.configure(text=tr("lib.searchGot", k=kw, n=len(items)))
+        else:
+            self.lib_stat.configure(text=tr("lib.searchNone", k=kw))
+
+    def _lib_search_clear(self):
+        self.lib_search_kw = ""
+        self.lib_search_busy = False
+        try:
+            self.lib_kw.entry.delete(0, "end")
+        except Exception:
+            pass
+        self.lib_hot = list(getattr(self, "_lib_hot_default", None) or self.lib_hot or [])
+        self.lib_filter = None
+        try:
+            self.lib_mask.set_value("all")
+        except Exception:
+            pass
+        if hasattr(self, "lib_tv"):
+            self._lib_fill()
+        self.lib_stat.configure(text=tr("lib.updated", t=hms(self.lib_at)) if self.lib_at else "")
 
     def _lib_hot_clear_filter(self):
         self.lib_filter = None
@@ -10801,10 +10992,12 @@ class App:
                 # 所以先向上找到祖先链，把最外层 basalt 进程连同子树一起收掉。
                 root = self._engine_root_pid(info["pid"])
                 subprocess.run(["taskkill", "/PID", str(root), "/T", "/F"],
-                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                               creationflags=_NO_WINDOW)
                 if root != info["pid"]:
                     subprocess.run(["taskkill", "/PID", str(info["pid"]), "/T", "/F"],
-                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                   creationflags=_NO_WINDOW)
             else:
                 os.kill(info["pid"], 15)
         except Exception as e:
@@ -10818,7 +11011,8 @@ class App:
         self._eng_log(f"{what}: {cmd}")
         try:
             if sys.platform == "win32":
-                r = subprocess.run(cmd, shell=True, capture_output=True, text=True, errors="replace")
+                r = subprocess.run(cmd, shell=True, capture_output=True, text=True,
+                                   errors="replace", creationflags=_NO_WINDOW)
             else:
                 import shlex
                 r = subprocess.run(shlex.split(cmd), capture_output=True, text=True, errors="replace")
@@ -10892,6 +11086,8 @@ class App:
         不清的话概览会一直挂着「就绪 · 旧模型名」和上一次的速率，
         而顶栏已经写着「引擎未运行」—— 一屏之内自相矛盾。
         """
+        if self.M:
+            self._M_last = dict(self.M)      # 留给概览画"上一轮"的趋势与专家分布
         self.M = None
         self.S_health = None
         self.S_status = None
@@ -11155,11 +11351,20 @@ class App:
         self.ev_check_btn = self.btn(hv, tr("ev.check"), self._ev_check, "plain")
         self.ev_check_btn.pack(side="right")
         self.btn(hv, tr("ev.rescan"), self._ev_rescan, "plain").pack(side="right", padx=(0, P(G.S2)))
+        self.btn(hv, tr("ev.doctor"), self._ev_doctor_click, "plain").pack(
+            side="right", padx=(0, P(G.S2)))
         self.ev_head_lbl = tk.Label(sv, text="", bg=C.CARD, fg=C.TEXT2, font=F(13),
                                     anchor="w", justify="left", wraplength=P(860))
         self.ev_head_lbl.pack(fill="x", pady=(0, P(G.S2)))
         self.ev_btn_box = tk.Frame(sv, bg=C.CARD)
         self.ev_btn_box.pack(fill="x", pady=(0, P(G.S3)))
+        # 缺件时的「怎么修」块：缺什么 → 在哪修 → 跑什么命令。默认不占位，
+        # 只有当前版本起不来时才 pack 进来。
+        self.ev_fix = tk.Frame(sv, bg=C.CARD)
+        self._ev_doctor = {}                  # 引擎目录 -> basalt doctor 的结果
+        self._ev_doctor_busy = set()
+        self._ev_fixing = False               # 一键修复进行中
+        self._ev_fix_note = ""                # 当前修复步骤（给界面看）
         self.ev_cv = tk.Canvas(sv, bg=C.CARD, highlightthickness=0, height=P(56), width=1)
         self.ev_cv.pack(fill="x")
         self.ev_cv.bind("<Configure>", lambda e: self._ev_paint())
@@ -11217,7 +11422,13 @@ class App:
     def _chk_done(self, res):
         self._chk_busy = False
         self.chk_res = res
-        self._chk_paint()
+        # 自检卡在版本卡上面：它的高度一变，下面的内容整块跟着动。版本列表
+        # 此刻在视口里就把视口拉回原位（不在视口就不动滚动条）。
+        st = self._anchor_begin()
+        try:
+            self._chk_paint()
+        finally:
+            self._anchor_end(st)
 
     def _chk_paint(self):
         cv = getattr(self, "chk_cv", None)
@@ -11330,6 +11541,31 @@ class App:
                     parents.append(par)
         except Exception:
             pass
+        # 本次会话里见过的每一个引擎目录都要留在扫描范围里。切版本会把
+        # settings.engine_dir / eng_engine_dir 一起改掉，只按它们推父目录的
+        # 话，刚切走的那一份会立刻从列表里消失（实测切到 v0.8.0 后 v0.10.0
+        # 整行不见，既切不回去也卸载不了，页面还跟着少一行）。
+        known = set(getattr(self, "_ev_known", None) or ())
+        try:
+            for it in (getattr(self, "ev_inst", None) or []):
+                kp = str(it.get("path") or "")
+                if kp:
+                    known.add(kp)
+        except Exception:
+            pass
+        self._ev_known = known
+        for kp in known:
+            par = os.path.dirname(kp.rstrip("\\/"))
+            if par and par not in parents:
+                parents.append(par)
+        # 引擎常装在 <根>/basalt-launcher/engine/ 下（发布器自己就在那个目录里），
+        # 只扫 <根> 扫不到它 —— 补上这两个固定子目录，重启后也不靠「当前版本
+        # 恰好指向它」才看得见。
+        for p in list(parents):
+            for sub in (os.path.join("basalt-launcher", "engine"), "engine"):
+                q = os.path.join(p, sub)
+                if q not in parents and os.path.isdir(q):
+                    parents.append(q)
         parents = [p for p in parents if p and os.path.isdir(p)]
 
         def work():
@@ -11337,7 +11573,8 @@ class App:
             # 联网查上游是 1~10 秒的量级（网络抖动时更久）。旧实现把两件事
             # 绑在一个 work 里，网慢时列表会一直停在「正在扫描」。
             try:
-                found = _tk_backend.engine_scan(parents, active=active)
+                found = _tk_backend.engine_scan(parents, active=active,
+                                                registry=sorted(known))
             except Exception:
                 found = []
             self._ui(lambda: self._ev_done(found, None, None, local_only=True))
@@ -11360,6 +11597,15 @@ class App:
     def _ev_done(self, found, tag, info=None, local_only=False):
         self._ev_scanning = False
         self.ev_inst = found or []
+        try:
+            kn = set(getattr(self, "_ev_known", None) or ())
+            for it in (found or []):
+                kp = str(it.get("path") or "")
+                if kp:
+                    kn.add(kp)
+            self._ev_known = kn
+        except Exception:
+            pass
         if local_only:
             # 本地扫描先回填：版本号沿用上一轮的缓存（ev_ver），
             # 联网结果回来后再走一次 _ev_done 更新「上游最新」。
@@ -11369,14 +11615,28 @@ class App:
             self.ev_ver = {"latest": tag or "", "ver": (tag or "").lstrip("v")}
         if info:
             self.ev_info = info
-        self._ev_paint()
-        self._ev_refresh_conclusion()
+        # 重画前后把版本列表钉在屏幕原位：结论行/动作行重建成别的按钮、列表
+        # 少一行，页面高度都会变，滚动偏移不动的话整块内容就上下跳。
+        st = self._anchor_begin()
+        try:
+            self._ev_paint()
+            self._ev_refresh_conclusion()
+            self._ev_paint_fix()
+        finally:
+            self._anchor_end(st)
         # 重画后按绝对位置还原视口：只靠比例的话，列表从 3 行变 2 行、画布
         # 变矮，同一比例会落到更上面，用户看到的就是「界面往上抬了一下」。
         try:
             cv = getattr(self, "ev_cv", None)
             if cv is not None and App._alive(cv):
                 self._scroll_restore(cv, getattr(self, "_ev_top", 0.0))
+        except Exception:
+            pass
+        # 当前版本起不来时，让引擎自己说缺什么、怎么修（basalt doctor）。
+        try:
+            it = self._ev_active_item()
+            if it is not None and (it.get("pymissing") or it.get("cublasmissing")):
+                self._ev_doctor_run(str(it.get("path") or ""))
         except Exception:
             pass
 
@@ -11475,7 +11735,15 @@ class App:
             lbl.configure(text=tr("ev.none"), fg=C.TEXT3)
         if box is None or not App._alive(box):
             return
-        if kind == "up_to_date":
+        active_bad = self._ev_active_bad()
+        if not active_bad and kind in ("up_to_date", "outdated", "newer_local"):
+            # 当前版本能起：直接把「下一步该干什么」说出来。别再让「先切到旧版」
+            # 那种按钮在压根没问题的时候也杵在卡片上 —— 用户会以为哪里不对。
+            running = str(getattr(self, "engine_state", "")) in ("running", "ready")
+            tk.Label(box, text=tr("ev.readyRunning" if running else "ev.readyStart"),
+                     bg=C.CARD, fg=C.GREEN_T, font=F(12, "bold"), anchor="w",
+                     justify="left").pack(side="left", padx=(0, P(G.S2)))
+        if kind == "up_to_date" and active_bad:
             # 当前这份缺 .venv/cuBLAS：给出「切到可用的旧版」的可点路径，
             # 而不是让用户自己去列表里逐行看。
             _usable = None
@@ -11531,8 +11799,11 @@ class App:
                             "secondary", h=28)
                     b.pack(side="left", padx=(P(G.S2), 0))
                 else:
-                    b = Btn(box, tr("ev.switchOnly"), lambda p=hit.get("path") or "": self._ev_use(p),
-                            "primary", h=28)
+                    # 当前版本已经能起时，主线是「去启动」，切新版只是可选升级：
+                    # 按钮写清切到哪个版本，并降为次按钮，别和就绪提醒抢主次。
+                    b = Btn(box, tr("ev.switchTo", v=v["latest"]),
+                            lambda p=hit.get("path") or "": self._ev_use(p),
+                            "secondary" if not active_bad else "primary", h=28)
                     b.pack(side="left")
                     tk.Label(box, text=tr("ev.newerLocalSub"), bg=C.CARD, fg=C.TEXT3,
                              font=F(12)).pack(side="left", padx=(P(G.S2), 0))
@@ -11545,6 +11816,271 @@ class App:
                 self._scroll_restore(cv0, getattr(self, "_ev_top", 0.0))
         except Exception:
             pass
+
+    # ---- 缺件怎么修：引擎自带的 basalt doctor 是最权威的诊断 ----
+    def _ev_active_item(self):
+        for it in (getattr(self, "ev_inst", None) or []):
+            if it.get("active"):
+                return it
+        return None
+
+    def _ev_active_bad(self):
+        """当前版本是不是起不来：静态探测和引擎自检任一说了算。"""
+        it = self._ev_active_item()
+        if it is None:
+            return False
+        if it.get("pymissing") or it.get("cublasmissing"):
+            return True
+        doc = (getattr(self, "_ev_doctor", None) or {}).get(str(it.get("path") or "")) or {}
+        if doc and not doc.get("error") and not doc.get("ok", True):
+            return True
+        return False
+
+    def _ev_open_dir(self, path):
+        try:
+            os.startfile(path)
+        except Exception:
+            pass
+
+    def _ev_doctor_click(self):
+        it = self._ev_active_item()
+        if it is None:
+            return
+        self._ev_doctor_run(str(it.get("path") or ""), force=True)
+
+    def _ev_doctor_run(self, path, force=False):
+        """后台跑 `basalt doctor --json`（1~2 秒量级，绝不能放主线程）。"""
+        if not path or not os.path.isdir(path):
+            return
+        cache = getattr(self, "_ev_doctor", None)
+        if cache is None:
+            cache = self._ev_doctor = {}
+        busy = getattr(self, "_ev_doctor_busy", None)
+        if busy is None:
+            busy = self._ev_doctor_busy = set()
+        if path in busy or (not force and path in cache):
+            return
+        busy.add(path)
+        st = self._anchor_begin()
+        try:
+            self._ev_paint_fix()
+        finally:
+            self._anchor_end(st)
+
+        def work():
+            try:
+                res = _tk_backend.engine_doctor(path)
+            except Exception as ex:
+                res = {"error": str(ex)}
+            self._ui(lambda: self._ev_doctor_done(path, res))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _ev_doctor_done(self, path, res):
+        cache = getattr(self, "_ev_doctor", None)
+        if cache is None:
+            cache = self._ev_doctor = {}
+        cache[path] = res or {}
+        busy = getattr(self, "_ev_doctor_busy", None)
+        if busy is not None:
+            busy.discard(path)
+        if getattr(self, "_ev_fix_wait", False):
+            # 一键修复跑完后的最终结论：以复检结果为准，不提前报喜。
+            self._ev_fix_wait = False
+            self._ev_fix_note = ""
+            ok = bool(res) and not (res or {}).get("error") and bool((res or {}).get("ok"))
+            self._toast(tr("ev.fixDone") if ok else tr("ev.fixDonePartial"), 3800,
+                        kind="info" if ok else "warn")
+        st = self._anchor_begin()
+        try:
+            self._ev_paint_fix()
+        finally:
+            self._anchor_end(st)
+
+    def _ev_paint_fix(self):
+        """当前版本起不来时，把「缺什么、在哪修、跑什么命令」直接写进版本卡。
+
+        静态探测只说缺什么；引擎自己的 doctor 说缺什么 + 怎么修。两边都放，
+        以 doctor 为准 —— 它说能启动，就不再吓唬人。
+        """
+        box = getattr(self, "ev_fix", None)
+        if box is None or not App._alive(box):
+            return
+        for w in box.winfo_children():
+            w.destroy()
+        it = self._ev_active_item()
+        if it is None:
+            if box.winfo_manager():
+                box.pack_forget()
+            return
+        path = str(it.get("path") or "")
+        doc = (getattr(self, "_ev_doctor", None) or {}).get(path) or {}
+        busy = path in (getattr(self, "_ev_doctor_busy", None) or ())
+        probe_bad = bool(it.get("pymissing") or it.get("cublasmissing"))
+        doc_ran = bool(doc) and not doc.get("error")
+        doc_ok = doc_ran and bool(doc.get("ok"))
+        if not probe_bad and not (doc_ran and not doc_ok):
+            if box.winfo_manager():
+                box.pack_forget()
+            return
+        tk.Label(box, text=tr("ev.fixTitle"), bg=C.CARD, fg=C.TEXT, font=F(13, "bold"),
+                 anchor="w").pack(fill="x", pady=(0, P(G.S1)))
+        if doc_ok:
+            tk.Label(box, text=tr("ev.fixDoctorOk"), bg=C.CARD, fg=C.GREEN_T, font=F(13),
+                     anchor="w", justify="left", wraplength=P(860)).pack(fill="x")
+        else:
+            # 不给「你去装 uv / 你去下载 DLL」这类手工步骤：用户只需要点一下按钮，
+            # 剩下的由 _ev_fix_click 在后台做完。
+            tk.Label(box, text=tr("ev.fixIntro"), bg=C.CARD, fg=C.TEXT2, font=F(13),
+                     anchor="w", justify="left", wraplength=P(860)).pack(fill="x")
+            if it.get("pymissing"):
+                tk.Label(box, text="· " + tr("ev.fixWillVenv"), bg=C.CARD, fg=C.TEXT,
+                         font=F(13), anchor="w", justify="left",
+                         wraplength=P(860)).pack(fill="x", pady=(P(G.S1), 0))
+            if self._ev_cublas_bad(it, doc):
+                tk.Label(box, text="· " + tr("ev.fixWillCublas"), bg=C.CARD, fg=C.TEXT,
+                         font=F(13), anchor="w", justify="left",
+                         wraplength=P(860)).pack(fill="x", pady=(P(G.S1), 0))
+        if busy:
+            tk.Label(box, text=tr("ev.fixDoctorBusy"), bg=C.CARD, fg=C.TEXT3, font=F(12),
+                     anchor="w").pack(fill="x", pady=(P(G.S1), 0))
+        elif doc.get("error"):
+            tk.Label(box, text=tr("ev.fixDoctorFail", e=str(doc.get("error"))), bg=C.CARD,
+                     fg=C.ORANGE_T, font=F(12), anchor="w", justify="left",
+                     wraplength=P(860)).pack(fill="x", pady=(P(G.S1), 0))
+        elif doc_ran:
+            py = (doc.get("python") or {}).get("executable") or ""
+            for ck in (doc.get("checks") or []):
+                if (ck.get("status") or "") == "ok":
+                    continue
+                cid = str(ck.get("id") or "")
+                if cid == "python":
+                    tk.Label(box, text=tr("ev.fixDoctorPy", p=py or "–"), bg=C.CARD,
+                             fg=C.ORANGE_T, font=F(12), anchor="w", justify="left",
+                             wraplength=P(860)).pack(fill="x", pady=(P(G.S1), 0))
+                elif cid == "cublas":
+                    tk.Label(box, text=tr("ev.fixDoctorCublas"), bg=C.CARD, fg=C.ORANGE_T,
+                             font=F(12), anchor="w", justify="left",
+                             wraplength=P(860)).pack(fill="x", pady=(P(G.S1), 0))
+                else:
+                    tk.Label(box, text=tr("ev.fixDoctorOther",
+                                          m=str(ck.get("message") or cid or "–")),
+                             bg=C.CARD, fg=C.ORANGE_T, font=F(12), anchor="w",
+                             justify="left", wraplength=P(860)).pack(
+                                 fill="x", pady=(P(G.S1), 0))
+        fixing = bool(getattr(self, "_ev_fixing", False))
+        waiting = bool(getattr(self, "_ev_fix_wait", False))
+        note = getattr(self, "_ev_fix_note", "") or (tr("ev.fixBusy") if fixing else "")
+        if note:
+            tk.Label(box, text=note, bg=C.CARD, fg=C.TEXT2, font=F(12), anchor="w",
+                     justify="left", wraplength=P(860)).pack(fill="x", pady=(P(G.S1), 0))
+        row = tk.Frame(box, bg=C.CARD)
+        row.pack(fill="x", pady=(P(G.S2), 0))
+        bfix = Btn(row, tr("ev.fixAuto"), self._ev_fix_click, "primary", h=28)
+        bfix.pack(side="left")
+        if fixing or waiting:
+            bfix.set_enabled(False)
+        Btn(row, tr("ev.fixOpen"), lambda p=path: self._ev_open_dir(p), "secondary",
+            h=28).pack(side="left", padx=(P(G.S2), 0))
+        Btn(row, tr("ev.doctor"), self._ev_doctor_click, "plain", h=28).pack(
+            side="left", padx=(P(G.S2), 0))
+        if not box.winfo_manager():
+            box.pack(fill="x", pady=(0, P(G.S3)), before=getattr(self, "ev_cv", None))
+
+    # ---- 一键修复：用户只点一下，装 uv / 建 .venv / 补 DLL 全在后台做完 ----
+    def _ev_cublas_bad(self, it, doc):
+        if it.get("cublasmissing"):
+            return True
+        for c in ((doc or {}).get("checks") or []):
+            if str(c.get("id") or "") == "cublas" and str(c.get("status") or "") != "ok":
+                return True
+        return False
+
+    def _ev_fix_click(self):
+        it = self._ev_active_item()
+        if it is None:
+            return
+        if getattr(self, "_ev_fixing", False):
+            self._toast(tr("ev.fixBusy"), 2400)
+            return
+        path = str(it.get("path") or "")
+        if not path or not os.path.isdir(path):
+            return
+        doc = (getattr(self, "_ev_doctor", None) or {}).get(path) or {}
+        steps = []
+        if it.get("pymissing"):
+            steps.append("venv")
+        if self._ev_cublas_bad(it, doc):
+            steps.append("cublas")
+        if not steps:
+            self._toast(tr("ev.fixNothing"), 2400)
+            return
+        srcs = [str(x.get("path") or "") for x in (getattr(self, "ev_inst", None) or [])
+                if x.get("path")]
+        self._ev_fixing = True
+        self._ev_fix_note = ""
+        self._ev_paint_fix()
+
+        def work():
+            notes = []
+            for st in steps:
+                try:
+                    if st == "venv":
+                        uv = _tk_backend.uv_usable()
+                        if not uv:
+                            # 没装 uv 就自己装到用户目录，不把「先去装 uv」甩给用户。
+                            self._ui(lambda: self._ev_fix_note_set("uv"))
+                            uv = _tk_backend.ensure_uv()
+                        if not uv:
+                            notes.append((st, False, "uv install failed"))
+                            continue
+                        self._ui(lambda: self._ev_fix_note_set("venv"))
+                        good, txt = _tk_backend.engine_fix_venv(path, uv=uv)
+                    else:
+                        self._ui(lambda: self._ev_fix_note_set("cublas"))
+                        good, txt = _tk_backend.engine_fix_cublas(path, sources=srcs)
+                except Exception as ex:
+                    good, txt = False, str(ex)[:200]
+                notes.append((st, good, txt))
+            # 一步失败也不打断另一步：能修的先修掉，最后一起报。
+            self._ui(lambda: self._ev_fix_done(path, notes))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _ev_fix_note_set(self, step):
+        key = {"uv": "ev.fixStepUv", "venv": "ev.fixStepVenv",
+               "cublas": "ev.fixStepCublas", "check": "ev.fixStepCheck"}.get(step)
+        self._ev_fix_note = tr(key) if key else ""
+        self._ev_paint_fix()
+
+    def _ev_fix_done(self, path, notes):
+        self._ev_fixing = False
+        self._ev_fix_note = ""
+        cache = getattr(self, "_ev_doctor", None)
+        if cache is not None:
+            cache.pop(path, None)          # 修完必须重新自检，不能沿用旧结论
+        bad = ""
+        uv_fail = False
+        for _st, good, txt in (notes or []):
+            if good:
+                continue
+            t = (txt or "").strip()
+            if t.startswith("uv install failed"):
+                uv_fail = True
+                continue
+            lines = t.splitlines()
+            bad = bad or ((lines[-1] if lines else "")[:200])
+        if uv_fail:
+            self._toast(tr("ev.fixUvFail", e="pip"), 5200, kind="warn")
+        elif bad:
+            self._toast(tr("ev.fixFail", e=bad), 5200, kind="warn")
+        else:
+            # 修完先不报喜：等复检结果出来，由 _ev_doctor_done 给最终结论。
+            self._ev_fix_wait = True
+            self._ev_fix_note = tr("ev.fixStepCheck")
+        self._ev_doctor_run(path, force=True)
+        self._ev_rescan()                  # 列表与缺件标记按修完的状态重算
+        self._ev_paint_fix()
 
     def _ev_check(self):
         """「检测更新」：显式联网查上游 release，给出结果反馈。
@@ -11873,7 +12409,13 @@ class App:
             if str(it.get("version") or "") == ver:
                 p = it.get("path") or ""
                 if p:
-                    self._ev_delete(p) if del_hit else self._ev_use(p)
+                    # 切换会重建上面的卡片并重画列表，页面高度跟着变；把被点的
+                    # 这一块钉在屏幕原位，点了才不会整页上下跳。
+                    st = self._anchor_begin()
+                    try:
+                        self._ev_delete(p) if del_hit else self._ev_use(p)
+                    finally:
+                        self._anchor_end(st)
                 return
 
     def _ev_row_hover(self, e):
@@ -15388,6 +15930,13 @@ class App:
             self.root.after(250, self._pump)
 
     def _pump_once(self):
+        # 页面内容随时会被重建（切版本、重扫、自检回来），滚动容器的高度必须
+        # 跟着内容走 —— 否则内容被挤扁或页面底部留空白。放这里每 250ms 兜一次，
+        # 只量当前页一个画布，开销可以忽略。
+        try:
+            self._sync_scroll_page()
+        except Exception:
+            pass
         got = False
         try:
             while True:
@@ -15660,11 +16209,8 @@ class App:
         if not (os.path.isfile(os.path.join(root, ".venv", "Scripts", "python.exe"))
                 or os.path.isfile(os.path.join(root, ".venv", "bin", "python"))):
             miss.append(tr("ev.missPy"))
-        if os.name == "nt":
-            bindir = os.path.join(root, "bin")
-            if not any(os.path.isfile(os.path.join(bindir, n))
-                       for n in ("cublasLt64_13.dll", "libcublasLt.so.13", "libcublasLt.so")):
-                miss.append(tr("ev.missCuBLAS"))
+        if os.name == "nt" and not _tk_backend.cublas_available(root):
+            miss.append(tr("ev.missCuBLAS"))
         if miss:
             return None, None, tr("ev.startBroken", v=os.path.basename(root.rstrip("\\/")),
                                   miss="、".join(miss))
@@ -15871,7 +16417,8 @@ class App:
                 # 连同子进程一起结束，避免引擎变成孤儿。
                 # taskkill 输出是 OEM 代码页（中文系统是 GBK），不要解码，直接丢弃。
                 subprocess.run(["taskkill", "/PID", str(p.pid), "/T", "/F"],
-                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                               creationflags=_NO_WINDOW)
             else:
                 p.terminate()
         except Exception:
@@ -15892,7 +16439,8 @@ class App:
         try:
             if sys.platform == "win32":
                 r = subprocess.run(self.engine_stop_cmd, shell=True, capture_output=True,
-                                   text=True, errors="replace")
+                                   text=True, errors="replace",
+                                   creationflags=_NO_WINDOW)
             else:
                 import shlex
                 r = subprocess.run(shlex.split(self.engine_stop_cmd), capture_output=True,
@@ -16757,6 +17305,14 @@ class App:
     def _draw_ov_data(self):
         """把概览画布需要的所有数据一次快照好（全是拷贝，线程间只读）。"""
         M = self.M or {}
+        stale = False
+        if not M:
+            # 引擎停了 M 就被清空；趋势/专家上一轮的数据留在 _M_last 里，照旧画
+            # 出来（卡片上标明是上一轮的），引擎再起来就实时更新。
+            _last = getattr(self, "_M_last", None)
+            if _last:
+                M = _last
+                stale = True
         eng = M.get("engine") or {}
         live = M.get("live") or {}
         best = M.get("best") or {}
@@ -16785,6 +17341,7 @@ class App:
             "mon": list(self.mon or []),
             "engine_ready_s": getattr(self, "engine_ready_s", None),
             "now": time.time(),
+            "stale": stale,
         }
 
     # ---------- 概览页后台重绘：提交 / 后台计算 / 主线程贴图 ----------
@@ -16835,6 +17392,11 @@ class App:
     def _ov_fallback_sync(self, seq, D):
         if seq != getattr(self, "_ov_seq", 0):
             return
+        # 同步路径直接画在真画布上，没有"记录 + id"的对应关系：禁用增量更新。
+        self._ov_prev_ops = None
+        self._ov_prev_ids = None
+        self._ov_cur_ids = None
+        self._ov_pumping = False
         try:
             cv, W, H = self.cv_ov, self._ov_wh[0], self._ov_wh[1]
             self._draw_ov_body(SC(cv), W, H, D, None)
@@ -16856,6 +17418,15 @@ class App:
         try:
             cv = self.cv_ov
             self._ov_wh = (W, H)
+            # 形状没变（类型序列一致）就只换真正变了的 item：数字在跳时不必
+            # 整页 ~650 个 item 全删全建 —— 那正是"概览一直在刷新"的观感来源。
+            prev_ops = getattr(self, "_ov_prev_ops", None)
+            prev_ids = getattr(self, "_ov_prev_ids", None)
+            if (prev_ops is not None and prev_ids is not None
+                    and not getattr(self, "_ov_pumping", False)
+                    and len(prev_ids) == len(prev_ops) and prev_ops and ops):
+                if self._ov_apply_diff(ops, prev_ops, prev_ids):
+                    return
             # 旧 item 集合：贴完一轮后把本帧 id 记在 self._ov_cur_ids，下轮直接
             # 复用；第一次（还没有记录）才查一次画布。
             cur = getattr(self, "_ov_cur_ids", None)
@@ -16868,58 +17439,168 @@ class App:
                     self._ov_old = ()
             self._ov_ops = ops
             self._ov_i = 0
+            self._ov_ids = []              # 与 ops 逐条对齐的 item id（configure 等无 id）
             self._ov_pump(ops)
         except Exception:
             pass
 
+    def _ov_apply_diff(self, ops, prev_ops, prev_ids):
+        """增量更新：只动真正变了的 item。
+
+        · 形状没变（条数与类型序列一致）：原地改 coords + itemconfigure，z 序不变；
+        · 形状变了（某个区块多/少几条）：按公共前后缀切出"变化段"，只删建那一段；
+        · 变化段里若有底板类图形（原地重建会盖住文字）：返回 False 交给全量重画。
+        """
+        cv = self.cv_ov
+        n_old, n_new = len(prev_ops), len(ops)
+        same_shape = (n_old == n_new
+                      and [o[0] for o in prev_ops] == [o[0] for o in ops])
+        new_ids = [None] * n_new
+        changed = 0
+        if same_shape:
+            for i, (kind, args, kw) in enumerate(ops):
+                if not kind.startswith("create_"):
+                    if prev_ops[i] != (kind, args, kw):
+                        return False
+                    new_ids[i] = prev_ids[i]
+                    continue
+                if prev_ops[i] == (kind, args, kw):
+                    new_ids[i] = prev_ids[i]
+                    continue
+                oid = prev_ids[i]
+                if oid is None:
+                    return False
+                if prev_ops[i][0] == kind and kind != "create_image":
+                    try:
+                        if kind == "create_text":
+                            cv.coords(oid, args[0], args[1])
+                        else:
+                            cv.coords(oid, *args)
+                        cv.itemconfigure(oid, **kw)
+                        new_ids[i] = oid
+                        changed += 1
+                        continue
+                    except Exception:
+                        pass                # 原地改不了（只读选项等）：删了重建
+                try:
+                    cv.delete(oid)
+                except Exception:
+                    pass
+                try:
+                    new_ids[i] = self._ov_create_one(cv, kind, args, kw)
+                except Exception:
+                    new_ids[i] = None
+                changed += 1
+        else:
+            p = 0
+            while p < n_old and p < n_new and prev_ops[p] == ops[p]:
+                p += 1
+            s = 0
+            while (s < n_old - p and s < n_new - p
+                   and prev_ops[n_old - 1 - s] == ops[n_new - 1 - s]):
+                s += 1
+            for i in list(range(p, n_old - s)) + list(range(p, n_new - s)):
+                src = prev_ops[i] if i < n_old else ops[i]
+                k = src[0]
+                if k.startswith("create_") and k not in ("create_text", "create_line"):
+                    return False            # 底板类图形：整页重画更稳
+            for i in range(p):
+                new_ids[i] = prev_ids[i]
+            for j in range(s):
+                new_ids[n_new - 1 - j] = prev_ids[n_old - 1 - j]
+            for i in range(p, n_old - s):
+                try:
+                    if prev_ids[i] is not None:
+                        cv.delete(prev_ids[i])
+                except Exception:
+                    pass
+                changed += 1
+            for i in range(p, n_new - s):
+                kind, args, kw = ops[i]
+                try:
+                    new_ids[i] = self._ov_create_one(cv, kind, args, kw)
+                except Exception:
+                    new_ids[i] = None
+                changed += 1
+        self._ov_diff_last = changed
+        bad = any(new_ids[i] is None and ops[i][0].startswith("create_")
+                  for i in range(n_new))
+        if bad:
+            self._ov_prev_ops = None          # 有 item 没建成：下一帧老实全量重画
+            self._ov_prev_ids = None
+        else:
+            self._ov_prev_ops = ops
+            self._ov_prev_ids = tuple(new_ids)
+            self._ov_cur_ids = tuple(x for x in new_ids if x is not None)
+        try:
+            top = self._scroll_top(cv)
+            reg = None
+            for _k, _a, _kw in reversed(ops):
+                if _k == "configure" and _kw.get("scrollregion"):
+                    reg = tuple(_kw["scrollregion"])
+                    break
+            cv.configure(scrollregion=reg or (0, 0, self._ov_wh[0] * S, self._ov_wh[1] * S))
+            self._scroll_restore(cv, top)
+        except Exception:
+            pass
+        return True
+
+    def _ov_create_one(self, cv, kind, args, kw):
+        """按记录创建单个 item，返回它的 id（不认识的类型返回 None）。"""
+        if kind == "create_text":
+            return cv.create_text(args[0], args[1], **kw)
+        if kind == "create_line":
+            return cv.create_line(*args, **kw)
+        if kind == "create_polygon":
+            return cv.create_polygon(*args, **kw)
+        if kind == "create_rectangle":
+            return cv.create_rectangle(*args, **kw)
+        if kind == "create_oval":
+            return cv.create_oval(*args, **kw)
+        if kind == "create_arc":
+            return cv.create_arc(*args, **kw)
+        if kind == "create_image":
+            im = kw.get("image")
+            if isinstance(im, tuple) and len(im) == 2 and hasattr(im[0], "convert"):
+                pil, key = im
+                cache = self.__dict__.setdefault("_ov_img_cache", {})
+                ph = None
+                if key is not None:
+                    ph = _AA_CACHE.get(key)
+                    if ph is not None and getattr(ph, "_pil", None) is not pil:
+                        ph = None
+                if ph is None:
+                    ph = ImageTk.PhotoImage(pil)
+                    try:
+                        ph._pil = pil
+                    except Exception:
+                        pass
+                    if key is not None:
+                        _AA_CACHE[key] = ph
+                        _AA_ORDER.append(key)
+                        if len(_AA_ORDER) > _AA_MAX:
+                            _AA_CACHE.pop(_AA_ORDER.pop(0), None)
+                cache[str(ph)] = ph
+                return cv.create_image(args[0], args[1], **dict(kw, image=ph))
+            return cv.create_image(args[0], args[1], **kw)
+        return None
+
     def _ov_pump(self, ops):
         """贴一批（≤12ms）。贴完统一设 scrollregion。"""
+        if getattr(self, "_ov_ops", None) is not ops:
+            return                      # 已被新帧接管：这条续贴作废，别往新帧里塞 id
         cv = self.cv_ov
+        ids = self._ov_ids              # 本帧专属的 id 列表（按 ops 顺序对齐）
         i = self._ov_i
         n = len(ops)
         t0 = time.time()
+        self._ov_pumping = True
         while i < n:
             kind, args, kw = ops[i]
             try:
-                if kind == "create_text":
-                    cv.create_text(args[0], args[1], **kw)
-                elif kind == "create_line":
-                    cv.create_line(*args, **kw)
-                elif kind == "create_polygon":
-                    cv.create_polygon(*args, **kw)
-                elif kind == "create_rectangle":
-                    cv.create_rectangle(*args, **kw)
-                elif kind == "create_oval":
-                    cv.create_oval(*args, **kw)
-                elif kind == "create_arc":
-                    cv.create_arc(*args, **kw)
-                elif kind == "create_image":
-                    im = kw.get("image")
-                    if isinstance(im, tuple) and len(im) == 2 and hasattr(im[0], "convert"):
-                        pil, key = im
-                        cache = self.__dict__.setdefault("_ov_img_cache", {})
-                        ph = None
-                        if key is not None:
-                            ph = _AA_CACHE.get(key)
-                            if ph is not None and getattr(ph, "_pil", None) is not pil:
-                                ph = None
-                        if ph is None:
-                            ph = ImageTk.PhotoImage(pil)
-                            try:
-                                ph._pil = pil
-                            except Exception:
-                                pass
-                            if key is not None:
-                                _AA_CACHE[key] = ph
-                                _AA_ORDER.append(key)
-                                if len(_AA_ORDER) > _AA_MAX:
-                                    _AA_CACHE.pop(_AA_ORDER.pop(0), None)
-                        cache[str(ph)] = ph
-                        cv.create_image(args[0], args[1], **dict(kw, image=ph))
-                    else:
-                        cv.create_image(args[0], args[1], **kw)
+                ids.append(self._ov_create_one(cv, kind, args, kw))
             except Exception:
-                pass
+                ids.append(None)
             i += 1
             if (i & 7) == 0 and (time.time() - t0) > 0.012:
                 break
@@ -16927,6 +17608,10 @@ class App:
         # 新一轮重绘开始（_ov_paint_async 把 self._ov_ops 换成新列表）时，
         # 旧批次的续贴必须中止，否则会把旧图贴到新画布上。
         if self._ov_ops is not ops:
+            # 旧批次被新帧接管：id 与记录已经对不齐，禁用下一轮的增量更新。
+            self._ov_pumping = False
+            self._ov_prev_ops = None
+            self._ov_prev_ids = None
             return
         if i < n:
             try:
@@ -16948,6 +17633,11 @@ class App:
                 except Exception:
                     self._ov_cur_ids = None
                 self._ov_old = ()
+                # 记下这一帧的记录与逐条对齐的 id：下一帧只有数字变化时走增量更新，
+                # 不再整页 ~650 个 item 全删全建（那看着就是"一直在刷新"）。
+                self._ov_prev_ops = ops
+                self._ov_prev_ids = tuple(self._ov_ids)
+                self._ov_pumping = False
                 # 滚动位置要在换滚动区域**之前**取：旧帧完整留在画布上，
                 # canvasy(0) 就是用户正看着的那一屏；换完区域再取读到的是
                 # 被新区域夹过的值，用户滚到一半的位置就丢了。
@@ -16999,6 +17689,99 @@ class App:
                 cv.yview_moveto(0.0)
                 return
             cv.yview_moveto(max(0.0, min(1.0, float(top) / limit)))
+        except Exception:
+            pass
+
+    def _scroll_set(self, cv, top):
+        """把滚动容器定位到绝对偏移 top（canvas 坐标）。
+
+        Tk 的 yview moveto(f) 把 f 当作「占 scrollregion 总高的比例」：
+        实测 total=1000、视口 200 时 moveto(0.25) → canvasy(0)=248，
+        也就是 top = f * total（到末尾时再被夹到 total - 视口）。
+        """
+        try:
+            parts = [float(v) for v in str(cv.cget("scrollregion")).split()]
+            total = parts[3] if len(parts) == 4 else 0.0
+            view = float(cv.winfo_height())
+            if total <= 0 or view <= 0:
+                return
+            top = max(0.0, min(max(0.0, total - view), float(top)))
+            cv.yview_moveto(top / total)
+            got = float(cv.canvasy(0))
+            if abs(got - top) > 1.5:
+                cv.yview_moveto(max(0.0, min(1.0, (got + (top - got)) / total)))
+        except Exception:
+            pass
+
+    def _sync_scroll_page(self, cv=None):
+        """把滚动容器的 window item 高度对齐到内容高度。
+
+        页面内容是动态重建的（切版本、重扫、自检回来），而 inner 的 <Configure>
+        只在它自己的尺寸变化时才触发 —— 高度被 item 钉住时永远不触发，于是
+        item 停在视口高、内容被挤扁（实测：引擎页的版本列表画布高度变成 1，
+        整块不显示），内容变矮时 scrollregion 又不更新，页面底部留一截空白。
+        """
+        try:
+            c = cv if cv is not None else getattr(self, "cv_" + str(self.tab), None)
+            ent = (getattr(self, "_scroll_frames", None) or {}).get(c)
+            if not ent:
+                return
+            fr, win = ent
+            h = int(c.winfo_height())
+            if h < 2:
+                return
+            want = max(int(fr.winfo_reqheight()), h)
+            try:
+                cur = int(c.itemcget(win, "height") or 0)
+            except Exception:
+                cur = -1
+            if cur != want:
+                c.itemconfigure(win, height=want)
+            bbox = c.bbox("all")
+            if bbox:
+                c.configure(scrollregion=(0, 0, bbox[2], bbox[3]))
+        except Exception:
+            pass
+
+    def _anchor_begin(self, w=None):
+        """记下某个控件当前在屏幕上的位置，重排后用它把视口拉回原处。
+
+        卡片高度一变（切版本会重建配置/模型文件卡、重画版本列表），下方的
+        内容整块跟着上下移动，而滚动偏移不动 —— 用户看到的就是「点一下页面
+        跳一下」。只有控件此刻在视口里才记，不在就不动滚动条。
+        """
+        try:
+            w = w or getattr(self, "ev_cv", None)
+            cv = getattr(self, "cv_" + str(self.tab), None)
+            if w is None or cv is None or not App._alive(w):
+                return None
+            if not w.winfo_ismapped():
+                return None
+            top = int(cv.winfo_rooty())
+            y = int(w.winfo_rooty())
+            if y < top or y > top + int(cv.winfo_height()):
+                return None
+            return (cv, w, y)
+        except Exception:
+            return None
+
+    def _anchor_end(self, st):
+        if not st:
+            return
+        cv, w, y0 = st
+        try:
+            # 每一步都要先让几何结算完再量：window item 的高度是我们在
+            # _sync_scroll_page 里改的，改完必须再走一次 idle，内层的 pack 才会
+            # 把下方内容挪到位 —— 少这一拍量到的就是旧位置，补偿量算成 0。
+            for _ in range(3):
+                self.root.update_idletasks()
+                self._sync_scroll_page(cv)
+                self.root.update_idletasks()
+                d = int(w.winfo_rooty()) - y0
+                if abs(d) < 1:
+                    break
+                self._scroll_set(cv, float(cv.canvasy(0)) + d)
+            self.root.update_idletasks()
         except Exception:
             pass
 
@@ -17117,11 +17900,48 @@ class App:
         cv = self.cv_ov
         W, H = self._canvas_size(cv)
         D = self._draw_ov_data()
+        # 引擎一启动，live 数字每秒都在变；整页 ~570 个 item 全量重画只为一个数字，
+        # 观感就是"概览一直在刷新"。数据没变就不画，有变化也最多 2 秒一帧
+        # （切页 / 窗口变形走 force，不受这个限制）。
+        sig = self._ov_sig(D, W, H)
+        # 「必须立刻画」只有三种情况：刚切到概览、窗口变形、画布被重建（换语言/主题）。
+        # 其余一律按数据变化 + 2 秒底线走 —— 后台轮询每次都 force 重画的话，
+        # 概览就是"一直在刷新"。
+        need = (getattr(self, "_ov_last_tab", None) != self.tab
+                or getattr(self, "_ov_last_wh", None) != (W, H)
+                or getattr(self, "_ov_last_cv", None) is not cv)
+        last = getattr(self, "_ov_last_sig", None)
+        if last is not None and not need:
+            if sig == last:
+                return                      # 一点没变，重画就是白刷
+            if time.time() - getattr(self, "_ov_last_at", 0.0) < 2.0:
+                return
+        self._ov_last_sig = sig
+        self._ov_last_at = time.time()
+        self._ov_last_wh = (W, H)
+        self._ov_last_tab = self.tab
+        self._ov_last_cv = cv
+        if need:
+            # 画布换过 / 变形过：上一帧的 id 与记录不能再用，强制走一次全量。
+            self._ov_prev_ops = None
+            self._ov_prev_ids = None
+            self._ov_cur_ids = None
         if self._ov_submit(W, H, D):
             return
         # 同步路径直接往真画布上画，坐标是逻辑像素，必须自己包 SC；
         # 后台路径用的是 _ov_paint_async 重放已乘过 S 的记录。
         self._draw_ov_body(SC(cv), W, H, D)
+
+    def _ov_sig(self, D, W, H):
+        """概览这一帧的数据签名（含画布尺寸：窗口变形必须重画）。
+
+        故意不含 D["now"]：它是 time.time()，带上就等于"每帧都变"，节流直接失效。
+        """
+        try:
+            d = {k: v for k, v in D.items() if k != "now"}
+            return repr([W, H, d])
+        except Exception:
+            return repr(id(D))
 
     def _draw_ov_body(self, cv, W, H, D, _ov_painter=None):
         # painter 非空：在「影子画布」上跑（后台线程）——所有 create_* 只记录
@@ -17204,6 +18024,8 @@ class App:
         # 四格指标里却挂着上一次请求的 53.8 tok/s，用户没法判断这个数是
         # 现在测到的还是历史残留 —— 宁可不给数，也不能给错的数。
         serving = bool(weights_in) and not loading
+        stale = bool(D.get("stale"))
+        show = serving or stale      # 引擎停了也把上一轮的趋势/专家留着
         dec = pre = None
         pre_short = False
         if serving:
@@ -17333,6 +18155,19 @@ class App:
             _n = kt((src or {}).get("prompt_tokens") or 0)
             _ms = (src or {}).get("prompt_ms") or 0
             lsub = (_bulk_sub(_n, _ms) if _ms >= 1000 else tr("ov.preLongS", n=_n)) or lsub
+        # 副行统一报「最佳」：解码与预填充同一句式 —— 原来预填充那行是"上一条
+        # 请求的样本说明"，读起来像另一套东西。没有最佳记录时写「最佳 —」而不是
+        # 留白：留白会被读成"界面坏了"，而且那行会时有时无（用户反馈的问题）。
+        bd = best.get("decode") or {}
+        bp = best.get("prefill") or {}
+        if serving:
+            bsub = (tr("ov.best", v=num(bd.get("tok_s"), 1),
+                       n=kt(bd.get("output_tokens")))
+                    if best.get("decode") else tr("ov.bestNone"))
+            lsub = (tr("ov.best", v=num(bp.get("tok_s"), 1),
+                       n=kt(bp.get("output_tokens")))
+                    if best.get("prefill") else tr("ov.bestNone"))
+
         # 副行的三种情形，必须写清楚是哪一种，否则留白分不清"没数据"和"界面坏了"：
         #   1. 引擎没加载 → "未加载 · 无实测数据"
         #   2. 引擎在跑但一次请求都还没发 → "尚无请求，发一条即可看到"
@@ -17457,7 +18292,8 @@ class App:
         # 面板从 74 抬到 78 是为了给"近 60 秒采样"这句横轴说明留出**上下各 5~7px**：
         # 曲线末端圆点会向下探出 4px，贴着面板底边时这句字会被挤成一条贴边的小字。
         trend_h = 176
-        y0 = card(cv, 0, y, W, trend_h, tr("ov.trend"), tr("ov.trendSub"))
+        y0 = card(cv, 0, y, W, trend_h, tr("ov.trend"),
+                  tr("ov.trendSub") + (" · " + tr("ov.staleNote") if stale else ""))
         pw = (W - 2 * P_ - G.GAP) / 2
         panels = (
             (tr("ov.decode"), dec_h, C.BLUE, num(dec, 1), dec),
@@ -17479,7 +18315,7 @@ class App:
             # 必须判**原始数值**而不是格式化后的字符串：num() 缺值时给的是
             # en dash「–」，而这里原来拿 em dash「—」去比，永远比不中 ——
             # 于是主值明明是「–」，图里却写「当前值见右上」，自己跟自己对撞。
-            has_now = bool(serving and isinstance(now_raw, (int, float)))
+            has_now = bool(show and isinstance(now_raw, (int, float)))
             # 历史里有非零点才画曲线。
             #
             # 不能只看 has_now：主值 70.6 与历史全 0 会同时成立（刚启动、
@@ -17491,7 +18327,7 @@ class App:
             #   有非零历史 → 画曲线（哪怕末端是 0，曲线本身就是真相）
             #   无历史     → 只写一行说明，且文案不否认右上角那个数
             hs = [v for v in (dat or []) if isinstance(v, (int, float)) and v > 0]
-            has_hist = bool(serving and len(dat or []) >= 2 and hs)
+            has_hist = bool(show and len(dat or []) >= 2 and hs)
             if has_hist:
                 sparkline(cv, px + 12, y0 + 24, pw - 24, 28, dat, col,
                           keep_zero=True)
@@ -17537,7 +18373,7 @@ class App:
         # 这块板的语义是"权重此刻在各层怎么排"，所以必须 gate 在 serving 上。
         # 阈值按「48×12 的行列容量」放宽到 16 倍：真实数据 5440 格是 48×114 排布，
         # 原来写成 `len(tier) <= cols_n * rows_n`（576）会把整块点阵静默隐藏。
-        has_map = bool(serving) and bool(tier) and (len(tier) <= max(1, (cols_n * rows_n) * 16))
+        has_map = bool(show) and bool(tier) and (len(tier) <= max(1, (cols_n * rows_n) * 16))
         # 不限制上限：tier 比容量大就多排几行（cols 会自动增大），上面 max() 只是防空。
         if has_map and len(tier) > (cols_n * rows_n) * 16:
             has_map = True
@@ -17664,7 +18500,9 @@ class App:
                        g=gib(sp.get("bytes"))))
         else:
             note = tr("ov.noReq")
-        y0 = card(cv, 0, y, W, expert_h, tr("ov.experts"), tr("ov.expertsSub"), right=note)
+        y0 = card(cv, 0, y, W, expert_h, tr("ov.experts"),
+                  tr("ov.expertsSub") + (" · " + tr("ov.staleNote") if stale else ""),
+                  right=note)
         if has_map:
             # ---- 专家点阵（六边形密铺，与原版控制台同一形态） ----
             #

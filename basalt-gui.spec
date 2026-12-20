@@ -32,8 +32,7 @@ def read_version():
 
 
 VERSION = read_version()
-# Windows 版本资源要求四段数字，不足补 0（例：1.2.3 → (1, 2, 3, 0)）。
-# 版本号已改回语义化的 1.1.0 系列：1.0.9 之后就是 1.1.0，不再出现 1.1.10/1.1.11。
+# Windows 版本资源要求四段数字，不足补 0（例：1.2.3 → (1, 2, 3, 0)）
 _parts = [int(p) for p in re.findall(r"\d+", VERSION)[:4]]
 while len(_parts) < 4:
     _parts.append(0)
@@ -99,8 +98,6 @@ a = Analysis(
     hiddenimports=['tkinter', 'tkinter.ttk', 'tkinter.messagebox', 'tkinter.filedialog',
                    # 功能后端（占用预估 / 引擎版本 / 榜单 / 自检），纯标准库单文件
                    'toolkit',
-                   # 单实例守卫（命名互斥量 + 唤回已有窗口）
-                   'single_instance',
                    # 抗锯齿渲染层（圆角 / 圆环 / 圆点）依赖 Pillow；缺失时 gui.py 自动回退 Tk 原生画法
                    'PIL.Image', 'PIL.ImageDraw', 'PIL.ImageTk'],
     hookspath=[],
