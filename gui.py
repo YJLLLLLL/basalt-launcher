@@ -65,7 +65,7 @@ def tk_plan(model_path, opts=None):
 # 版本号的唯一来源。
 # basalt-gui.spec 会从这个变量读出来注入 exe 的文件属性（右键 → 属性 → 详细信息），
 # 界面顶栏也显示它。改版本只改这一处，别在别处再写死一个字符串。
-APP_VERSION = "1.3.5"
+APP_VERSION = "1.3.6"
 
 # PyInstaller 打包后 Tcl/Tk 脚本库被放到 _tcl_data / _tk_data，需在导入 tkinter 前指路
 if getattr(sys, "frozen", False):
@@ -3630,10 +3630,11 @@ def parse_size_gib(nbytes):
 ENGINE_ASSET = "basalt-v{v}-windows-x64.zip"
 # 直连 GitHub 实测极慢（60 秒只走了 160 KB），必须按顺序试镜像。
 # 通道按实测可用性排序；前一个失败自动换下一个，全失败再给手动指引。
-DL_MIRRORS = ("https://gh-proxy.com/{url}", "https://ghfast.top/{url}",
-              "https://gh.llkk.cc/{url}", "{url}")
-# 说明：各镜像对同一资产的限速差异很大（实测 gh-proxy 2.2s 返回 128KB，
-# ghfast 本机 DNS 解析失败，直连 github 超时）。逐个试 + 断点续传兜底。
+#
+# 2026-12-21 实测：ghfast.top 和 gh.llkk.cc 已停止服务，返回的是域名停放
+# 页（1.6 KB 的 Cloudflare parking HTML），已从列表里移除；目前只剩
+# gh-proxy.com 稳定，最后直连兜底。
+DL_MIRRORS = ("https://gh-proxy.com/{url}", "{url}")
 
 
 def _engine_asset_url(tag, version):
@@ -3735,6 +3736,10 @@ def download_engine(tag, version, dest_dir, progress=None, cancel=None):
                 cr = r.headers.get("Content-Range") or ""
                 rng_hdr = r.headers.get("Range") or ""
                 status = getattr(r, "status", 200) or 200
+                # 失效镜像/停放页会返回 text/html 的 200（一两 KB），当 zip 存
+                # 下来后面解压才报错；这里先拦掉，换下一个镜像。
+                if (r.headers.get("Content-Type") or "").lower().startswith("text/html"):
+                    raise RuntimeError("mirror returned html page")
                 # 服务端若不支持 Range 而整包回 200：已下的数据作废，从头写，
                 # 否则会把整包接在半截文件后面（文件翻倍、zip 解不开）。
                 if have and status != 206:
@@ -4168,6 +4173,12 @@ def _dl_to_file(url, dest, progress=None, timeout=15, total_cap=None):
                 if have and status != 206:
                     have = 0            # 不支持 Range → 整包重写
                 clen = int(r.headers.get("Content-Length") or 0)
+                # 镜像失效时会返回一个 html 错误页 / 域名停放页（HTTP 200、
+                # Content-Type: text/html，只有一两 KB）。这里必须先按类型
+                # 拦掉，否则会把网页当成 zip/exe 存下来，后面才报 file too small。
+                ctype = (r.headers.get("Content-Type") or "").lower()
+                if ctype.startswith("text/html"):
+                    raise IOError("mirror returned html page")
                 total = (have + clen) if clen else 0
                 if not total and total_cap:
                     total = int(total_cap)
@@ -22920,9 +22931,13 @@ def main():
     if single_instance is not None and "--multi-instance" not in sys.argv:
         guard = single_instance.InstanceGuard()
         if not guard.acquire():
-            # 已有实例在跑：把它的窗口拿到最前，本次进程退出
+            # 已有实例在跑：把它的窗口拿到最前，本次进程退出。
+            # 注意只在窗口确实存在时才激活：以前 find_running 用模糊子串匹配，
+            # 会把「同名字的其他窗口（旧版本启动器、资源管理器文件夹窗口等）」
+            # 也当成自己人拿去激活，然后本次进程直接 return —— 表现就是
+            # 「双击新 exe 一闪就没了，什么也没发生」。所以这里要求精确标题。
             try:
-                hwnd = single_instance.find_running(tr("app.title"))
+                hwnd = single_instance.find_running(tr("app.title") + " " + APP_VERSION)
                 if not hwnd:
                     # 主窗口可能正藏在托盘（withdrawn，不可见）：找隐藏宿主窗口，
                     # 发 WM_WAKE 让已有实例自己把窗口还原出来。
