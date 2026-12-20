@@ -63,7 +63,7 @@ def tk_plan(model_path, opts=None):
 # 版本号的唯一来源。
 # basalt-gui.spec 会从这个变量读出来注入 exe 的文件属性（右键 → 属性 → 详细信息），
 # 界面顶栏也显示它。改版本只改这一处，别在别处再写死一个字符串。
-APP_VERSION = "1.2.9"
+APP_VERSION = "1.3.0"
 
 # PyInstaller 打包后 Tcl/Tk 脚本库被放到 _tcl_data / _tk_data，需在导入 tkinter 前指路
 if getattr(sys, "frozen", False):
@@ -112,6 +112,47 @@ _enable_dpi_awareness()
 
 S = 1.0   # 逻辑像素（按 96 dpi 设计）→ 物理像素的系数，main() 里按实际 DPI 赋值
 UI_SCALE = 1.0   # 用户在设置里选的额外放大倍数（1.0 = 跟随系统）
+
+
+def _fmt_gib(nbytes):
+    """字节 → 给人看的下载量（GiB / MiB）。"""
+    try:
+        n = float(nbytes or 0)
+    except Exception:
+        return "0 MiB"
+    if n >= 1073741824.0:
+        return "%.2f GiB" % (n / 1073741824.0)
+    if n >= 1048576.0:
+        return "%.0f MiB" % (n / 1048576.0)
+    return "%.0f KiB" % (n / 1024.0)
+
+
+def _fmt_speed(bps):
+    """字节/秒 → 「x.x MB/s」。"""
+    try:
+        v = float(bps or 0)
+    except Exception:
+        return "0 MB/s"
+    if v >= 1048576.0:
+        return "%.1f MB/s" % (v / 1048576.0)
+    return "%.0f KB/s" % (v / 1024.0)
+
+
+def _fmt_eta(sec):
+    """剩余秒数 → 人话；0 / <1 秒显示「即将完成」。"""
+    try:
+        s = float(sec or 0)
+    except Exception:
+        s = 0.0
+    if s <= 0.5:
+        return "即将完成" if LANG == "zh" else "almost done"
+    if s < 60:
+        return "%d 秒" % round(s) if LANG == "zh" else "%ds" % round(s)
+    if s < 3600:
+        m, ss = divmod(round(s), 60)
+        return ("%d 分 %d 秒" % (m, ss)) if LANG == "zh" else ("%dm %ds" % (m, ss))
+    h, r = divmod(round(s), 3600)
+    return ("%d 小时 %d 分" % (h, r // 60)) if LANG == "zh" else ("%dh %dm" % (h, r // 60))
 
 
 def P(v):
@@ -789,6 +830,18 @@ STR = {
     "lib.dlDonePending": ("下载完成：{name}，已在本机清单；点「加入引擎配置」让引擎识别它", "Downloaded {name}; added to local list. Click Add to engine config so the engine picks it up"),
     "lib.dlStop": ("暂停", "Pause"),
     "lib.dlResume": ("继续", "Resume"),
+    "lib.dlCancel": ("取消", "Cancel"),
+    "lib.dlRunLine": ("正在下载 {name} · {pct}% · {have} / {total} · {spd} · 剩余 {eta}",
+                      "Downloading {name} · {pct}% · {have} / {total} · {spd} · {eta} left"),
+    "lib.dlRunNoTotal": ("正在下载 {name} · 已下载 {have} · {spd}",
+                         "Downloading {name} · {have} received · {spd}"),
+    "lib.dlPausedLine": ("已暂停 {name} · {pct}% · {have} / {total} · 点「继续」从断点续传",
+                         "Paused {name} · {pct}% · {have} / {total} · Resume continues from here"),
+    "lib.dlPausing": ("正在暂停…", "Pausing…"),
+    "lib.dlCancelling": ("正在取消 {name}…", "Cancelling {name}…"),
+    "lib.dlCancelled": ("已取消下载 {name}（未完成的 .part 已删除）", "Cancelled {name} (partial .part removed)"),
+    "lib.dlPausedResumeAsk": ("「{name}」上次暂停在 {have} / {total}：\n\n继续会从断点续传；取消会删除已下载的部分。",
+                              "{name} was paused at {have} / {total}:\n\nResume continues from here; Cancel deletes the partial file."),
     "lib.dlNoFile": ("该仓库中未找到 .basalt 文件", "No .basalt file found in this repository"),
     "lib.dlBadRepo": ("仓库标识格式应为 owner/repo", "Repo must look like owner/repo"),
     "lib.dlManyFiles": ("该仓库包含 {n} 个 .basalt 文件，将下载体积最大的一个；其余文件可通过下方仓库名输入框单独下载",
@@ -1179,6 +1232,14 @@ STR = {
     "lib.sizeRepo": ("体积取自仓库文件清单，以下载页为准", "Size from the repository file listing"),
     "lib.sizeDoc": ("体积取自模型文档所述", "Size stated in the model doc"),
     "lib.sizeFromHub": ("体积取自仓库文件清单", "Size from the repository file listing"),
+    "lib.sizeChecking": ("正在查仓库文件清单…", "Checking the repository file listing…"),
+    "lib.sizeNoRepo": ("体积未显示：模型文档没有给出这个包的体积，也没有给出对应的仓库", "No size shown: the model doc states no size for this pack and no repository"),
+    "lib.sizeNoRepoShort": ("文档未给体积，也没有对应仓库", "no size in the doc, no repository"),
+    "lib.sizePackMissing": ("文档写的默认包在仓库里没找到", "the default pack named in the doc is not in the repository"),
+    "lib.sizeRepoFail": ("仓库查询失败", "repository lookup failed"),
+    "lib.sizeNotFound": ("当前没有默认包（文档写明未发布），显示的是仓库里最大的 .basalt", "no default pack (doc says none is published); showing the largest .basalt in the repo"),
+    "lib.sizeManyPacks": ("默认包 {pack} 未写入体积；仓库有 {n} 个包，可在「按仓库下载」里写 repo:文件名.basalt 下载其中一个", "the doc states no size for {pack}; the repo has {n} packs, download one via Download by repo with repo:file.basalt"),
+    "lib.sizeSingle": ("文档未写体积；仓库里只有 {pack} 一个包，显示的是它的真实体积", "no size in the doc; the repo has a single pack {pack}, so its real size is shown"),
     "lib.ctxUnspec": ("文档未给出", "not stated in the doc"),
     "lib.near": ("读取量", "reads"),
     "set.conn": ("连接", "Connection"),
@@ -1437,6 +1498,12 @@ STR = {
     "sav.tokSub": ("近 7 天 {t} tokens", "{t} tokens in 7 days"),
     "sav.noData": ("暂无按日请求记录 · 产生请求后，此处将显示每日柱状图",
                    "No daily records yet; the daily chart appears once requests are served."),
+    "sav.daysEmpty": ("近 7 天中有 {d} 天无记录（引擎重启会清空内存里的请求记录，历史用量已按天保存）",
+                      "{d} of the last 7 days have no records (the engine clears its in-memory request list on restart; daily history is now saved)"),
+    "sav.yestEmpty": ("昨天无记录，不与昨天比较",
+                      "No records for yesterday, so no comparison"),
+    "sav.memOnly": ("之前的日子显示为空，是因为引擎只在内存里保留最近 100 条请求（重启即清空）；启动器现已按天保存用量历史，之后每天都会保留。",
+                    "Earlier days look empty because the engine keeps only the last 100 requests in memory (cleared on restart); the launcher now saves usage history per day, so future days are kept."),
 
     # ---- 热门榜单（hub_hot）----
     "hot.title": ("社区热门", "Popular in the community"),
@@ -2585,6 +2652,48 @@ def _lib_doc_pack_info(content, name, pack_cell=""):
         # 2b) Packs 单元格里对默认包直写体积（"default `X`, 122.6 GiB"）
         size = _size_in(pack_cell)
     return cmd, size, pack_file, repo
+
+
+def _lib_doc_pack_unpub(content, pack_cell=""):
+    """文档有没有明说「没有已发布的包」（index 的 Packs 单元格写 no published pack，
+    或模型页 Pack 节开头写 No published pack）。GLM-5.3-Flash 就是这种：表里体积列
+    显示「–」不是因为查不到，而是确实没有包。"""
+    pack_cell = str(pack_cell or "")
+    content = str(content or "")
+    i0 = content.find("## Pack")
+    i1 = content.find("\n## ", i0 + 5) if i0 >= 0 else -1
+    sec = content[i0:i1 if i1 >= 0 else len(content)] if i0 >= 0 else ""
+    return bool(re.search(r"\bno published pack\b", (pack_cell + "\n" + sec)[:260], re.I))
+
+
+def _hub_direct_url(repo, name, base="https://hf-mirror.com"):
+    """按 HF 仓库 + 文件名拼出镜像直链（与 hub_repo_files 给出的 url 同一格式）。
+    用于“继续”已暂停的下载——暂停后不需要再列一次仓库才能拿到直链。"""
+    repo = str(repo or "").strip().strip("/")
+    name = str(name or "").strip().lstrip("/")
+    if not repo or not name or "/" not in repo:
+        return ""
+    return "%s/%s/resolve/main/%s" % (base, repo, urllib.parse.quote(name))
+
+
+# 体积列「没数」时的短徽标（进 Treeview 单元格，字体固定，不能太长）。
+# 值取 i18n 的 key，或 zh/en 二元组。
+_LIB_SIZE_BADGE = {
+    "err:norepo": ("未发布", "no pack"),
+    "err:nofile": ("仓库无此包", "not in repo"),
+    "err:fail": ("仓库查询失败", "repo lookup failed"),
+    "err:many": ("包名对不上", "name mismatch"),
+    "err:hub": ("无 .basalt 包", "no .basalt"),
+    "pending": ("查询中…", "checking…"),
+}
+
+
+def _lib_size_badge(st):
+    """size_state → 体积列里的短徽标文字（按当前语言）。"""
+    v = _LIB_SIZE_BADGE.get(st or "")
+    if not v:
+        return ""
+    return v[1] if LANG == "en" else v[0]
 
 
 # ---------------------------------------------------------------- 本机体检与适配判断
@@ -4565,10 +4674,16 @@ def _drop_noise(lines):
 
 
 def _last_out(reqs):
-    """最近一条真正输出了 token 的请求（概览「解码」副行用）；没有返回 None。"""
+    """最近一条真正输出了 token 的请求（概览「解码」副行用）；没有返回 None。
+
+    两条数据源的记录字段不同：
+      /api/state   的 requests：output_tokens + decode_tok_s
+      /api/monitor 的 requests：usage.completion_tokens + timings.predicted_n/predicted_ms
+    只认 output_tokens/decode_ms 时，monitor 这一路永远返回 None → 副行恒为
+    「尚无上次请求记录」，哪怕主值（decode 84.7 tok/s）明明有数。"""
     for x in (reqs or ()):
         try:
-            if (x.get("output_tokens") or 0) > 0 and (x.get("decode_ms") or 0) > 0:
+            if _req_dec_n(x) > 0 and _req_decode_ms(x) > 0:
                 return x
         except Exception:
             continue
@@ -4579,7 +4694,7 @@ def _last_pre(reqs):
     """最近一条记录了预填充耗时的请求（概览「预填充」副行用）；没有返回 None。"""
     for x in (reqs or ()):
         try:
-            if (x.get("prompt_tokens") or 0) > 0 and (x.get("prompt_ms") or 0) > 0:
+            if _req_pre_n(x) > 0 and _req_prompt_ms(x) > 0:
                 return x
         except Exception:
             continue
@@ -4594,6 +4709,69 @@ def _bulk_sub(n, ms):
     if ms >= 10000:
         return tr("ov.bulkLong", n=n, s=num(ms / 1000, 0))
     return tr("ov.bulk", n=n, s=num(ms / 1000, 1))
+
+
+def _req_dec_n(x):
+    """一条请求「生成了多少个 token」：兼容两种记录格式。
+
+    /api/state   的请求记录（概览用）：output_tokens
+    /api/monitor 的请求记录：usage.completion_tokens（可能是空 {}），或 timings.predicted_n。
+    三处字段名不同，只认一个的话另一路拿到的永远是 0。"""
+    try:
+        n = x.get("output_tokens")
+        if n:
+            return int(n)
+        u = x.get("usage") or {}
+        n = u.get("completion_tokens") or u.get("output_tokens") or 0
+        if n:
+            return int(n)
+        return int((x.get("timings") or {}).get("predicted_n") or 0)
+    except Exception:
+        return 0
+
+
+def _req_pre_n(x):
+    """一条请求「读入了多少 token」（prompt 侧）。"""
+    try:
+        n = x.get("prompt_tokens")
+        if n:
+            return int(n)
+        u = x.get("usage") or {}
+        n = u.get("prompt_tokens") or u.get("input_tokens") or 0
+        if n:
+            return int(n)
+        return int((x.get("timings") or {}).get("prompt_n") or 0)
+    except Exception:
+        return 0
+
+
+def _req_decode_ms(x):
+    """一条请求的解码耗时（毫秒）：decode_ms → timings.predicted_ms → 由 n/速度反推。"""
+    try:
+        if (x.get("decode_ms") or 0) > 0:
+            return float(x["decode_ms"])
+        t = x.get("timings") or {}
+        if (t.get("predicted_ms") or 0) > 0:
+            return float(t["predicted_ms"])
+        n, w = _req_dec_n(x), (x.get("decode_tok_s") or t.get("predicted_per_second") or 0)
+        if n > 0 and w > 0:
+            return n / w * 1000.0
+    except Exception:
+        pass
+    return 0.0
+
+
+def _req_prompt_ms(x):
+    """一条请求的预填充耗时（毫秒）：prompt_ms → timings.prompt_ms。"""
+    try:
+        if (x.get("prompt_ms") or 0) > 0:
+            return float(x["prompt_ms"])
+        t = x.get("timings") or {}
+        if (t.get("prompt_ms") or 0) > 0:
+            return float(t["prompt_ms"])
+    except Exception:
+        pass
+    return 0.0
 
 
 def group_head(cv, x, y, label, gap=38):
@@ -4897,6 +5075,47 @@ class Btn(tk.Canvas):
         cv = SC(self)
         round_rect(cv, 0, 0, w, h, h / 2, fill)
         cv.create_text(w / 2, h / 2, text=self.text, font=self.font, fill=fg)
+
+
+class DlBar(tk.Canvas):
+    """下载进度条：圆角轨道 + 圆角填充。宽度随父容器拉伸（pack(fill="x")）。"""
+
+    def __init__(self, parent, width=360, height=8):
+        super().__init__(parent, bg=_bg_of(parent), highlightthickness=0, bd=0,
+                         height=P(height), width=P(width))
+        self.bar_h = height
+        self._frac = 0.0
+        self.bind("<Configure>", lambda e: self._draw())
+
+    def set_frac(self, frac):
+        try:
+            frac = max(0.0, min(1.0, float(frac)))
+        except Exception:
+            frac = 0.0
+        if abs(frac - self._frac) < 1e-4:
+            return
+        self._frac = frac
+        self._draw()
+
+    def reset(self):
+        if self._frac:
+            self._frac = 0.0
+            self._draw()
+
+    def _draw(self):
+        try:
+            self.delete("all")
+            cv = SC(self)
+            w = self.winfo_width() / S
+            if w <= 1:
+                w = 360.0
+            h = float(self.bar_h)
+            round_rect(cv, 0, 0, w, h, h / 2, C.FILL)
+            fw = w * self._frac
+            if fw > 0.5:
+                round_rect(cv, 0, 0, max(fw, h), h, h / 2, C.BTN_PRIMARY)
+        except Exception:
+            pass
 
 
 class Switch(tk.Canvas):
@@ -6982,6 +7201,19 @@ class App:
         self.lib_pulling = False
         self.lib_dl_stop = None      # 当前下载的停止事件
         self.lib_dl_name = ""
+        self.lib_dl_cancel = False   # 旧字段：取消标记（现在由 lib_dl_ctx["cancel"] 承担）
+        self.lib_dl_ctx = None       # 当前/暂停中的下载上下文：repo/name/url/fit/dest/total/stop/cancel/seq
+        self.lib_dl_seq = 0          # 下载序号：每次「开始/继续」+1，界面只认当前序号的消息
+        self.lib_dl_phase = "idle"   # idle / listing / downloading / pausing / pausing_cancel / paused
+        self.lib_dl_pct = 0
+        self.lib_dl_have = 0
+        self.lib_dl_total = 0
+        self.lib_dl_t0 = 0.0
+        self.lib_dl_t0h = 0
+        self._lib_dl_draw_t = 0.0
+        self._lib_dl_last_put = 0.0
+        self._lib_dl_done_pending = False   # 下载线程已报完成，等 pulldone 收尾
+        self._lib_rf_err = {}        # repo -> {"err": 原因, "at": 时刻, "n": 包数/None}（后台体积查询结果）
         self.lib_dl_done = set()     # 已下载完成的文件（避免重复下载同名文件）
         self._lib_pending_add = ""   # 刚下载完、等本机重扫回来再写进引擎配置的文件路径
         self._lib_just_done = ""     # 刚下载完成的文件名（合并表里给它挂「刚下载」标记）
@@ -9246,9 +9478,27 @@ class App:
         self.lib_pull_in.entry.bind("<Return>", lambda _e: self.lib_pull())
         self.lib_pull_b = self.btn(prow, tr("lib.pullBtn"), self.lib_pull, "primary")
         self.lib_pull_b.pack(side="left")
-        self.lib_pull_st = tk.Label(pull.inner, text=tr("lib.pullSources"), bg=C.CARD, fg=C.TEXT3,
+        # ---- 下载进度区（只在有下载 / 暂停中显示，空闲时整块不占位）
+        self.lib_dl_box = tk.Frame(pull.inner, bg=C.CARD)
+        self.lib_dl_bar = DlBar(self.lib_dl_box, width=520, height=8)
+        self.lib_dl_bar.pack(fill="x", pady=(P(G.S2), P(4)))
+        self.lib_dl_row = tk.Frame(self.lib_dl_box, bg=C.CARD)
+        self.lib_dl_row.pack(fill="x")
+        # 暂停/继续/取消 三颗按钮：暂停（下载中）/ 继续·取消（暂停中）
+        self.lib_dl_pause_b = Btn(self.lib_dl_row, tr("lib.dlStop"), self._lib_dl_pause,
+                                  "secondary", h=28)
+        self.lib_dl_pause_b.pack(side="left")
+        self.lib_dl_cancel_b = Btn(self.lib_dl_row, tr("lib.dlCancel"), self._lib_dl_cancel,
+                                   "danger", h=28)
+        self.lib_dl_cancel_b.pack(side="left", padx=(P(G.S2), 0))
+        self.lib_pull_st = tk.Label(self.lib_dl_row, text="", bg=C.CARD, fg=C.TEXT3,
                                     font=F(12), anchor="w")
-        self.lib_pull_st.pack(fill="x", pady=(P(G.S1), 0))
+        self.lib_pull_st.pack(side="left", fill="x", expand=True, padx=(P(G.S2), 0))
+        self.lib_dl_box.pack_forget()
+        # 空闲时的说明行（下载区隐藏后仍要告诉用户数据源）
+        self.lib_pull_hint = tk.Label(pull.inner, text=tr("lib.pullSources"), bg=C.CARD,
+                                      fg=C.TEXT3, font=F(12), anchor="w")
+        self.lib_pull_hint.pack(fill="x", pady=(P(G.S1), 0))
 
         # 社区榜单不再单独画条形榜：条目已经并进上面那张表（来源列写「社区」）。
         self.hot_data = None
@@ -9331,7 +9581,8 @@ class App:
                                  "ctx": ctx_row.get(i, "").split(";")[0][:120],
                                  "cmd": cmd, "doc": page if c else "",
                                  "size": size, "pack_file": pack_f,
-                                 "repo": repo_f})
+                                 "repo": repo_f,
+                                 "unpub": _lib_doc_pack_unpub(c, pack_row.get(i, ""))})
             if not header_rows_found:
                 # 索引文件读不到或格式不符（引擎目录还没探到、正在更新……）：
                 # 不报 0 行 —— 否则 lib_rows=[] 会被当成「文档清单为空」，
@@ -9480,7 +9731,8 @@ class App:
                  "arch": "", "ctx": "", "cmd": "", "doc": "",
                  "repo": "", "hot": False, "downloads": 0, "stars": 0,
                  "repo_files": [], "size_known": False, "size_src": "",
-                 "pack_file": ""}
+                 "pack_file": "", "size_state": "", "size_packs": 0,
+                 "unpub": False}
             if extra:
                 r.update(extra)
             return r
@@ -9504,6 +9756,7 @@ class App:
                     extra={"arch": r.get("arch", ""), "ctx": r.get("ctx", ""),
                            "cmd": cmd, "doc": r.get("doc", ""), "repo": repo,
                            "pack_file": r.get("pack_file", ""),
+                           "unpub": bool(r.get("unpub")),
                            "size_src": "doc" if r.get("size") else ""}))
         # 2) 社区榜单（已探测到文件大小）
         for it in (self.lib_hot or []):
@@ -9599,6 +9852,47 @@ class App:
             self.lib_hw.configure(text=tr("lib.hwLine", v=vram or "–", r=ram or "–",
                                           n=len(self.lib_local)))
 
+    def _lib_size_state(self, r):
+        """体积列显示「–」时，这一行到底卡在哪一环（返回 size_state 字符串；体积已知返回 ""）。
+
+        每个「–」都必须有解释，不能什么都不提示：
+          err:norepo      文档没给体积，也没有给出仓库（如 GLM-5.3-Flash，文档还明说没有已发布包）
+          err:nofile      文档给了仓库和包名，但仓库里没有这个包
+          err:fail        仓库查询失败（网络不通 / 401 / 空仓库）
+          err:many        文档写了默认包且仓库里没有它，仓库却有多个 .basalt（不知道该显示哪个）
+          err:hub         只有社区榜单行，仓库里没有可用的 .basalt
+          pending         还在查仓库文件清单（查询中）
+        """
+        if r.get("local"):
+            return ""
+        repo = r.get("repo") or ""
+        info = (getattr(self, "_lib_rf_err", None) or {}).get(repo)
+        if r.get("size"):
+            # 体积已知：只对「不是文档默认包」的来源给出说明状态
+            if r.get("size_src") != "hub":
+                return ""
+            if info is not None and info.get("err") == "ok" and info.get("src") in ("single", "max"):
+                return info["src"]
+            return ""
+        if not repo:
+            return "err:norepo"
+        if info is not None:
+            err = info.get("err") or ""
+            if err == "nofile":
+                return "err:nofile"
+            if err == "many":
+                return "err:many"
+            if err in ("hub", "notbasalt"):
+                return "err:hub"
+            if err == "ok":
+                return "pending"
+            return "err:fail"
+        if getattr(self, "_lib_rf_busy", False):
+            return "pending"
+        if getattr(self, "_lib_rf_done_at", 0):
+            return "err:fail"
+        return ""
+
     def _lib_repo_fill(self, force=False):
         """后台补齐"体积未知但有仓库"的行：列仓库文件清单 → 找对应 .basalt 的真实字节数。
 
@@ -9606,7 +9900,8 @@ class App:
         里没探到体积的，都靠自己这一步补。补到之后立刻重排表格（不重新 Merge，
         只更新 size/size_src 并重画列表），所以用户把页面开着就能眼看着「–」变成数。
         用 force=False 时同一仓库 5 分钟内不重复请求（hub_repo_files_q 自带缓存）。
-        任何一项失败都静默跳过，不制造假数据。
+        任何一项失败都静默跳过，不制造假数据 —— 但会把「查过了、没查到」的原因
+        记进 _lib_rf_err（repofill 消息的 err 字段），界面据此把「–」解释清楚。
         """
         if getattr(self, "_lib_rf_busy", False) and not force:
             return
@@ -9618,6 +9913,7 @@ class App:
         seen_repo = {}
 
         def work():
+            done_out = set()
             try:
                 for r in todo:
                     repo = r.get("repo") or ""
@@ -9626,17 +9922,18 @@ class App:
                     if repo not in seen_repo:
                         try:
                             ok, files, _err = _tk_backend.hub_repo_files_q(
-                                repo, timeout=6.0, force=force)
+                                repo, timeout=9.0, force=force)
                         except Exception:
                             ok, files = False, []
-                        seen_repo[repo] = files if ok else []
-                    files = seen_repo.get(repo) or []
+                        seen_repo[repo] = (ok, files or [])
+                    ok, files = seen_repo[repo]
+                    out = []
                     want = str(r.get("pack_file") or "").lower()
-                    pick, fname = None, ""
+                    pick, fname, src = None, "", ""
                     if want:
                         for f in files:
                             if str(f.get("name", "")).lower() == want:
-                                pick, fname = f, str(f.get("name", ""))
+                                pick, fname, src = f, str(f.get("name", "")), "doc"
                                 break
                     if pick is None and files:
                         # 仓库里只有一种 .basalt 包时直接用它（包名对不上时的兜底）；
@@ -9646,38 +9943,103 @@ class App:
                                if str(f.get("name", "")).lower().endswith(".basalt")
                                and int(f.get("size") or 0) > 0]
                         if len(bas) == 1:
-                            pick, fname = bas[0], str(bas[0].get("name", ""))
-                    if not pick or not int(pick.get("size") or 0):
-                        continue
-                    self.lbq.put(("repofill", (repo, fname, int(pick["size"]))))
+                            pick, fname, src = bas[0], str(bas[0].get("name", "")), "single"
+                        elif not want and len(bas) > 1 and r.get("src") == "hub":
+                            # 社区榜单行：文档没给默认包，原来显示的是「仓库里最大的文件」。
+                            # 这里沿用同一口径（最大）才和榜单一致，并注明是 max。
+                            mx = max(bas, key=lambda f: int(f.get("size") or 0))
+                            pick, fname, src = mx, str(mx.get("name", "")), "max"
+                    if pick is not None and int(pick.get("size") or 0) > 0:
+                        out.append((fname, int(pick["size"]), src))
+                    bas_n = sum(1 for f in files
+                                if str(f.get("name", "")).lower().endswith(".basalt")
+                                and int(f.get("size") or 0) > 0)
+                    key = (repo, want)
+                    if out:
+                        ok_err = "ok"
+                    elif not ok:
+                        ok_err = "fail"
+                    elif bas_n == 0:
+                        ok_err = "nofile" if want else "hub"
+                    else:
+                        # 仓库里有 .basalt，但都不是文档写的默认包（或不止一个说不清该取哪个）
+                        ok_err = "many" if want else "hub"
+                    if ok_err != "ok":
+                        # 同一个仓库的失败只报一次（首次遇到 want 为空/非空各报一次即可）
+                        if key not in done_out:
+                            self.lbq.put(("repofill", (repo, "", 0, ok_err, bas_n)))
+                            done_out.add(key)
+                    elif key not in done_out:
+                        for (fn, sz, srcc) in out:
+                            self.lbq.put(("repofill", (repo, fn, sz, srcc, bas_n)))
+                        done_out.add(key)
             finally:
                 self._lib_rf_busy = False
+                self.lbq.put(("repofill", ("", "", 0, "__done__", 0)))
 
         threading.Thread(target=work, daemon=True).start()
 
     def _lib_repo_filled(self, data):
-        """lbq 的 "repofill"：把探测到的真实体积写回 lib_merged 并刷新。"""
-        repo, fname, nbytes = data
-        size = parse_size_gib(nbytes)
-        if not size:
+        """lbq 的 "repofill"：把探测到的真实体积写回 lib_merged 并刷新。
+
+        data = (repo, fname, nbytes, src_or_err, npacks)
+          · src_or_err："doc"/"single"/"max" 是取到体积；"nofile"/"fail"/"many"/"hub"
+            是没取到的原因（由 _lib_size_state 变成界面上的解释文案）；
+            "__done__" 表示这一轮后台查询全部结束。
+        """
+        if not isinstance(data, (tuple, list)) or len(data) < 3:
             return
+        repo, fname, nbytes = str(data[0] or ""), data[1], int(data[2] or 0)
+        src = str(data[3] if len(data) > 3 else "doc")
+        npacks = int(data[4] if len(data) > 4 else 0)
+        if src == "__done__" or not repo:
+            self._lib_rf_done_at = time.time()
+            try:
+                self._lib_fill()
+            except Exception:
+                pass
+            return
+        rfe = getattr(self, "_lib_rf_err", None)
+        if rfe is None:
+            rfe = self._lib_rf_err = {}
+        size = parse_size_gib(nbytes)
         vram, ram = self._lib_host_res()
         hit = False
-        for r in (self.lib_merged or []):
-            if r.get("repo") != repo or r.get("local"):
-                continue
-            r["size"] = size
-            r["size_src"] = "hub"
-            r["size_known"] = True
-            r["est"] = False
-            if fname:
-                r["pack_file"] = fname
-            verdict, ratio, _ = fit_verdict(size, vram, ram)
-            r["fit"], r["ratio"] = verdict, ratio
-            hit = True
+        if size:
+            for r in (self.lib_merged or []):
+                if r.get("repo") != repo or r.get("local") or r.get("size"):
+                    continue
+                if src == "max" and r.get("src") != "hub":
+                    continue          # 社区榜单行才按「最大的文件」口径补
+                if src == "single" and r.get("pack_file") \
+                        and str(r.get("pack_file")).lower() != str(fname or "").lower():
+                    continue          # 文档写了默认包，仓库里唯一的包却是别的：不拿它冒充
+                r["size"] = size
+                r["size_src"] = "hub"
+                r["size_known"] = True
+                r["est"] = False
+                r["size_state"] = src
+                r["size_packs"] = npacks
+                if src != "max" and fname:
+                    r["pack_file"] = fname
+                verdict, ratio, _ = fit_verdict(size, vram, ram)
+                r["fit"], r["ratio"] = verdict, ratio
+                hit = True
         if hit:
+            rfe[repo] = {"err": "ok", "src": src, "at": time.time(), "n": npacks,
+                         "pack": fname}
             # 只重画，不重新 Merge（否则会把刚补到的 size 覆盖回 None）
             self._lib_fill()
+        else:
+            # 取到了体积但没能写回任何一行：文档写的默认包在仓库里没能对应上
+            # （仓库里只有别的包 → nofile；多个包不知取哪个 → many）。
+            # 记成明确原因，界面把那行的「–」换成解释，而不是停留在「失败」。
+            why_err = {"single": "nofile", "max": "hub"}.get(src, src)
+            rfe[repo] = {"err": why_err, "src": "", "at": time.time(), "n": npacks}
+            try:
+                self._lib_fill()
+            except Exception:
+                pass
 
     def _lib_doc_size(self, r):
         """文档行里没有体积信息 → 返回 None。
@@ -9697,11 +10059,15 @@ class App:
             local_hw_static()          # 预热硬件缓存，避免在线程里起子进程
         except Exception:
             pass
+        # 刷新时把上次的体积查询失败记录清掉，让「–」行重新查一遍
+        self._lib_rf_err = {}
+        self._lib_rf_done_at = 0
         self.lib_scan_local()
         if not self.lib_fetching:
             self.lib_fetching = True
             threading.Thread(target=self._lib_fetch, daemon=True).start()
         self._lib_hot_refresh(force=True)
+        self._lib_repo_fill(force=True)
 
     def _lib_set_filter(self, key):
         """筛选胶囊：all / installed / community。"""
@@ -9740,6 +10106,9 @@ class App:
         self.lib_shown = rows
         for i, r in enumerate(rows):
             tags = []
+            # 重画前先按最新查询记录重算体积状态（后台结果可能刚回来）
+            if not r.get("size") and not r.get("local"):
+                r["size_state"] = self._lib_size_state(r)
             # 只有"不可行"挂红字；其余档位靠文字说明，不整行染色
             if r.get("fit") == FIT_NO or r.get("basalt") is False:
                 tags.append(FIT_NO)
@@ -9765,7 +10134,20 @@ class App:
                 else:
                     sz = f"~{r['size']:.1f} GiB"
             else:
-                sz = "–"
+                # 不再只放一个「–」什么都不说：把原因写进单元格（短文案）
+                _st = self._lib_size_state(r)
+                r["size_state"] = _st or r.get("size_state") or ""
+                sz = _lib_size_badge(_st)
+                if not sz:
+                    if r.get("basalt") is False:
+                        sz = tr("lib.fit.notBasalt")
+                    elif not r.get("repo"):
+                        sz = tr("lib.sizeNoRepoShort") if r.get("src") in ("doc", "local") else "–"
+                    else:
+                        sz = tr("lib.sizeChecking")
+                r["size_badge"] = sz
+            if r.get("size"):
+                r["size_badge"] = ""
             fit_t = (tr("lib.fit.notBasalt") if r.get("basalt") is False
                      else fit_txt.get(r.get("fit"), "–"))
             self.lib_tv.insert("", "end", iid=str(i), tags=tuple(tags), values=(
@@ -9871,6 +10253,9 @@ class App:
             parts.append(tr("lib.sizeFromHub"))
         elif r.get("size_src") == "doc" and not r.get("local"):
             parts.append(tr("lib.sizeDoc"))
+        _why = self._lib_size_why(r)
+        if _why:
+            parts.append(_why)
         # 只在有内容时占位：空标签压在表格下面会留一条无解释的空白
         if parts:
             self.lib_detail.configure(text=" \u00b7 ".join(parts))
@@ -9895,6 +10280,35 @@ class App:
                 self.lib_brow.pack(fill="x", pady=(P(G.S1), 0))
         else:
             self.lib_brow.pack_forget()
+
+    def _lib_size_why(self, r):
+        """体积显示「–」或不是文档默认值时，给一句完整解释（表格下方与右侧面板共用）。"""
+        if not r or r.get("local"):
+            return ""
+        stt = self._lib_size_state(r) or r.get("size_state") or ""
+        if r.get("size"):
+            if stt == "max":
+                return tr("lib.sizeNotFound")
+            if stt == "single" and r.get("size_src") == "hub" and r.get("pack_file"):
+                return tr("lib.sizeSingle", pack=r.get("pack_file"))
+            return ""
+        if r.get("basalt") is False:
+            return ""
+        return {
+            "err:norepo": tr("lib.sizeNoRepo"),
+            "err:nofile": tr("lib.sizePackMissing"),
+            "err:fail": tr("lib.sizeRepoFail"),
+            "err:many": tr("lib.sizeManyPacks", pack=r.get("pack_file") or "?",
+                            n=self._lib_rf_n(r)),
+            "err:hub": tr("lib.sizeNotFound"),
+            "pending": tr("lib.sizeChecking"),
+        }.get(stt, "")
+
+    def _lib_rf_n(self, r):
+        """该行仓库里的 .basalt 包数（查过才有；没有就写「多」）。"""
+        info = (getattr(self, "_lib_rf_err", None) or {}).get(r.get("repo") or "")
+        n = int((info or {}).get("n") or r.get("size_packs") or 0)
+        return str(n) if n else ("多" if LANG == "zh" else "several")
 
     def _lib_panel(self, r):
         """右侧详情面板：把选中模型的可核事实摊开。
@@ -9984,6 +10398,9 @@ class App:
             note.append(tr("lib.sizeDoc"))
         if r.get("est"):
             note.append(tr("lib.sizeEst"))
+        _why = self._lib_size_why(r)
+        if _why:
+            note.append(_why)
         if r.get("downloads"):
             # 社区榜单接口给的这个数实际是「读取量 / 下载量合计」（API 字段 downloadCount 是读文件次数，
             # 作者自己第一次上传就能把它顶到上万），所以标「读取量」而不是「下载」。
@@ -10224,6 +10641,16 @@ class App:
     def _lib_pull_msg(self, text, color=None):
         try:
             self.lib_pull_st.configure(text=text, fg=color or C.TEXT3)
+            self._lib_pull_msg_last = (text, color)
+        except Exception:
+            pass
+        # 下载区收起时（空闲 / 完成 / 失败），把提示写回上方那行常驻说明，
+        # 否则文字落在隐藏的框里用户看不到（如「下载完成，已写入引擎配置」）。
+        try:
+            hint = getattr(self, "lib_pull_hint", None)
+            if hint is not None and hasattr(self, "lib_dl_box") \
+                    and not self.lib_dl_box.winfo_manager() and text:
+                hint.configure(text=text, fg=color or C.TEXT3)
         except Exception:
             pass
 
@@ -10247,32 +10674,129 @@ class App:
         self.lib_scan_local()
 
     def _lib_dl_ui(self, kind, data):
-        """lbq 里与下载/体检相关的消息统一在这里落到界面。"""
+        """lbq 里与下载/体检相关的消息统一在这里落到界面。
+
+        每条消息都带一个「出处」标记 who（本次下载的序号 lib_dl_seq，0 表示与本次无关的
+        老消息）：不是当前这一次的消息一律丢弃 —— 否则「暂停→继续→取消」这种连续操作里，
+        旧线程留在队列里的「已暂停」「已完成」会把新状态盖掉。
+        """
+        who = 0
+        _has_who = False          # 这条消息末尾到底有没有带序号
+        if kind in ("pullmsg", "pullpct", "pullreset", "pulldone"):
+            if isinstance(data, (tuple, list)) and data:
+                last = data[-1]
+                if isinstance(last, bool) or not isinstance(last, (int, float)):
+                    who = 0
+                else:
+                    who = int(last)
+                    _has_who = True
+            elif isinstance(data, dict):
+                who = int(data.get("who") or 0)
+                _has_who = True
+        cur = int(getattr(self, "lib_dl_seq", 0) or 0)
+        # 带序号的：不是当前这一次就直接丢（防止旧线程的「已暂停」「已完成」盖掉新状态）。
+        # 不带序号的（旧格式 / 拉取阶段的失败提示）：照常处理，否则「仓库查询失败」之类的
+        # 提示会被误当成过期消息吃掉，用户什么也看不到。
+        if kind in ("pullmsg", "pullpct", "pullreset", "pulldone") and _has_who and who != cur:
+            return
+
         if kind == "pullmsg":
             col = C.TEXT2
+            tag = ""
+            _txt = ""
             if isinstance(data, (tuple, list)):
-                data, col = data[0], (data[1] if len(data) > 1 else C.TEXT2)
-            self._lib_pull_msg(str(data), col)
+                _txt = data[0]
+                col = data[1] if len(data) > 1 else C.TEXT2
+                tag = str(data[2]) if len(data) > 2 else ""
+            else:
+                _txt = data
+            if tag.startswith("paused:"):
+                self._lib_pull_msg(str(_txt), col)
+                self.lib_pulling = False
+                self.lib_dl_phase = "paused"
+                self.lib_dl_stop = None
+                try:
+                    self.lib_dl_have = int(tag.split(":", 1)[1] or 0)
+                except Exception:
+                    pass
+                _ctx = getattr(self, "lib_dl_ctx", None)
+                if isinstance(_ctx, dict):
+                    _ctx["paused"] = True
+                self._lib_dl_busy_btn(False)
+                self._lib_dl_ui_refresh()
+                self._lib_dl_draw(force=True)
+                return
+            self._lib_pull_msg(str(_txt), col)
             self.lib_pulling = False
+            if tag == "done:ok":
+                # 下载线程刚报完成：保持「完成」字样，等 pulldone → 本机重扫 → 写配置 的
+                # 回执来覆盖状态行（这段空窗期里别把状态行清成空白）
+                self.lib_dl_phase = "done"
+                self._lib_dl_done_pending = True
+                self._lib_dl_busy_btn(False)
+                self.lib_dl_stop = None
+            elif tag.startswith("cancel:"):
+                self.lib_dl_phase = "idle"
+                self.lib_dl_ctx = None
+                self.lib_dl_stop = None
+                self.lib_dl_cancel = False
+                self.lib_dl_have = 0
+                self.lib_dl_pct = 0
+                self._lib_dl_ui_refresh()
+            else:
+                self.lib_dl_phase = "idle"
+                self.lib_dl_ctx = None
+                self.lib_dl_stop = None
+                self._lib_dl_ui_refresh()
             self._lib_busy_set(False)
         elif kind == "pullpct":
-            self._lib_pull_msg(tr("lib.dlRunning", name=getattr(self, "lib_dl_name", ""),
-                                  p=data))
+            # data = (have, total, pct, who)；老格式只有一个百分数时兼容
+            if isinstance(data, (tuple, list)):
+                have = int(data[0] or 0) if len(data) > 0 else 0
+                tot = int(data[1] or 0) if len(data) > 1 else 0
+                pct = int(data[2] if len(data) > 2 else (have * 100 / tot if tot else 0))
+            else:
+                pct, have, tot = int(data or 0), 0, 0
+            _ph = getattr(self, "lib_dl_phase", "idle")
+            if _ph not in ("downloading", "pausing"):
+                # 只认当前这一次下载的进度：paused / pausing_cancel / idle 时迟到的进度
+                # 一律丢弃，不能把暂停/取消状态盖掉。
+                return
+            # 先记数、后绘制：_lib_dl_draw 有 0.12 s 节流，被节流时不会重绘，但这里的
+            # have/total/pct 必须留下 —— 点「暂停」的那一刻要靠它们给出已下字节。
+            # pausing 态（刚点暂停）也收：线程还会把在路上的一块读完并回调一次。
+            self.lib_dl_have = have
+            self.lib_dl_total = tot
+            self.lib_dl_pct = pct
+            if _ph == "downloading":
+                self._lib_dl_draw(now=time.time())
         elif kind == "pullask":
-            repo, target, fit, nfiles = data
+            # 只负责把「列目录」阶段收尾并弹确认框：真正起下载线程在 _lib_pull_confirm
+            # 里做（它自己会 +1 序号）。这里若先起一次再等确认，会连下两次 —— 所以
+            # 只有确认框返回后由 _lib_pull_confirm 起，且它内部会写 lib_dl_phase。
+            repo, target, fit, nfiles = data[:4]
             self.lib_pulling = False
             self._lib_busy_set(False)
+            self.lib_dl_phase = "idle"
             self._lib_pull_confirm(repo, target, fit, nfiles)
         elif kind == "pullreset":
             self.lib_pulling = False
-            self._lib_busy_set(False)
+            # 只有确实空闲（idle）才把拉取按钮放回来；暂停态/收尾态由 _lib_dl_ui_refresh 决定
+            self._lib_busy_set(self.lib_dl_phase != "idle")
+            if self.lib_dl_phase == "idle":
+                self.lib_dl_stop = None
+            self._lib_dl_ui_refresh()
         elif kind == "scanlocal":
             self.lib_scan_local()
             if hasattr(self, "lib_tv"):
                 self._lib_fill()
         elif kind == "pulldone":
             # 下载完成：核对大小 → 本机重扫 → 重扫结果回来（local）后自动写进引擎配置
-            self._lib_post_done(*data)
+            self._lib_dl_done_pending = False
+            self.lib_dl_phase = "idle"
+            self.lib_dl_ctx = None
+            self._lib_dl_ui_refresh()
+            self._lib_post_done(*data[:3])
         elif kind == "local":
             self.lib_local = data or []
             if hasattr(self, "lib_tv"):
@@ -10284,6 +10808,229 @@ class App:
                 self._lib_install_downloaded(_pend)
         elif kind == "repofill":
             self._lib_repo_filled(data)
+
+    # ---------- 下载进度 / 暂停 / 继续 / 取消 ----------
+    def _lib_dl_busy_btn(self, on):
+        """下载进行中：禁用「拉取」按钮，暂停/取消按钮可用。"""
+        try:
+            self.lib_pull_b.set_enabled(not on)
+        except Exception:
+            pass
+        try:
+            if hasattr(self, "lib_p_dl"):
+                self.lib_p_dl.set_enabled(not on)
+        except Exception:
+            pass
+
+    def _lib_dl_ui_refresh(self):
+        """按 lib_dl_phase 重新摆下载区的控件：显示/隐藏、按钮文字与可用性。"""
+        if not hasattr(self, "lib_dl_box"):
+            return
+        ph = getattr(self, "lib_dl_phase", "idle")
+        visible = ph in ("downloading", "pausing", "pausing_cancel", "paused")
+        try:
+            if visible:
+                if not self.lib_dl_box.winfo_manager():
+                    self.lib_dl_box.pack(fill="x", pady=(P(G.S2), 0))
+                if getattr(self, "lib_pull_hint", None) is not None and self.lib_pull_hint.winfo_manager():
+                    self.lib_pull_hint.pack_forget()
+                if ph == "downloading":
+                    self.lib_dl_pause_b.configure(width=0)
+                    self.lib_dl_pause_b.set_text(tr("lib.dlStop"))
+                    self.lib_dl_pause_b.cmd = self._lib_dl_pause
+                    self.lib_dl_pause_b.set_enabled(True)
+                    self.lib_dl_cancel_b.set_enabled(True)
+                elif ph in ("pausing", "pausing_cancel"):
+                    self.lib_dl_pause_b.cmd = self._lib_dl_pause
+                    if ph == "pausing_cancel":
+                        self.lib_dl_pause_b.set_text(tr("lib.dlCancelling", name=getattr(self, "lib_dl_name", "") or ""))
+                    else:
+                        self.lib_dl_pause_b.set_text(tr("lib.dlPausing"))
+                    self.lib_dl_pause_b.set_enabled(False)
+                    self.lib_dl_cancel_b.set_enabled(False)
+                elif ph == "paused":
+                    self.lib_dl_pause_b.cmd = self._lib_dl_resume
+                    self.lib_dl_pause_b.set_text(tr("lib.dlResume"))
+                    self.lib_dl_pause_b.set_enabled(True)
+                    self.lib_dl_cancel_b.set_enabled(True)
+                try:
+                    self.lib_dl_bar.pack_configure(pady=(P(G.S2), P(4)))
+                except Exception:
+                    pass
+            else:
+                self.lib_dl_box.pack_forget()
+                self.lib_dl_bar.reset()
+                self._lib_dl_draw_t = 0.0
+                if getattr(self, "lib_pull_hint", None) is not None and not self.lib_pull_hint.winfo_manager():
+                    self.lib_pull_hint.pack(fill="x", pady=(P(G.S1), 0))
+                    try:
+                        self.lib_pull_hint.configure(text=tr("lib.pullSources"), fg=C.TEXT3)
+                    except Exception:
+                        pass
+        except Exception:
+            pass
+
+    def _lib_dl_draw(self, now=None, force=False):
+        """画一帧进度：进度条 + 一行文字（已下/总量/速度/剩余）。
+
+        速度按「本次下载的平均速率」算（本次新增字节 / 本次已用时间），一次
+        进度点就能给出速度；暂停/继续后以续传起点重新起算，不把暂停时间算进去。
+        """
+        if not hasattr(self, "lib_dl_bar"):
+            return
+        now = time.time() if now is None else now
+        if not force and now - self._lib_dl_draw_t < 0.12:
+            return
+        self._lib_dl_draw_t = now
+        have = int(getattr(self, "lib_dl_have", 0) or 0)
+        tot = int(getattr(self, "lib_dl_total", 0) or 0)
+        ph = getattr(self, "lib_dl_phase", "idle")
+        name = getattr(self, "lib_dl_name", "") or ""
+        t0 = getattr(self, "lib_dl_t0", 0.0) or 0.0
+        h0 = int(getattr(self, "lib_dl_t0h", 0) or 0)
+        el = max(0.0, now - t0) if t0 else 0.0
+        spd = (have - h0) / el if (el > 0.2 and have > h0) else 0.0
+        frac = (have / tot) if tot else 0.0
+        self.lib_dl_bar.set_frac(frac)
+        pct = int(frac * 100) if tot else 0
+        if ph == "downloading":
+            if tot:
+                eta = ((tot - have) / spd) if spd > 1.0 else 0.0
+                txt = tr("lib.dlRunLine", name=name, pct=pct,
+                         have=_fmt_gib(have), total=_fmt_gib(tot),
+                         spd=_fmt_speed(spd), eta=_fmt_eta(eta))
+            else:
+                txt = tr("lib.dlRunNoTotal", name=name, have=_fmt_gib(have),
+                         spd=_fmt_speed(spd))
+        elif ph == "pausing":
+            txt = tr("lib.dlPausing")
+        elif ph == "pausing_cancel":
+            txt = tr("lib.dlCancelling", name=name)
+        elif ph == "paused":
+            txt = tr("lib.dlPausedLine", name=name, pct=pct, have=_fmt_gib(have),
+                     total=_fmt_gib(tot))
+        else:
+            txt = ""
+        if txt:
+            self._lib_pull_msg(txt, C.TEXT2)
+        self.lib_dl_pct = pct
+
+    def _lib_dl_ctx(self):
+        """取当前这次下载的上下文 dict（暂停后仍保留）；没有就建一个空壳。"""
+        ctx = getattr(self, "lib_dl_ctx", None)
+        if not isinstance(ctx, dict):
+            ctx = {"stop": threading.Event()}
+            self.lib_dl_ctx = ctx
+        if ctx.get("stop") is None:
+            ctx["stop"] = threading.Event()
+        ctx.setdefault("cancel", False)
+        ctx.setdefault("paused", False)
+        return ctx
+
+    def _lib_dl_pause(self):
+        """暂停：置 stop 事件，下载线程读完后保留 .part，状态变「已暂停」。"""
+        if getattr(self, "lib_dl_phase", "") != "downloading":
+            return
+        ctx = self._lib_dl_ctx()
+        ctx["cancel"] = False
+        try:
+            ctx["stop"].set()
+        except Exception:
+            pass
+        self.lib_dl_cancel = False
+        self.lib_dl_phase = "pausing"
+        self._lib_dl_ui_refresh()
+        self._lib_dl_draw(force=True)
+
+    def _lib_dl_cancel(self):
+        """取消：置 stop 事件并标记 cancel，下载线程退出时删 .part，回到空闲。"""
+        ph = getattr(self, "lib_dl_phase", "")
+        if ph not in ("downloading", "pausing", "paused"):
+            return
+        self.lib_dl_cancel = True
+        ctx = self._lib_dl_ctx()
+        ctx["cancel"] = True
+        try:
+            ctx["stop"].set()
+        except Exception:
+            pass
+        if ph == "paused":
+            # 暂停态取消：线程已经退出，直接在本线程删掉 .part
+            name = os.path.basename(str(ctx.get("name") or "").replace("\\", "/"))
+            dest = ctx.get("dest") or self._lib_target_dir()
+            part = os.path.join(dest, name) + ".part"
+            err = ""
+            try:
+                if os.path.isfile(part):
+                    os.remove(part)
+                err = ""
+            except Exception as e:
+                err = str(e)[:120]
+            if err:
+                self._lib_pull_msg(tr("lib.dlFail", e=err), C.ORANGE_T)
+            else:
+                self._lib_pull_msg(tr("lib.dlCancelled", name=name), C.TEXT3)
+                self._lib_pull_msg_last = None
+            self.lib_dl_phase = "idle"
+            self.lib_dl_ctx = None
+            self.lib_dl_stop = None
+            self.lib_dl_cancel = False
+            self.lib_dl_have = 0
+            self.lib_dl_pct = 0
+            self._lib_busy_set(False)
+            self._lib_dl_ui_refresh()
+            return
+        self.lib_dl_phase = "pausing_cancel"
+        self._lib_dl_ui_refresh()
+        self._lib_dl_draw(force=True)
+
+    def _lib_dl_resume(self):
+        """继续：用记下的直链从 .part 断点续传（不重新列仓库）。"""
+        if getattr(self, "lib_dl_phase", "") != "paused":
+            return
+        ctx = getattr(self, "lib_dl_ctx", None)
+        if not isinstance(ctx, dict) or not ctx.get("name"):
+            self._lib_pull_msg(tr("lib.pullSources"))
+            self.lib_dl_phase = "idle"
+            self._lib_dl_ui_refresh()
+            return
+        url = ctx.get("url") or ""
+        # 注意：ctx["name"] 保存的是仓库里的相对名字（可能带 owner/ 前缀），
+        # 落盘文件名一律取 basename（与 _lib_pull_confirm / _lib_dl_run 一致）
+        name = os.path.basename(ctx.get("name") or "")
+        if not url or not name:
+            url = _hub_direct_url(ctx.get("repo", ""), name or ctx.get("name") or "")
+        dest = ctx.get("dest") or self._lib_target_dir()
+        out = os.path.join(dest, name)
+        try:
+            have = os.path.getsize(out + ".part") if os.path.isfile(out + ".part") else 0
+        except OSError:
+            have = 0
+        total = int(ctx.get("total") or 0)
+        # 新一次下载 = 新序号 + 新 stop；旧线程（若还有残留消息）会被序号过滤掉
+        self.lib_dl_seq = int(getattr(self, "lib_dl_seq", 0) or 0) + 1
+        stop = threading.Event()
+        # target 直接就是 ctx 本身（同一个 dict）：取消要改的 ctx["cancel"] 与线程读的
+        # target.get("cancel") 必须是同一份，否则取消标记传不到线程里。
+        target = ctx
+        target.update({"name": name, "size": total, "url": url, "stop": stop,
+                       "seq": self.lib_dl_seq, "cancel": False, "paused": False,
+                       "fit": ctx.get("fit") or ""})
+        self.lib_dl_ctx = target
+        self.lib_dl_stop = stop
+        self.lib_dl_cancel = False
+        self.lib_dl_name = name
+        self.lib_dl_phase = "downloading"
+        self.lib_dl_have = have
+        self.lib_dl_total = total
+        self.lib_dl_pct = int(have * 100 / total) if (total and have) else 0
+        self.lib_dl_t0 = time.time()
+        self.lib_dl_t0h = have
+        self._lib_dl_done_pending = False
+        self._lib_dl_busy_btn(True)
+        self._lib_dl_ui_refresh()
+        self._lib_dl_draw(now=time.time(), force=True)
+        threading.Thread(target=self._lib_dl_run, args=(target, dest), daemon=True).start()
 
     def _lib_dl_cur(self):
         """右侧面板的「下载」按钮：下载当前选中的条目（有默认包名就只下那一个包）。"""
@@ -10307,14 +11054,19 @@ class App:
 
     def _lib_dl_start(self, repo, want_name=None, fit=None):
         """发起一次下载：列出仓库 .basalt 文件 → 确认（体积/适配/盘剩余）→ 后台下载。"""
-        if getattr(self, "lib_dl_stop", None) is not None and not self.lib_dl_stop.is_set():
-            self._toast(tr("lib.dlRunning", name=self.lib_dl_name, p=0))
+        if getattr(self, "lib_dl_phase", "idle") == "downloading":
+            self._toast(tr("lib.dlRunLine", name=self.lib_dl_name, pct=self.lib_dl_pct,
+                           have=_fmt_gib(self.lib_dl_have), total=_fmt_gib(self.lib_dl_total),
+                           spd="…", eta="…"))
             return
         if getattr(self, "lib_pulling", False):
             return
         self.lib_pulling = True
+        self.lib_dl_phase = "listing"
+        self.lib_dl_cancel = False
         self._lib_pull_msg(tr("lib.dlBusy"))
         self._lib_busy_set(True)
+        self._lib_dl_ui_refresh()
         threading.Thread(target=self._lib_dl_work, args=(repo, want_name, fit), daemon=True).start()
 
     def _lib_dl_work(self, repo, want_name, fit):
@@ -10326,26 +11078,37 @@ class App:
                 if ok2:
                     ok, files, err = ok2, files2, ""
                 else:
-                    self.lbq.put(("pullmsg", tr("lib.dlFail", e=(err or err2 or "no file")[:120])))
+                    # 列表阶段失败：给一句可读原因，并把原因记进体积查询结果，界面显示「仓库查询失败」
+                    rfe = getattr(self, "_lib_rf_err", None)
+                    if rfe is None:
+                        rfe = self._lib_rf_err = {}
+                    rfe[repo] = {"err": "fail", "at": time.time(), "n": 0}
+                    self.lbq.put(("pullmsg", (tr("lib.dlFail", e=(err or err2 or "no file")[:120]), C.ORANGE_T, "fail")))
                     return
             if want_name:
                 _hit = [f for f in files if os.path.basename(f["name"]).lower() == want_name.lower()]
                 if not _hit:
                     # 指定的包不在仓库里：宁可报错也不能悄悄换成别的量化档
-                    self.lbq.put(("pullmsg", tr("lib.dlFailNoFile", f=want_name, repo=repo)))
+                    self.lbq.put(("pullmsg", (tr("lib.dlFailNoFile", f=want_name, repo=repo),
+                                              C.ORANGE_T, "fail")))
                     return
                 files = _hit
             files.sort(key=lambda f: int(f.get("size") or 0), reverse=True)
             target = files[0]
             self.lbq.put(("pullask", (repo, target, fit, len(files))))
         except Exception as e:
-            self.lbq.put(("pullmsg", tr("lib.dlFail", e=str(e)[:160])))
+            self.lbq.put(("pullmsg", (tr("lib.dlFail", e=str(e)[:160]), C.ORANGE_T, "fail")))
         finally:
             self.lbq.put(("pullreset", None))
 
     def _lib_busy_set(self, on):
         try:
             self.lib_pull_b.set_enabled(not on)
+        except Exception:
+            pass
+        try:
+            if hasattr(self, "lib_p_dl"):
+                self.lib_p_dl.set_enabled(not on)
         except Exception:
             pass
 
@@ -10371,6 +11134,8 @@ class App:
             ask += "\n\n" + tr("lib.dlNeedRestart")
         if not mb.askyesno(tr("lib.dl"), ask):
             self._lib_pull_msg(tr("lib.pullSources"))
+            self.lib_dl_phase = "idle"
+            self._lib_dl_ui_refresh()
             return
         # 同一个文件已经在本机：询问是否覆盖（少一个重复下载，也避免把已装模型无提示换掉）
         if os.path.isfile(os.path.join(dest, os.path.basename(target["name"]))):
@@ -10378,37 +11143,130 @@ class App:
                                tr("lib.dlOverwriteAsk", name=os.path.basename(target["name"]), dir=dest),
                                default="no"):
                 self._lib_pull_msg(tr("lib.pullSources"))
+                self.lib_dl_phase = "idle"
+                self._lib_dl_ui_refresh()
                 return
-        self.lib_dl_stop = threading.Event()
-        self.lib_dl_name = os.path.basename(target["name"])
-        self._lib_pull_msg(tr("lib.dlRunning", name=self.lib_dl_name, p=0))
+        # target["name"] 是仓库里的相对名（可能带 owner/ 前缀），落盘/显示一律取 basename
+        name = os.path.basename(str(target["name"]).replace("\\", "/"))
+        out = os.path.join(dest, name)
+        total = int(target.get("size") or 0)
+        # 已有 .part：说明之前暂停过或中断过，从断点继续
+        try:
+            have = os.path.getsize(out + ".part") if os.path.isfile(out + ".part") else 0
+        except OSError:
+            have = 0
+        self.lib_dl_seq = int(getattr(self, "lib_dl_seq", 0) or 0) + 1
+        stop = threading.Event()
+        self.lib_dl_stop = stop
+        self.lib_dl_cancel = False
+        self.lib_dl_name = name
+        # ctx 与 target 必须是同一个 dict：取消时界面侧改 ctx["cancel"]=True，下载线程
+        # 读的是 target.get("cancel") —— 两份 dict 的话取消标记永远传不到线程里。
+        target = dict(target)
+        target.update({"name": name, "stop": stop, "seq": self.lib_dl_seq, "cancel": False})
+        ctx = {"repo": repo, "name": name, "url": target.get("url") or "",
+               "dest": dest, "total": total, "fit": fit, "paused": False}
+        ctx.update(target)
+        target = ctx
+        self.lib_dl_ctx = target
+        self.lib_dl_phase = "downloading"
+        self.lib_dl_pct = int(have * 100 / total) if (total and have) else 0
+        self.lib_dl_have = have
+        self.lib_dl_total = total
+        self.lib_dl_t0 = time.time()
+        self.lib_dl_t0h = have
+        self._lib_dl_last_put = 0.0
+        self._lib_dl_draw_t = 0.0
+        self._lib_dl_done_pending = False
+        self._lib_dl_busy_btn(True)
+        self._lib_dl_ui_refresh()
+        self._lib_dl_draw(now=time.time(), force=True)
         threading.Thread(target=self._lib_dl_run, args=(target, dest), daemon=True).start()
 
     def _lib_dl_run(self, target, dest):
-        """后台下载：按文件名判断走镜像直链还是 ModelScope 直链。"""
-        name = os.path.basename(target["name"])
+        """后台下载：按文件名判断走镜像直链还是 ModelScope 直链。
+
+        所有回传给界面的消息都带本次下载的序号 seq（界面上只认当前那一次），
+        且「取消/暂停」的判断以 target 自带的 cancel/stop 为准 —— 每个任务各管各的，
+        不会因为下一次「继续/取消」改了共享字段而串线。
+        """
+        name = os.path.basename(str(target["name"]).replace("\\", "/"))
+        seq = int(target.get("seq") or getattr(self, "lib_dl_seq", 0) or 0)
+        stop = target.get("stop")
+
+        def _put(kind, data):
+            self.lbq.put((kind, data))
+
+        # 序号判定：只有「当前这一次」下载才有资格碰 .part / 写回消息。
+        # 用户暂停后又立刻点了「继续」时，上一个线程可能还在收尾（关文件句柄），
+        # 这时它必须立刻收手：否则它会把刚续上的 .part 改名成成品、发出过期的
+        # 「已暂停」「已完成」，与新线程的 .part 删除/改名撞出 WinError 32。
+        def _stale():
+            # 暂停后用户点了「继续/取消」→ 序号变了，本次已作废，不许再碰 .part/写消息。
+            # 只用序号判断，不看 lib_dl_phase：序号只有「继续/取消/重新开始」才会变，
+            # 旧线程自己发完「已暂停」后界面把 phase 改成 paused，那不算作废。
+            return seq != int(getattr(self, "lib_dl_seq", 0) or 0)
+
         try:
             os.makedirs(dest, exist_ok=True)
         except Exception as e:
-            self.lbq.put(("pullmsg", tr("lib.dlFail", e=str(e)[:120])))
+            if not _stale():
+                _put("pullmsg", (tr("lib.dlFail", e=str(e)[:120]), C.ORANGE_T, "fail", seq))
             return
         out = os.path.join(dest, name)
         total = int(target.get("size") or 0)
-        stop = self.lib_dl_stop
         url = target.get("url") or ""
         is_ms = "modelscope" in url.lower()
+        last_put = [0.0]
 
         def prog(have, tot):
-            if tot:
-                self.lbq.put(("pullpct", int(have * 100 / tot)))
+            tot = int(tot or total or 0)
+            now = time.time()
+            # 进度消息节流：最多每 0.15 s 一条（下载回调本身每 ~0.5 MiB 一次）
+            if now - last_put[0] < 0.15:
+                return
+            last_put[0] = now
+            pct = int(have * 100 / tot) if tot else 0
+            _put("pullpct", (int(have), tot, pct, seq))
 
         try:
             if is_ms:
                 ok, msg = _tk_backend._ms_download(url, out, total=total, stop=stop, progress=prog)
             else:
                 ok, msg = _tk_backend.hub_download(url, out, total=total, stop=stop, progress=prog)
+            if not ok and msg != "stopped" and stop is not None and stop.is_set():
+                # 这一路是被叫停（暂停/取消）时碰巧撞上的传输错误（例如连接被 reset）：
+                # 按「已停止」处理 —— 暂停就保留 .part、取消就删 .part，不要把
+                # 「已暂停/已取消」显示成一次失败。
+                ok, msg = False, "stopped"
         except Exception as e:
             ok, msg = False, str(e)[:160]
+            if stop is not None and stop.is_set():
+                ok, msg = False, "stopped"
+        # 过期线程（用户已点「继续」/「取消」，序号变了）到此为止：不改名、不删文件、不发消息。
+        # 它唯一还要做的事就是等自己的 .part 句柄关干净（Windows 上 close 后文件可能还
+        # 被占用一小会儿），免得下一个线程打开同一个 .part 撞 WinError 32。
+        if _stale():
+            if not ok and msg == "stopped":
+                _part = out + ".part"
+                for _i in range(80):
+                    try:
+                        with open(_part, "r+b"):
+                            pass
+                        break
+                    except Exception:
+                        time.sleep(0.02)
+            return
+        if not ok and msg != "stopped":
+            # 失败的另一条路：传输中途被重置/超时。把 .part 里已落盘的部分记下来，
+            # 让状态行说「已下载 X / 总量 Y，可重试续传」而不是只说失败。
+            try:
+                _hv = os.path.getsize(out + ".part") if os.path.isfile(out + ".part") else 0
+            except OSError:
+                _hv = 0
+            if _hv > 0:
+                msg = "%s · %s / %s" % (str(msg)[:120], _fmt_gib(_hv),
+                                        _fmt_gib(total) if total else "?")
         if ok:
             # 写完的字节数必须和仓库清单一致；不一致就是坏文件，宁可报错也不让引擎去加载
             try:
@@ -10416,17 +11274,51 @@ class App:
             except OSError:
                 got = -1
             if total and got != total:
-                self.lbq.put(("pullmsg", tr("lib.dlFail", e=f"size mismatch {got} != {total}")))
-                self.lib_dl_stop = None
+                _put("pullmsg", (tr("lib.dlFail", e=f"size mismatch {got} != {total}"), C.ORANGE_T, "fail", seq))
+                _put("pullreset", (None, None, 0, seq))
                 return
-            self.lbq.put(("pullmsg", tr("lib.dlDone", name=name), C.GREEN_T))
-            self.lbq.put(("pulldone", (name, dest, total)))
-            self.lbq.put(("pullreset", None))
+            _put("pullmsg", (tr("lib.dlDone", name=name), C.GREEN_T, "done:ok", seq))
+            _put("pulldone", (name, dest, total, seq))
+            _put("pullreset", (None, None, 0, seq))
         elif msg == "stopped":
-            self.lbq.put(("pullmsg", tr("lib.dlPaused", name=name)))
+            if target.get("cancel"):
+                # 取消：删掉未完成的 .part，回到空闲
+                try:
+                    part = out + ".part"
+                    if os.path.isfile(part):
+                        os.remove(part)
+                    err = ""
+                except Exception as e:
+                    # Windows 上响应流/服务端连接可能还占着 .part 一小会儿（句柄释放有延迟），
+                    # 重试约 3 秒再放弃。
+                    err = str(e)[:120]
+                    for _i in range(60):
+                        time.sleep(0.05)
+                        try:
+                            if os.path.isfile(part):
+                                os.remove(part)
+                            err = ""
+                            break
+                        except Exception as e2:
+                            err = str(e2)[:120]
+                if err:
+                    _put("pullmsg", (tr("lib.dlFail", e=err), C.ORANGE_T, "fail", seq))
+                else:
+                    _put("pullmsg", (tr("lib.dlCancelled", name=name), C.TEXT3, "cancel:ok", seq))
+                _put("pullreset", (None, None, 0, seq))
+            else:
+                # 暂停：.part 留着，状态行显示 已暂停 + 已下/总量，等用户点「继续」
+                try:
+                    have = os.path.getsize(out + ".part")
+                except OSError:
+                    have = 0
+                _put("pullmsg", (tr("lib.dlPaused", name=name), C.TEXT2, f"paused:{have}", seq))
         else:
-            self.lbq.put(("pullmsg", tr("lib.dlFail", e=str(msg)[:160])))
-        self.lib_dl_stop = None
+            try:
+                have = os.path.getsize(out + ".part")
+            except OSError:
+                have = 0
+            _put("pullmsg", (tr("lib.dlFail", e=str(msg)[:160]), C.ORANGE_T, f"fail:{have}", seq))
 
     # ---------- 社区榜单（并进模型库表格） ----------
     def _lib_hot_refresh(self, force=False):
@@ -10809,6 +11701,10 @@ class App:
         self.sav_hover = None
         self.sav_cv.bind("<Motion>", self._sav_on_motion)
         self.sav_cv.bind("<Leave>", lambda e: self._sav_set_hover(None))
+        # 柱状图下方的一句说明（空日志/历史原因/无记录的日期数），由 _sav_note 维护
+        self.sav_note = tk.Label(s3b, text="", bg=C.CARD, fg=C.TEXT3, font=F(11),
+                                 anchor="w", justify="left", wraplength=P(680))
+        self.sav_note.pack(fill="x", pady=(P(G.S1), P(G.S2)))
         self.sav_edit_box = tk.Frame(s3b, bg=C.CARD)
         self.sav_edit_vis = False
         self.sav_edit_in = tk.Text(s3b, height=9, width=1, bg=C.FILL, fg=C.TEXT,
@@ -11028,8 +11924,14 @@ class App:
         self.svc_kv["draft"].configure(
             text=(f"{round(da / dn * 100)}%  ({da}/{dn})" if (loaded and dn) else ("–" if loaded else ND)))
 
-        # 省钱统计（今日/7 天，依赖 self.mon）
-        self._sav_recalc()
+        # 省钱统计（今日/7 天，依赖 self.mon）。_svc_refresh 每轮轮询都调（~2.5s），
+        # 而 _sav_recalc 要读价格表 → 合并历史 → 写历史文件 → 重画 Canvas。
+        # 数据没变就别重算/重写盘：以「请求记录条数 + 最后一条 id」做签名。
+        _sig = (len(self.mon or []),
+                (self.mon[0].get("id") if self.mon else None))
+        if getattr(self, "_sav_sig", None) != _sig:
+            self._sav_sig = _sig
+            self._sav_recalc()
 
         # 今日统计明细（成功/失败/均速/token/首字）—— 今日请求数在指标卡，
         # 这里只放补充信息，不再重复同一件事。
@@ -17621,16 +18523,25 @@ class App:
 
     # ---------- 省钱统计（本地价格表 → 今日/7 天折成钱） ----------
     def _sav_recalc(self):
-        """从 self.mon（请求记录）聚合；纯计算，直接画指标卡与柱状图。"""
+        """从 self.mon（请求记录）聚合；纯计算，直接画指标卡与柱状图。
+
+        同时把聚合结果并入本地按日历史（~/.basalt-usage-daily.json）：
+        引擎的 monitor 只在内存里留 100 条/模型、重启即清，不落盘的话
+        「昨天/前天」的数据第二天必然归零（实测：今天 41 条全在 12-20，
+        12-14~12-19 全是空柱）。历史与当前按「最大」合并（见
+        toolkit.usage_daily_merge），今天只会越记越全。"""
         cv = getattr(self, "sav_cv", None)
         if cv is None or not App._alive(cv):
             return
         try:
             px = _tk_backend.load_prices()
-            res = _tk_backend.savings_daily(self.mon or [], px, 7)
+            hist = _tk_backend.usage_daily_merge(self.mon or [], px)
+            res = _tk_backend.savings_daily(self.mon or [], px, 7, history=hist)
+            self.sav_hist = hist
         except Exception:
             res = {"today": {"money": 0.0, "tokens": 0, "reqs": 0}, "days": [],
-                   "total_money": 0.0}
+                   "total_money": 0.0, "in_memory_days": 0}
+            hist = {}
         self.sav_data = res
         days = res.get("days") or []
         today = res.get("today") or {}
@@ -17641,7 +18552,10 @@ class App:
         if st.get("money") and App._alive(st["money"][0]):
             big, sub = st["money"]
             big.configure(text=("¥%.2f" % today_m) if (today_m or today.get("reqs")) else "¥0.00")
-            if yest_m > 0 or today_m > 0:
+            # 昨天那格没有数据（yest.reqs == 0）时不能写「比昨天 +¥0.51」—— 那是
+            # 拿今天跟 0 比，读起来像「昨天也在用、只是少一点」。改成说明昨天为什么空。
+            yest_has = bool((yest or {}).get("reqs"))
+            if yest_has and (yest_m > 0 or today_m > 0):
                 if abs(today_m - yest_m) < 0.005:
                     sub.configure(text=tr("sav.vsSame"), fg=C.TEXT3)
                 elif today_m > yest_m:
@@ -17650,6 +18564,9 @@ class App:
                 else:
                     sub.configure(text=tr("sav.vsDown", v="¥%.2f" % (yest_m - today_m)),
                                   fg=C.TEXT3)
+            elif today_m > 0 and not yest_has:
+                # 今天花了钱、昨天没记录：说清昨天为什么空（不比较）
+                sub.configure(text=tr("sav.yestEmpty"), fg=C.TEXT3)
             else:
                 sub.configure(text=tr("sav.total", v="¥%.2f" % float(res.get("total_money") or 0)),
                               fg=C.TEXT3)
@@ -17667,7 +18584,33 @@ class App:
             big.configure(text=kt(t) if t else "0")
             tot_t = sum(int(d.get("tokens") or 0) for d in days)
             sub.configure(text=tr("sav.tokSub", t=kt(tot_t)) if tot_t else "")
+        self._sav_note()
         self._sav_paint()
+
+    def _sav_note(self):
+        """柱状图下方的一句说明：没有记录的日期为什么是空的。
+
+        引擎的 monitor 只在内存里留最近 100 条/模型，重启即清 → 昨天/前天
+        在内存里根本不存在。启动器现在会把每天的量存进 ~/.basalt-usage-daily.json
+        （从本版本开始），所以：
+          · 历史文件还不存在（升级后第一个版本）→ 说明之前的日子为什么空；
+          · 近 7 天里有 ≥1 天「空」（reqs=0）→ 标一句「N 天无记录」；
+          · 有历史且 7 天都有记录 → 正常，不写提示。
+        说明挂在 sav_note 这个 Label 上（没有就跳过），不画进 Canvas ——
+        Canvas 里的字会被柱区顶部的悬停胶囊压住。"""
+        lb = getattr(self, "sav_note", None)
+        if lb is None or not App._alive(lb):
+            return
+        res = getattr(self, "sav_data", None) or {}
+        days = res.get("days") or []
+        empty = sum(1 for d in days if not d.get("reqs"))
+        hist = getattr(self, "sav_hist", None) or {}
+        if not hist:
+            lb.configure(text=tr("sav.memOnly"))
+        elif empty:
+            lb.configure(text=tr("sav.daysEmpty", d=empty))
+        else:
+            lb.configure(text="")
 
     def _sav_geom(self):
         """柱状图几何：返回 (W, x0, x1, base_y, top_y, slot, bars, top_val)。"""
@@ -18665,8 +19608,14 @@ class App:
         dec = pre = None
         pre_short = False
         if serving:
-            dec = live.get("tok_s") if (live.get("tok_s") or 0) > 0 else (
-                r0.get("decode_tok_s") if r0 and (r0.get("decode_tok_s") or 0) > 0 else None)
+            # 解码回退：state 记录有 decode_tok_s；monitor 记录没有，只有 timings
+            # 里的 predicted_per_second（同一口径：生成速度 tok/s）。只认前一个的话，
+            # 某些记录形态下主值会空成 "–"，副行却有数 —— 同样读不通。
+            _r0_dec = 0.0
+            if r0:
+                _r0_dec = (r0.get("decode_tok_s")
+                           or (r0.get("timings") or {}).get("predicted_per_second") or 0)
+            dec = live.get("tok_s") if (live.get("tok_s") or 0) > 0 else (_r0_dec if _r0_dec > 0 else None)
             pre = live.get("prefill_tok_s_mean") if state_reading(live) else None
             # 回退到历史请求时，必须报**这条请求的真实有效吞吐**：
             # 有效预填 = (prompt_tokens - reused) / prompt_ms。
@@ -18707,19 +19656,19 @@ class App:
         try:
             _rq = list(reqs or ())
             _pre0 = next((x for x in _rq if not (x.get("reused") or 0)
-                          and (x.get("prompt_tokens") or 0) > 0
-                          and (x.get("prompt_ms") or 0) > 0), None)
+                          and _req_pre_n(x) > 0
+                          and _req_prompt_ms(x) > 0), None)
             if _pre0 is not None:
                 pre_use = _pre0
         except Exception:
             pass
         bsub = lsub = ""
         if serving and dec_use is not None:
-            bsub = tr("ov.lastDecode", n=kt(dec_use.get("output_tokens") or 0),
-                      s=num((dec_use.get("decode_ms") or 0) / 1000.0, 1))
+            bsub = tr("ov.lastDecode", n=kt(_req_dec_n(dec_use)),
+                      s=num(_req_decode_ms(dec_use) / 1000.0, 1))
         if serving and pre_use is not None:
-            lsub = tr("ov.lastPrefill", n=kt(pre_use.get("prompt_tokens") or 0),
-                      s=num((pre_use.get("prompt_ms") or 0) / 1000.0, 2))
+            lsub = tr("ov.lastPrefill", n=kt(_req_pre_n(pre_use)),
+                      s=num(_req_prompt_ms(pre_use) / 1000.0, 2))
         # 三种情形写清楚（留白分不清"没数据"和"界面坏了"）：
         #   1. 引擎没加载          → "未加载 · 无实测数据"
         #   2. 在跑但没发过请求    → "尚无请求，发一条即可看到"
@@ -18767,7 +19716,8 @@ class App:
         # 今日省下（与「服务」页同一份阈值：today.money + 本地价格表）
         _savv, _savs, _savc = "–", tr("sav.noToday"), C.TEXT3
         try:
-            _sv = _tk_backend.savings_daily(D["mon"] or [], None, 1)
+            _sv = _tk_backend.savings_daily(D["mon"] or [], None, 1,
+                                            history=_tk_backend.usage_daily_load())
             _td = _sv.get("today") or {}
             _m = float(_td.get("money") or 0)
             if _td.get("reqs"):

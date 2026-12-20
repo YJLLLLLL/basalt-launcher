@@ -1110,7 +1110,33 @@ def hub_download(url, out_path, total=0, have=0, stop=None, progress=None, timeo
     """HTTP Range 断点续传下载。返回 (ok, message)。
     progress(have, total) 每隔约 1 MiB 调一次；stop 是 threading.Event，置位则中止。
     先写 .part 临时文件，完成后原子改名，避免半截文件被当成完整 .basalt。"""
+    _lk = _dl_lock(os.path.abspath(out_path))
+    _lk.acquire()
+    try:
+        return _hub_download_locked(url, out_path, total, have, stop, progress, timeout)
+    finally:
+        _lk.release()
+
+
+def _hub_download_locked(url, out_path, total, have, stop, progress, timeout):
     part = out_path + ".part"
+
+    def _finish_rename():
+        """把写满的 .part 改名成成品。Windows 上 .part 可能还被瞬时占用（上一段连接/
+        刚关掉的句柄、杀毒扫描），短重试而不是直接把 WinError 32 报给用户。"""
+        last = None
+        for _i in range(60):
+            try:
+                if os.path.exists(out_path):
+                    os.remove(out_path)
+                os.replace(part, out_path)
+                return ""
+            except PermissionError as exc:
+                last = exc
+                time.sleep(0.05)
+            except Exception as exc:
+                return str(exc)[:160]
+        return str(last)[:160] if last is not None else "rename failed"
     if os.path.exists(part):
         have = max(have, os.path.getsize(part))
     elif os.path.exists(out_path):
@@ -1121,45 +1147,94 @@ def hub_download(url, out_path, total=0, have=0, stop=None, progress=None, timeo
     hdrs = {"User-Agent": "basalt-launcher"}
     if have:
         hdrs["Range"] = "bytes=%d-" % have
+    # 记住底层 socket，停止时 shutdown 一下：r.close() 在 keep-alive 连接上只是
+    # 把连接放回 urllib 的连接池、并不真关，服务端线程/句柄还挂着，随后删 .part
+    # 会碰到 WinError 32，而且服务端可能还会继续把数据灌进已关闭的文件里。
+    sock = None
+    r = None
     try:
         req = urllib.request.Request(url, headers=hdrs)
-        with _NO_PROXY.open(req, timeout=timeout) as r:
-            status = getattr(r, "status", 200)
-            cl = r.headers.get("Content-Length")
-            if status == 206:
-                mode = "ab"
-            else:
-                mode = "wb"
-                have = 0
-                if total <= 0 and cl:
-                    total = int(cl)
-            with open(part, mode) as fh:
-                acc = 0
-                while True:
-                    if stop is not None and stop.is_set():
-                        return False, "stopped"
-                    chunk = r.read(1 << 18)
-                    if not chunk:
-                        break
-                    fh.write(chunk)
-                    have += len(chunk)
-                    acc += len(chunk)
-                    if progress and acc >= (1 << 20):
-                        acc = 0
-                        progress(have, total)
+        r = _NO_PROXY.open(req, timeout=timeout)
+        status = getattr(r, "status", 200)
+        cl = r.headers.get("Content-Length")
+        if status == 206:
+            mode = "ab"
+        else:
+            mode = "wb"
+            have = 0
+            if total <= 0 and cl:
+                total = int(cl)
+        sock = getattr(getattr(r, "fp", None), "raw", None)
+        sock = getattr(sock, "_sock", None)
+        stopped = False
+        with _open_retry(part, mode) as fh:
+            acc = 0
+            while True:
+                if stop is not None and stop.is_set():
+                    # 跳出循环让 with 关掉 .part 与响应流，再走到底部的 "stopped" 返回。
+                    # Windows 上只要句柄没关就 os.remove(.part) 会报 WinError 32。
+                    stopped = True
+                    break
+                chunk = r.read(1 << 18)
+                if not chunk:
+                    break
+                fh.write(chunk)
+                have += len(chunk)
+                acc += len(chunk)
+                if progress and acc >= (1 << 20):
+                    acc = 0
+                    progress(have, total)
+        if stopped:
+            try:
+                if sock is not None:
+                    sock.shutdown(2)
+            except OSError:
+                pass
+            return False, "stopped"
     except Exception as exc:
         return False, str(exc)[:200]
+    finally:
+        try:
+            if r is not None:
+                r.close()
+        except Exception:
+            pass
     if total and have < total:
         return False, "incomplete %d/%d" % (have, total)
-    try:
-        if os.path.exists(out_path):
-            os.remove(out_path)
-        os.replace(part, out_path)
-    except Exception as exc:
-        return False, str(exc)[:160]
+    err = _finish_rename()
+    if err:
+        return False, err
     if progress:
         progress(have, total or have)
     return True, ""
+
+
+def _open_retry(path, mode, tries=40, delay=0.05):
+    """在 Windows 上打开文件可能撞上别的线程刚关、句柄尚未释放的一瞬间（WinError 32）。
+    短暂重试而不是直接把「另一个程序正在使用此文件」甩到界面上。"""
+    last = None
+    for i in range(max(1, tries)):
+        try:
+            return open(path, mode)
+        except PermissionError as exc:
+            last = exc
+            time.sleep(delay)
+    raise last
+
+
+# 同一个输出文件同时只允许一个下载在写：后到的等前一个彻底退出（正常退出或 stop 后收尾），
+# 否则旧线程还会读 socket 写 .part，新线程却在计数/改名，必然出错。
+_DL_LOCKS = {}
+_DL_LOCKS_GUARD = threading.Lock()
+
+
+def _dl_lock(out_path):
+    with _DL_LOCKS_GUARD:
+        lk = _DL_LOCKS.get(out_path)
+        if lk is None:
+            lk = threading.Lock()
+            _DL_LOCKS[out_path] = lk
+        return lk
 
 
 
@@ -1212,51 +1287,95 @@ def ms_repo_files(repo, timeout=8.0):
 
 def _ms_download(url, out_path, total=0, stop=None, progress=None, timeout=60.0):
     """ModelScope 直链下载。只认 HTTP Range 头（查询参数会被忽略）。"""
+    _lk = _dl_lock(os.path.abspath(out_path))
+    _lk.acquire()
+    try:
+        return _ms_download_locked(url, out_path, total, stop, progress, timeout)
+    finally:
+        _lk.release()
+
+
+def _ms_download_locked(url, out_path, total, stop, progress, timeout):
     part = out_path + ".part"
+
+    def _finish_rename():
+        last = None
+        for _i in range(60):
+            try:
+                if os.path.exists(out_path):
+                    os.remove(out_path)
+                os.replace(part, out_path)
+                return ""
+            except PermissionError as exc:
+                last = exc
+                time.sleep(0.05)
+            except Exception as exc:
+                return str(exc)[:160]
+        return str(last)[:160] if last is not None else "rename failed"
+
     have = os.path.getsize(part) if os.path.exists(part) else 0
     if total and have >= total:
-        try:
-            os.replace(part, out_path)
-            return True, ""
-        except Exception as exc:
-            return False, str(exc)[:160]
+        err = _finish_rename()
+        if err:
+            return False, err
+        return True, ""
+    sock = None
+    r = None
     try:
         hdrs = {"User-Agent": "basalt-launcher"}
         if have:
             hdrs["Range"] = "bytes=%d-" % have
         req = urllib.request.Request(url, headers=hdrs)
-        with _NO_PROXY.open(req, timeout=timeout) as r:
-            status = getattr(r, "status", 200)
-            if status == 206:
-                mode = "ab"
-            else:
-                mode = "wb"
-                have = 0
-            with open(part, mode) as fh:
-                acc = 0
-                while True:
-                    if stop is not None and stop.is_set():
-                        return False, "stopped"
-                    chunk = r.read(1 << 18)
-                    if not chunk:
-                        break
-                    fh.write(chunk)
-                    have += len(chunk)
-                    acc += len(chunk)
-                    if progress and acc >= (1 << 20):
-                        acc = 0
-                        progress(have, total)
+        r = _NO_PROXY.open(req, timeout=timeout)
+        status = getattr(r, "status", 200)
+        if status == 206:
+            mode = "ab"
+        else:
+            mode = "wb"
+            have = 0
+        # 同 hub_download：拿到底层 socket，停止时 shutdown 一下把连接真正断掉
+        sock = getattr(getattr(r, "fp", None), "raw", None)
+        sock = getattr(sock, "_sock", None)
+        stopped = False
+        with _open_retry(part, mode) as fh:
+            acc = 0
+            while True:
+                if stop is not None and stop.is_set():
+                    # 跳出循环让 with 关掉 .part 与响应流，再走到底部的 "stopped" 返回。
+                    # Windows 上只要句柄没关就 os.remove(.part) 会报 WinError 32。
+                    stopped = True
+                    break
+                chunk = r.read(1 << 18)
+                if not chunk:
+                    break
+                fh.write(chunk)
+                have += len(chunk)
+                acc += len(chunk)
+                if progress and acc >= (1 << 20):
+                    acc = 0
+                    progress(have, total)
+        if stopped:
+            try:
+                if sock is not None:
+                    sock.shutdown(2)
+            except OSError:
+                pass
+            return False, "stopped"
     except Exception as exc:
         return False, str(exc)[:200]
+    finally:
+        try:
+            if r is not None:
+                r.close()
+        except Exception:
+            pass
     if total and have < total:
         return False, "incomplete %d/%d" % (have, total)
-    try:
-        if os.path.exists(out_path):
-            os.remove(out_path)
-        os.replace(part, out_path)
-    except Exception as exc:
-        return False, str(exc)[:160]
+    err = _finish_rename()
+    if err:
+        return False, err
     return True, ""
+
 
 
 
@@ -1474,16 +1593,33 @@ def request_cost(row, prices=None):
             + pout * px.get("out", 0)) / 1e6
 
 
-def savings_daily(rows, prices=None, days=7):
-    """按自然日聚合：每天省多少、多少 token、多少请求。返回 dict。"""
-    px = prices if prices is not None else load_prices()
-    today = time.strftime("%Y-%m-%d")
+def usage_daily_path():
+    """按日用量历史的本地文件（跨重启保留「昨天/前天用了多少」）。"""
+    return str(Path.home() / ".basalt-usage-daily.json")
+
+
+def _req_day(ts):
+    """时间戳 → 本地自然日 'YYYY-MM-DD'；非法时间戳返回 None。"""
+    try:
+        return time.strftime("%Y-%m-%d", time.localtime(float(ts)))
+    except Exception:
+        return None
+
+
+def _usage_agg(rows, px):
+    """把请求记录按本地自然日聚合（日期 → {day, money, tokens, reqs}）。
+
+    started_at 是 epoch 秒（/api/monitor 的记录）；老格式可能给 time。
+    没有 started_at 的记录直接跳过，不能默默塞进今天。"""
     by = {}
     for r in (rows or []):
-        ts = r.get("started_at") or 0
-        try:
-            d = time.strftime("%Y-%m-%d", time.localtime(float(ts)))
-        except Exception:
+        if not isinstance(r, dict):
+            continue
+        ts = r.get("started_at")
+        if ts is None:
+            ts = r.get("time")
+        d = _req_day(ts) if ts else None
+        if not d:
             continue
         b = by.setdefault(d, {"day": d, "money": 0.0, "tokens": 0, "reqs": 0})
         b["money"] += request_cost(r, px)
@@ -1491,15 +1627,115 @@ def savings_daily(rows, prices=None, days=7):
         pin, pout = _usage_nums(u)
         b["tokens"] += pin + pout
         b["reqs"] += 1
-    out = sorted(by.values(), key=lambda x: x["day"])
+    return by
+
+
+def usage_daily_load(path=None):
+    """读本地按日历史（{day: {day, money, tokens, reqs}}）；文件不存在/坏了返回 {}。"""
+    p = Path(path or usage_daily_path())
+    try:
+        if not p.is_file():
+            return {}
+        raw = json.loads(p.read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+    if not isinstance(raw, dict):
+        return {}
+    if isinstance(raw.get("days"), dict):
+        raw = raw["days"]
+    out = {}
+    for d, v in raw.items():
+        if not isinstance(v, dict):
+            continue
+        try:
+            out[str(d)] = {"day": str(v.get("day") or d),
+                           "money": float(v.get("money") or 0.0),
+                           "tokens": int(v.get("tokens") or 0),
+                           "reqs": int(v.get("reqs") or 0)}
+        except Exception:
+            continue
+    return out
+
+
+def usage_daily_save(by, path=None):
+    """写本地按日历史（只保留最近 60 天，避免文件无限长）；失败静默返回 False。"""
+    p = Path(path or usage_daily_path())
+    try:
+        keep = dict(sorted(by.items(), key=lambda kv: kv[0])[-60:])
+        tmp = str(p) + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump({"days": keep}, f, ensure_ascii=False, indent=1)
+        os.replace(tmp, p)
+        return True
+    except Exception:
+        return False
+
+
+def usage_daily_merge(rows, prices=None, path=None, persist=True):
+    """当前内存记录聚合结果 与 本地历史 合并后落盘（按「最大」合并）。
+
+    为什么用 max 而不是累加：monitor 的 100 条/模型 内存队列会随新请求滚出
+    旧记录，同一自然日的聚合值只会「变少」。max(历史, 当前) 保证今天只会越
+    记越全；历史日期保留（哪怕引擎重启后 monitor 已经把它清空了）。
+    返回合并后的 {day: agg}。"""
+    px = prices if prices is not None else load_prices()
+    hist = usage_daily_load(path)
+    cur = _usage_agg(rows, px)
+    changed = False
+    for d, v in cur.items():
+        old = hist.get(d)
+        if old is None:
+            hist[d] = dict(v)
+            changed = True
+        else:
+            merged = {"day": d,
+                      "money": max(float(old.get("money") or 0), float(v.get("money") or 0)),
+                      "tokens": max(int(old.get("tokens") or 0), int(v.get("tokens") or 0)),
+                      "reqs": max(int(old.get("reqs") or 0), int(v.get("reqs") or 0))}
+            if merged != old:
+                hist[d] = merged
+                changed = True
+    if persist and changed:
+        usage_daily_save(hist, path)
+    return hist
+
+
+def savings_daily(rows, prices=None, days=7, history=None, hist_path=None):
+    """按自然日聚合：每天省多少、多少 token、多少请求。返回 dict。
+
+    history 非空时（{day: agg}，来自 usage_daily_merge / usage_daily_load）：
+    把本地历史并进按日结果，并标记 missing_history=False；否则（没有历史、
+    只有内存里那 100 条/模型）只算内存记录，并在结果里标记
+    in_memory_days=有记录的天数，供界面说明「不是 0，是引擎没保存」。"""
+    px = prices if prices is not None else load_prices()
+    today = time.strftime("%Y-%m-%d")
+    cur = _usage_agg(rows, px)
+    hist = dict(history or {})
+    # 历史与当前内存记录按「最大」合并（见 usage_daily_merge 注释）
+    by = {}
+    for d, v in hist.items():
+        if isinstance(v, dict):
+            by[d] = {"day": d, "money": float(v.get("money") or 0.0),
+                     "tokens": int(v.get("tokens") or 0), "reqs": int(v.get("reqs") or 0)}
+    for d, v in cur.items():
+        old = by.get(d)
+        if old is None:
+            by[d] = dict(v)
+        else:
+            old["money"] = max(old["money"], float(v.get("money") or 0))
+            old["tokens"] = max(old["tokens"], int(v.get("tokens") or 0))
+            old["reqs"] = max(old["reqs"], int(v.get("reqs") or 0))
+    have = dict(by)
+    out = sorted(have.values(), key=lambda x: x["day"])
     # 补齐最近 days 天（含今天），保证图表有连续刻度
     t = time.time()
     for i in range(days - 1, -1, -1):
         d = time.strftime("%Y-%m-%d", time.localtime(t - i * 86400))
-        if d not in by:
+        if d not in have:
             out.append({"day": d, "money": 0.0, "tokens": 0, "reqs": 0})
     out.sort(key=lambda x: x["day"])
     days_map = {x["day"]: x for x in out}
     return {"today": days_map.get(today, {"day": today, "money": 0.0, "tokens": 0, "reqs": 0}),
             "total_money": sum(x["money"] for x in out),
-            "days": out[-days:] if days else out}
+            "days": out[-days:] if days else out,
+            "in_memory_days": len(cur)}
