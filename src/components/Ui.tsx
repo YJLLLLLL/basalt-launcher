@@ -1,4 +1,5 @@
 import React, { useState } from "react";
+import { fmtBytes, fmtSpeed } from "../lib/format";
 import { useApp } from "../lib/store";
 import { invokeCmd } from "../lib/tauri";
 import { MarkdownView } from "./MarkdownView";
@@ -208,19 +209,54 @@ export const ConnectModal: React.FC = () => {
 };
 
 export const UpdateModal: React.FC = () => {
-  const { launcherUpdate, updateModalOpen, setUpdateModalOpen, settings, toast, t } = useApp();
+  const {
+    launcherUpdate,
+    launcherDownload,
+    clearLauncherDownload,
+    updateModalOpen,
+    setUpdateModalOpen,
+    settings,
+    patchSettings,
+    toast,
+    t,
+  } = useApp();
   const [busy, setBusy] = useState(false);
-  const [downloadedPath, setDownloadedPath] = useState(settings.pending_update || "");
+  const [sessionDownloaded, setSessionDownloaded] = useState<{ tag: string; path: string } | null>(null);
 
   if (!updateModalOpen || !launcherUpdate?.release) return null;
   const rel = launcherUpdate.release;
 
+  // Only treat pending_update as ready if it explicitly matches the current target release tag
+  const readyPath =
+    sessionDownloaded?.tag === rel.tag
+      ? sessionDownloaded.path
+      : settings.pending_update && settings.pending_version === rel.tag
+      ? settings.pending_update
+      : "";
+
+  const isDownloading =
+    busy || launcherDownload?.state === "downloading" || launcherDownload?.state === "extracting";
+  const dlDone = launcherDownload?.done || 0;
+  const dlTotal = launcherDownload?.total || launcherUpdate.asset_size || 0;
+  const dlPct =
+    launcherDownload?.state === "extracting"
+      ? 100
+      : dlTotal > 0
+      ? Math.min(100, Math.round((dlDone / dlTotal) * 100))
+      : 0;
+
   const handleDownload = async () => {
     setBusy(true);
+    clearLauncherDownload();
     try {
       const path = await invokeCmd<string>("download_update_launcher", { release: rel });
-      setDownloadedPath(path);
-      toast(settings.lang === "zh" ? "新版本下载完成，点击立即重启更新" : "Update downloaded — click Restart to apply");
+      setSessionDownloaded({ tag: rel.tag, path });
+      await patchSettings({ pending_update: path, pending_version: rel.tag });
+      toast(
+        settings.lang === "zh"
+          ? "新版本下载并校验完成，点击立即重启更新"
+          : "Update downloaded & verified — click Restart to apply"
+      );
     } catch (e) {
       toast(String(e));
     } finally {
@@ -230,17 +266,42 @@ export const UpdateModal: React.FC = () => {
 
   const handleInstall = async () => {
     try {
-      await invokeCmd("install_update_and_restart", { newExePath: downloadedPath });
+      await invokeCmd("install_update_and_restart", { newExePath: readyPath });
     } catch (e) {
+      setSessionDownloaded(null);
+      await patchSettings({ pending_update: "", pending_version: "" }).catch(() => {});
       toast(String(e));
     }
   };
 
+  const handleSkip = async () => {
+    await patchSettings({ skip_version: rel.tag }).catch(() => {});
+    setUpdateModalOpen(false);
+    toast(
+      settings.lang === "zh"
+        ? `已忽略 ${rel.tag}（仍可在设置页手动检查更新）`
+        : `Skipped ${rel.tag} (you can still check manually in Settings)`
+    );
+  };
+
   return (
-    <div className="modal-backdrop" onClick={() => setUpdateModalOpen(false)}>
-      <div role="dialog" aria-modal="true" className="modal-card" style={{ maxWidth: 560 }} onClick={(e) => e.stopPropagation()}>
-        <div className="modal-title">
-          {settings.lang === "zh" ? `发现启动器新版本 ${rel.tag}` : `Launcher Update Available: ${rel.tag}`}
+    <div className="modal-backdrop" onClick={() => !isDownloading && setUpdateModalOpen(false)}>
+      <div
+        role="dialog"
+        aria-modal="true"
+        className="modal-card"
+        style={{ maxWidth: 560 }}
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="modal-title" style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10 }}>
+          <span>
+            {settings.lang === "zh" ? `发现启动器新版本 ${rel.tag}` : `Launcher Update Available: ${rel.tag}`}
+          </span>
+          {launcherUpdate.asset_size ? (
+            <span className="mono" style={{ fontSize: 12, fontWeight: 500, color: "var(--text-secondary)" }}>
+              {fmtBytes(launcherUpdate.asset_size)}
+            </span>
+          ) : null}
         </div>
         <div className="modal-notes-box">
           {rel.body ? (
@@ -251,25 +312,73 @@ export const UpdateModal: React.FC = () => {
             </div>
           )}
         </div>
-        <div className="modal-footer">
-          <button type="button" className="btn btn-secondary" onClick={() => setUpdateModalOpen(false)}>
-            {t("common.close")}
-          </button>
-          {downloadedPath ? (
-            <button type="button" className="btn btn-primary" onClick={handleInstall}>
-              {settings.lang === "zh" ? "立即重启并更新" : "Restart & Install"}
+
+        {isDownloading && (
+          <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+            <div style={{ display: "flex", justifyContent: "space-between", fontSize: 12.5, color: "var(--text-secondary)" }}>
+              <span>
+                {launcherDownload?.state === "extracting"
+                  ? settings.lang === "zh"
+                    ? "正在解压并校验安装包…"
+                    : "Extracting & verifying executable…"
+                  : settings.lang === "zh"
+                  ? `正在下载更新… ${dlTotal > 0 ? `${dlPct}%` : ""}`
+                  : `Downloading update… ${dlTotal > 0 ? `${dlPct}%` : ""}`}
+              </span>
+              <span className="mono tabular">
+                {launcherDownload?.state === "extracting"
+                  ? "100%"
+                  : `${fmtBytes(dlDone)}${dlTotal > 0 ? ` / ${fmtBytes(dlTotal)}` : ""}${
+                      launcherDownload?.speed ? ` · ${fmtSpeed(launcherDownload.speed)}` : ""
+                    }`}
+              </span>
+            </div>
+            <div className="progress-track">
+              <div
+                className="progress-fill"
+                style={{ width: `${Math.max(4, dlPct)}%`, transition: "width 180ms ease-out" }}
+              />
+            </div>
+          </div>
+        )}
+
+        <div className="modal-footer" style={{ justifyContent: "space-between" }}>
+          <div>
+            {!readyPath && !isDownloading && (
+              <button type="button" className="btn btn-secondary" onClick={handleSkip}>
+                {settings.lang === "zh" ? "忽略此版本" : "Skip Version"}
+              </button>
+            )}
+          </div>
+          <div className="row-gap">
+            <button
+              type="button"
+              className="btn btn-secondary"
+              disabled={isDownloading}
+              onClick={() => setUpdateModalOpen(false)}
+            >
+              {t("common.close")}
             </button>
-          ) : (
-            <button type="button" className="btn btn-primary" disabled={busy} onClick={handleDownload}>
-              {busy
-                ? settings.lang === "zh"
-                  ? "正在下载…"
-                  : "Downloading…"
-                : settings.lang === "zh"
-                ? "下载更新"
-                : "Download Update"}
-            </button>
-          )}
+            {readyPath ? (
+              <button type="button" className="btn btn-primary" onClick={handleInstall}>
+                {settings.lang === "zh" ? "立即重启并更新" : "Restart & Install"}
+              </button>
+            ) : (
+              <button type="button" className="btn btn-primary" disabled={isDownloading} onClick={handleDownload}>
+                {isDownloading
+                  ? launcherDownload?.state === "extracting"
+                    ? settings.lang === "zh"
+                      ? "正在校验…"
+                      : "Verifying…"
+                    : settings.lang === "zh"
+                    ? "正在下载…"
+                    : "Downloading…"
+                  : settings.lang === "zh"
+                  ? "下载更新"
+                  : "Download Update"}
+              </button>
+            )}
+          </div>
         </div>
       </div>
     </div>

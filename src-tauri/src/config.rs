@@ -292,6 +292,7 @@ pub fn save_settings(settings: &Settings) -> Result<(), String> {
 // ---------------------------------------------------------------- Pricing & Savings Ledger
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct PriceRate {
     #[serde(rename = "in")]
     pub input: f64,
@@ -299,7 +300,18 @@ pub struct PriceRate {
     pub cache_hit: f64,
 }
 
+impl Default for PriceRate {
+    fn default() -> Self {
+        Self {
+            input: 1.0,
+            out: 4.0,
+            cache_hit: 0.02,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct PricesDoc {
     #[serde(rename = "_note", default)]
     pub note: String,
@@ -356,6 +368,7 @@ pub fn price_for<'a>(doc: &'a PricesDoc, model: &str) -> &'a PriceRate {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
 pub struct DailyEntry {
     pub in_tok: u64,
     pub out_tok: u64,
@@ -367,16 +380,92 @@ pub struct DailyEntry {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
 pub struct UsageLedger {
     pub days: HashMap<String, DailyEntry>,
+}
+
+fn val_to_u64(v: &Value) -> Option<u64> {
+    v.as_u64()
+        .or_else(|| v.as_i64().map(|n| n.max(0) as u64))
+        .or_else(|| v.as_f64().filter(|f| f.is_finite()).map(|f| f.max(0.0) as u64))
+}
+
+fn val_to_f64(v: &Value) -> Option<f64> {
+    v.as_f64().filter(|f| f.is_finite())
+}
+
+/// Parses both v2.0.0 (`in_tok`/`out_tok`/`cache_tok`/`cost_yuan`) and legacy v1.3.x
+/// (`tokens`/`money`/`reqs`) `basalt-usage-daily.json` files without dropping history.
+pub fn parse_usage_ledger(raw: &str) -> UsageLedger {
+    let Ok(val) = serde_json::from_str::<Value>(raw) else {
+        return UsageLedger::default();
+    };
+    let Some(root) = val.as_object() else {
+        return UsageLedger::default();
+    };
+    let days_obj = root
+        .get("days")
+        .and_then(|v| v.as_object())
+        .unwrap_or(root);
+
+    let mut days = HashMap::new();
+    for (k, v) in days_obj {
+        let Some(obj) = v.as_object() else {
+            continue;
+        };
+        let has_split_tok = obj.contains_key("in_tok") || obj.contains_key("out_tok");
+        let legacy_tokens = obj.get("tokens").and_then(val_to_u64).unwrap_or(0);
+        let in_tok = if has_split_tok {
+            obj.get("in_tok").and_then(val_to_u64).unwrap_or(0)
+        } else {
+            legacy_tokens
+        };
+        let out_tok = obj.get("out_tok").and_then(val_to_u64).unwrap_or(0);
+        let cache_tok = obj.get("cache_tok").and_then(val_to_u64).unwrap_or(0);
+        let reqs = obj.get("reqs").and_then(val_to_u64).unwrap_or(0);
+        let cost_yuan = obj
+            .get("cost_yuan")
+            .and_then(val_to_f64)
+            .or_else(|| obj.get("money").and_then(val_to_f64))
+            .unwrap_or(0.0);
+        let seen_ids = obj
+            .get("seen_ids")
+            .and_then(|x| x.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|s| s.as_str().map(|t| t.to_string()))
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        let day_key = obj
+            .get("day")
+            .and_then(|x| x.as_str())
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(k)
+            .to_string();
+
+        days.insert(
+            day_key,
+            DailyEntry {
+                in_tok,
+                out_tok,
+                cache_tok,
+                reqs,
+                cost_yuan,
+                seen_ids,
+            },
+        );
+    }
+
+    UsageLedger { days }
 }
 
 pub fn load_usage_ledger() -> UsageLedger {
     let p = usage_daily_path();
     if let Ok(raw) = fs::read_to_string(&p) {
-        if let Ok(ledger) = serde_json::from_str::<UsageLedger>(&raw) {
-            return ledger;
-        }
+        return parse_usage_ledger(&raw);
     }
     UsageLedger::default()
 }
@@ -463,6 +552,15 @@ pub fn merge_monitor_requests(requests: &[Value]) -> Value {
     }
 
     if dirty {
+        // Keep only the most recent 60 days so the ledger stays compact (matches v1.3.6)
+        if ledger.days.len() > 60 {
+            let mut keys: Vec<String> = ledger.days.keys().cloned().collect();
+            keys.sort();
+            let drop_n = keys.len().saturating_sub(60);
+            for k in keys.into_iter().take(drop_n) {
+                ledger.days.remove(&k);
+            }
+        }
         let _ = atomic_write_json(&usage_daily_path(), &ledger);
     }
 
@@ -555,3 +653,70 @@ pub fn get_autostart() -> bool {
 pub fn get_autostart() -> bool {
     false
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_legacy_v136_usage_ledger() {
+        let raw = r#"{
+            "days": {
+                "2026-12-26": { "day": "2026-12-26", "money": 8.75, "tokens": 420000, "reqs": 19 },
+                "2026-12-27": { "in_tok": 100000, "out_tok": 25000, "cache_tok": 30000, "reqs": 7, "cost_yuan": 1.25, "seen_ids": ["r1"] }
+            }
+        }"#;
+        let ledger = parse_usage_ledger(raw);
+        let d1 = ledger.days.get("2026-12-26").expect("v1.3.6 day preserved");
+        assert_eq!(d1.reqs, 19);
+        assert_eq!(d1.in_tok + d1.out_tok, 420000);
+        assert!((d1.cost_yuan - 8.75).abs() < 1e-9);
+
+        let d2 = ledger.days.get("2026-12-27").expect("v2.0.0 day preserved");
+        assert_eq!(d2.in_tok, 100000);
+        assert_eq!(d2.out_tok, 25000);
+        assert_eq!(d2.cache_tok, 30000);
+        assert_eq!(d2.reqs, 7);
+        assert!((d2.cost_yuan - 1.25).abs() < 1e-9);
+        assert_eq!(d2.seen_ids, vec!["r1".to_string()]);
+    }
+
+    #[test]
+    fn parses_v136_settings_and_prices() {
+        let legacy_cfg = r#"{
+            "upstream": "http://127.0.0.1:8080",
+            "api_key": "sk-test",
+            "lang": "zh",
+            "slots": 4,
+            "models": ["qwen3-235b"],
+            "bench": null,
+            "engine_dir": "D:\\Basalt\\basalt-v0.11.0",
+            "close_action": "hide",
+            "theme": "dark",
+            "ui_scale": 1.1,
+            "autostart": true,
+            "auto_model": "qwen3",
+            "auto_check_update": true,
+            "skip_version": "v1.3.7",
+            "pending_update": "D:\\Basalt\\basalt-launcher-data\\updates\\basalt-launcher.exe.new",
+            "pending_version": "v2.0.0"
+        }"#;
+        let mut s: Settings = serde_json::from_str(legacy_cfg).expect("v1.3.6 settings parse");
+        s.sanitize();
+        assert_eq!(s.api_key, "sk-test");
+        assert_eq!(s.engine_dir, r"D:\Basalt\basalt-v0.11.0");
+        assert_eq!(s.theme, "dark");
+        assert_eq!(s.skip_version, "v1.3.7");
+
+        let legacy_prices = r#"{
+            "_note": "custom",
+            "default": { "in": 2.0, "out": 6.0 },
+            "models": { "qwen": { "in": 0.5, "out": 1.5, "cache_hit": 0.05 } }
+        }"#;
+        let doc: PricesDoc = serde_json::from_str(legacy_prices).expect("v1.3.6 prices parse");
+        assert!((doc.default.input - 2.0).abs() < 1e-9);
+        assert!((doc.default.cache_hit - 0.02).abs() < 1e-9);
+        assert_eq!(doc.models.len(), 1);
+    }
+}
+

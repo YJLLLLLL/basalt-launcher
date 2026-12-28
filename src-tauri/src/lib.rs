@@ -25,7 +25,7 @@ use http_proxy::{
 use hub::{download_model_file, hub_repo_files, hub_search, probe_sources, DownloadManager};
 use reqwest::Method;
 use serde_json::{json, Value};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use stream::{spawn_background_workers, SharedTelemetry};
@@ -35,7 +35,8 @@ use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
 use tokio::sync::watch;
 use updater::{
     apply_launcher_update_and_restart, check_engine_update, check_launcher_update,
-    download_and_install_engine, download_launcher_update, repair_engine_environment, ReleaseInfo,
+    download_and_install_engine, download_launcher_update, is_valid_windows_exe,
+    repair_engine_environment, sanitize_pending_update, ReleaseInfo,
 };
 
 struct AppState {
@@ -793,6 +794,19 @@ async fn download_update_launcher(
 
 #[tauri::command]
 fn install_update_and_restart(new_exe_path: String, app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    if !is_valid_windows_exe(Path::new(&new_exe_path)) {
+        let mut cfg = state.get_settings();
+        if !cfg.pending_update.is_empty() || !cfg.pending_version.is_empty() {
+            cfg.pending_update.clear();
+            cfg.pending_version.clear();
+            let _ = save_settings(&cfg);
+            if let Ok(mut g) = state.settings.lock() {
+                *g = cfg.clone();
+            }
+            let _ = state.settings_tx.send(cfg);
+        }
+        return Err("更新文件不存在或已损坏，请重新下载".to_string());
+    }
     let settings = state.get_settings();
     if state.engine.is_alive() {
         let _ = state.engine.stop(&app, &settings);
@@ -818,7 +832,10 @@ fn export_diagnostics(state: State<'_, AppState>) -> Result<String, String> {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     cleanup_old_exe();
-    let initial_settings = load_settings();
+    let mut initial_settings = load_settings();
+    if sanitize_pending_update(&mut initial_settings) {
+        let _ = save_settings(&initial_settings);
+    }
     let (settings_tx, settings_rx) = watch::channel(initial_settings.clone());
     let telemetry = Arc::new(SharedTelemetry::new());
     let engine_mgr = Arc::new(EngineManager::new());

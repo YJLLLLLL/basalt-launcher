@@ -76,7 +76,11 @@ export const Topbar: React.FC = () => {
 
   const engineRunning =
     engineProc.state === "starting" || engineProc.state === "running" || engineProc.state === "ready" || connected;
-  const hasLauncherUpdate = launcherUpdate?.state === "outdated";
+  const launcherLatest = launcherUpdate?.latest || "";
+  const launcherPendingReady =
+    Boolean(settings.pending_update) && Boolean(launcherLatest) && settings.pending_version === launcherLatest;
+  const hasLauncherUpdate =
+    launcherUpdate?.state === "outdated" && (launcherPendingReady || settings.skip_version !== launcherLatest);
   const hasEngineUpdate = engineUpdate?.state === "outdated";
 
   return (
@@ -125,7 +129,11 @@ export const Topbar: React.FC = () => {
             onClick={() => setUpdateModalOpen(true)}
           >
             <Icon name="download" size={14} />
-            {t("top.update")} {launcherUpdate?.latest}
+            {launcherPendingReady
+              ? settings.lang === "zh"
+                ? `重启更新 ${launcherLatest}`
+                : `Restart ${launcherLatest}`
+              : `${t("top.update")} ${launcherLatest}`}
           </button>
         )}
 

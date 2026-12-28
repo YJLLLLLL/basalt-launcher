@@ -180,9 +180,38 @@ pub fn pick_engine_asset(release: &ReleaseInfo) -> (String, String, u64) {
     )
 }
 
+pub fn pick_launcher_asset(release: &ReleaseInfo) -> (String, String, u64) {
+    let pick = release
+        .assets
+        .iter()
+        .find(|a| a.name.eq_ignore_ascii_case("basalt-launcher.zip"))
+        .or_else(|| release.assets.iter().find(|a| a.name.to_ascii_lowercase().ends_with(".zip")))
+        .or_else(|| release.assets.iter().find(|a| a.name.to_ascii_lowercase().ends_with(".exe")));
+
+    if let Some(a) = pick {
+        (a.name.clone(), a.url.clone(), a.size)
+    } else {
+        (
+            "basalt-launcher.zip".to_string(),
+            format!(
+                "https://github.com/{LAUNCHER_REPO}/releases/download/{}/basalt-launcher.zip",
+                release.tag
+            ),
+            0,
+        )
+    }
+}
+
 pub async fn check_launcher_update() -> UpdateCheckResult {
     let rel = fetch_latest_release(LAUNCHER_REPO).await;
     let latest = rel.as_ref().map(|r| r.tag.clone());
+    let (asset_name, asset_size) = rel
+        .as_ref()
+        .map(|r| {
+            let (nm, _u, sz) = pick_launcher_asset(r);
+            (Some(nm), Some(sz))
+        })
+        .unwrap_or((None, None));
     let state = if let Some(ref tag) = latest {
         let a = version_tuple(APP_VERSION);
         let b = version_tuple(tag);
@@ -201,8 +230,8 @@ pub async fn check_launcher_update() -> UpdateCheckResult {
         local: APP_VERSION.to_string(),
         latest,
         release: rel,
-        asset_name: None,
-        asset_size: None,
+        asset_name,
+        asset_size,
     }
 }
 
@@ -978,23 +1007,74 @@ pub async fn repair_engine_environment(
     }))
 }
 
-pub async fn download_launcher_update(app: &AppHandle, release: &ReleaseInfo) -> Result<String, String> {
-    let pick = release
-        .assets
-        .iter()
-        .find(|a| a.name.eq_ignore_ascii_case("basalt-launcher.zip"))
-        .or_else(|| release.assets.iter().find(|a| a.name.to_ascii_lowercase().ends_with(".zip")))
-        .or_else(|| release.assets.iter().find(|a| a.name.to_ascii_lowercase().ends_with(".exe")));
-
-    let (name, url, size_hint) = if let Some(a) = pick {
-        (a.name.clone(), a.url.clone(), a.size)
-    } else {
-        (
-            "basalt-launcher.zip".to_string(),
-            format!("https://github.com/{LAUNCHER_REPO}/releases/download/{}/basalt-launcher.zip", release.tag),
-            0,
-        )
+pub fn is_valid_windows_exe(path: &Path) -> bool {
+    let Ok(meta) = fs::metadata(path) else {
+        return false;
     };
+    if !meta.is_file() || meta.len() < 200 * 1024 {
+        return false;
+    }
+    let Ok(mut f) = File::open(path) else {
+        return false;
+    };
+    let mut magic = [0u8; 2];
+    f.read_exact(&mut magic).is_ok() && &magic == b"MZ"
+}
+
+/// Validates and cleans stale `pending_update` / `pending_version` fields on startup.
+/// Returns `true` if `settings` was modified and should be persisted.
+pub fn sanitize_pending_update(settings: &mut Settings) -> bool {
+    let p = settings.pending_update.trim().to_string();
+    let v = settings.pending_version.trim().to_string();
+    if p.is_empty() && v.is_empty() {
+        return false;
+    }
+
+    let current_ver = version_tuple(APP_VERSION);
+    let pending_ver = version_tuple(&v);
+    let is_newer = pending_ver != (0, 0, 0) && pending_ver > current_ver;
+    let file_ok = !p.is_empty() && is_valid_windows_exe(Path::new(&p));
+
+    if is_newer && file_ok {
+        return false;
+    }
+
+    // If we are already running >= pending_version, clean up any leftover staged .exe.new
+    if !p.is_empty() && !is_newer {
+        let stale = Path::new(&p);
+        if stale.is_file() && p.to_ascii_lowercase().ends_with(".exe.new") {
+            let _ = fs::remove_file(stale);
+        }
+    }
+
+    settings.pending_update.clear();
+    settings.pending_version.clear();
+    true
+}
+
+#[allow(dead_code)]
+pub fn build_windows_self_update_ps(src_exe: &str, target_exe: &str, pid: u32) -> String {
+    let src = src_exe.replace('\'', "''");
+    let dst = target_exe.replace('\'', "''");
+    format!(
+        "$ErrorActionPreference='SilentlyContinue';\
+         $p={pid};\
+         $s='{src}';\
+         $t='{dst}';\
+         if(-not(Test-Path -LiteralPath $s)){{exit 1}};\
+         for($i=0;$i -lt 120;$i++){{if(-not(Get-Process -Id $p -ErrorAction SilentlyContinue)){{break}};Start-Sleep -Milliseconds 500}};\
+         Start-Sleep -Milliseconds 500;\
+         $bak=$t+'.old';\
+         if(Test-Path -LiteralPath $bak){{Remove-Item -LiteralPath $bak -Force}};\
+         for($r=0;$r -lt 10;$r++){{if(-not(Test-Path -LiteralPath $t)){{break}};Move-Item -LiteralPath $t -Destination $bak -Force;if(-not(Test-Path -LiteralPath $t)){{break}};Start-Sleep -Milliseconds 300}};\
+         Move-Item -LiteralPath $s -Destination $t -Force;\
+         if(-not(Test-Path -LiteralPath $t) -and (Test-Path -LiteralPath $bak)){{Move-Item -LiteralPath $bak -Destination $t -Force}};\
+         if(Test-Path -LiteralPath $t){{Start-Process -FilePath $t}}"
+    )
+}
+
+pub async fn download_launcher_update(app: &AppHandle, release: &ReleaseInfo) -> Result<String, String> {
+    let (name, url, size_hint) = pick_launcher_asset(release);
 
     let upd_dir = data_dir().join("updates");
     fs::create_dir_all(&upd_dir).map_err(|e| e.to_string())?;
@@ -1003,58 +1083,69 @@ pub async fn download_launcher_update(app: &AppHandle, release: &ReleaseInfo) ->
     if name.to_ascii_lowercase().ends_with(".zip") {
         let zip_path = upd_dir.join(&name);
         download_with_mirrors(app, "update-progress", &url, &zip_path, size_hint, None).await?;
-        let f = File::open(&zip_path).map_err(|e| e.to_string())?;
-        let mut archive = zip::ZipArchive::new(f).map_err(|e| e.to_string())?;
-        let mut extracted = false;
-        for i in 0..archive.len() {
-            let mut entry = archive.by_index(i).map_err(|e| e.to_string())?;
-            let ename = entry.name().to_ascii_lowercase();
-            if ename.ends_with(".exe") && !ename.ends_with('/') {
-                let mut out = File::create(&new_exe).map_err(|e| e.to_string())?;
-                std::io::copy(&mut entry, &mut out).map_err(|e| e.to_string())?;
-                extracted = true;
-                break;
+        let _ = app.emit(
+            "update-progress",
+            json!({ "stage": "extract", "state": "extracting" }),
+        );
+        let zip_c = zip_path.clone();
+        let out_c = new_exe.clone();
+        tokio::task::spawn_blocking(move || -> Result<(), String> {
+            let f = File::open(&zip_c).map_err(|e| e.to_string())?;
+            let mut archive = zip::ZipArchive::new(f).map_err(|e| e.to_string())?;
+            // Prefer exact basalt-launcher/basalt-launcher.exe, else shortest .exe path
+            let mut best_idx: Option<(usize, usize)> = None;
+            for i in 0..archive.len() {
+                if let Ok(entry) = archive.by_index(i) {
+                    let ename = entry.name().replace('\\', "/").to_ascii_lowercase();
+                    if ename.ends_with(".exe") && !ename.ends_with('/') {
+                        if ename == "basalt-launcher/basalt-launcher.exe" {
+                            best_idx = Some((i, 0));
+                            break;
+                        }
+                        if best_idx.map(|(_, len)| ename.len() < len).unwrap_or(true) {
+                            best_idx = Some((i, ename.len()));
+                        }
+                    }
+                }
             }
-        }
-        if !extracted {
-            return Err("No .exe found inside update archive".to_string());
-        }
+            let Some((idx, _)) = best_idx else {
+                return Err("No .exe found inside update archive".to_string());
+            };
+            let mut entry = archive.by_index(idx).map_err(|e| e.to_string())?;
+            let mut out = File::create(&out_c).map_err(|e| e.to_string())?;
+            std::io::copy(&mut entry, &mut out).map_err(|e| e.to_string())?;
+            let _ = fs::remove_file(&zip_c);
+            Ok(())
+        })
+        .await
+        .map_err(|e| e.to_string())??;
     } else {
         download_with_mirrors(app, "update-progress", &url, &new_exe, size_hint, None).await?;
     }
 
-    let meta = fs::metadata(&new_exe).map_err(|e| e.to_string())?;
-    if meta.len() < 200 * 1024 {
-        return Err("Downloaded update file is too small".to_string());
-    }
-    let mut f = File::open(&new_exe).map_err(|e| e.to_string())?;
-    let mut magic = [0u8; 2];
-    f.read_exact(&mut magic).map_err(|e| e.to_string())?;
-    if &magic != b"MZ" {
-        return Err("Downloaded file is not a valid Windows executable".to_string());
+    if !is_valid_windows_exe(&new_exe) {
+        let _ = fs::remove_file(&new_exe);
+        let _ = app.emit(
+            "update-progress",
+            json!({ "stage": "error", "state": "error", "error": "Invalid Windows executable" }),
+        );
+        return Err("下载的更新包校验失败（文件损坏或不是有效的 Windows 可执行文件）".to_string());
     }
 
-    let _ = app.emit("update-progress", json!({ "state": "done" }));
+    let _ = app.emit("update-progress", json!({ "stage": "done", "state": "done" }));
     Ok(new_exe.to_string_lossy().to_string())
 }
 
 pub fn apply_launcher_update_and_restart(new_exe_path: &str) -> Result<(), String> {
+    if !is_valid_windows_exe(Path::new(new_exe_path)) {
+        return Err("更新文件不存在或已损坏，请重新下载".to_string());
+    }
+
     #[cfg(windows)]
     {
         let current = std::env::current_exe().map_err(|e| e.to_string())?;
         let pid = std::process::id();
-        let src = new_exe_path.replace('\'', "''");
-        let dst = current.to_string_lossy().replace('\'', "''");
-        let ps = format!(
-            "$ErrorActionPreference='SilentlyContinue';$p={pid};\
-             for($i=0;$i -lt 120;$i++){{if(-not(Get-Process -Id $p -ErrorAction SilentlyContinue)){{break}};Start-Sleep -Milliseconds 500}};\
-             Start-Sleep -Milliseconds 300;\
-             $s='{src}';$t='{dst}';$bak=$t+'.old';\
-             if(Test-Path $bak){{Remove-Item -Force $bak}};\
-             if(Test-Path $t){{Move-Item -Force $t $bak}};\
-             Move-Item -Force $s $t;\
-             if(Test-Path $t){{Start-Process -FilePath $t}}"
-        );
+        let ps = build_windows_self_update_ps(new_exe_path, &current.to_string_lossy(), pid);
         let utf16: Vec<u8> = ps.encode_utf16().flat_map(|u| u.to_le_bytes()).collect();
         let enc = B64.encode(&utf16);
         let mut cmd = Command::new("powershell");
@@ -1073,7 +1164,56 @@ pub fn apply_launcher_update_and_restart(new_exe_path: &str) -> Result<(), Strin
     }
     #[cfg(not(windows))]
     {
-        let _ = new_exe_path;
         Err("Self-replace update is only supported on Windows builds".to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn windows_self_update_ps_has_semicolons_and_rollback() {
+        let ps = build_windows_self_update_ps(
+            r"D:\User's Apps\basalt-launcher-data\updates\basalt-launcher.exe.new",
+            r"D:\User's Apps\basalt-launcher.exe",
+            4242,
+        );
+        assert!(ps.contains("$ErrorActionPreference='SilentlyContinue';$p=4242;"));
+        assert!(ps.contains("D:\\User''s Apps\\basalt-launcher.exe"));
+        assert!(ps.contains("if(-not(Test-Path -LiteralPath $s)){exit 1};"));
+        assert!(ps.contains("if(-not(Test-Path -LiteralPath $t) -and (Test-Path -LiteralPath $bak)){Move-Item -LiteralPath $bak -Destination $t -Force};"));
+        assert!(ps.contains("Start-Process -FilePath $t"));
+    }
+
+    #[test]
+    fn sanitize_pending_update_clears_stale_or_missing_files() {
+        let mut s = Settings::default();
+        s.pending_update = "/tmp/nonexistent-basalt-update.exe.new".into();
+        s.pending_version = "v2.0.1".into();
+        assert!(sanitize_pending_update(&mut s));
+        assert!(s.pending_update.is_empty());
+        assert!(s.pending_version.is_empty());
+
+        // Create a valid fake MZ executable >= 200 KiB
+        let valid_path = std::env::temp_dir().join("basalt_test_valid_upd.exe.new");
+        let mut buf = vec![0u8; 210 * 1024];
+        buf[0] = b'M';
+        buf[1] = b'Z';
+        fs::write(&valid_path, &buf).unwrap();
+        assert!(is_valid_windows_exe(&valid_path));
+
+        // Newer version + valid file -> kept
+        s.pending_update = valid_path.to_string_lossy().to_string();
+        s.pending_version = "v2.1.0".into();
+        assert!(!sanitize_pending_update(&mut s));
+        assert!(!s.pending_update.is_empty());
+
+        // Same version (already upgraded to v2.0.0) -> cleared & file removed
+        s.pending_version = "v2.0.0".into();
+        assert!(sanitize_pending_update(&mut s));
+        assert!(s.pending_update.is_empty());
+        assert!(s.pending_version.is_empty());
+        assert!(!valid_path.exists());
     }
 }

@@ -164,19 +164,26 @@ export const OverviewPage: React.FC = () => {
     );
   } else if (hasMap) {
     const inVram = Math.round(tierCounts[0] * eachExpert);
+    const inPeer = Math.round(tierCounts[1] * eachExpert);
     const inRam = Math.round(tierCounts[2] * eachExpert);
     const onSsd = Math.round(tierCounts[3] * eachExpert);
     const spillGib = eng.spill?.bytes ? fmtGiB(eng.spill.bytes) : null;
+    const parts: string[] = [];
+    if (inVram > 0) parts.push(zh ? `显存 ${inVram.toLocaleString()}` : `VRAM ${inVram.toLocaleString()}`);
+    if (inPeer > 0) parts.push(zh ? `对卡 ${inPeer.toLocaleString()}` : `Peer ${inPeer.toLocaleString()}`);
+    if (inRam > 0) parts.push(zh ? `内存 ${inRam.toLocaleString()}` : `RAM ${inRam.toLocaleString()}`);
+    if (onSsd > 0) parts.push(zh ? `固态盘 ${onSsd.toLocaleString()}` : `SSD ${onSsd.toLocaleString()}`);
     expertSummaryRight = (
-      <span className="tabular" style={{ fontSize: 12.5, fontWeight: 600, color: "var(--text-secondary)" }}>
-        {onSsd > 0 || spillGib
-          ? zh
-            ? `显存 ${inVram.toLocaleString()} · 固态盘 ${onSsd.toLocaleString()}${spillGib ? ` (${spillGib})` : ""}`
-            : `VRAM ${inVram.toLocaleString()} · SSD ${onSsd.toLocaleString()}${spillGib ? ` (${spillGib})` : ""}`
-          : zh
-          ? `显存 ${inVram.toLocaleString()} · 内存 ${inRam.toLocaleString()}`
-          : `VRAM ${inVram.toLocaleString()} · RAM ${inRam.toLocaleString()}`}
-      </span>
+      <div className="row-gap" style={{ gap: 8 }}>
+        {parts.length > 0 && (
+          <span className="tabular" style={{ fontSize: 12, fontWeight: 600, color: "var(--text-secondary)" }}>
+            {parts.join(" · ")}
+          </span>
+        )}
+        {spillGib && (
+          <Chip tone="gray">{zh ? `磁盘溢出 ${spillGib}` : `SSD Spill ${spillGib}`}</Chip>
+        )}
+      </div>
     );
   } else if (eng.spill) {
     const onSsd = eng.spill.experts || 0;

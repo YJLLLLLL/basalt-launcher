@@ -180,56 +180,122 @@ export const BarChart: React.FC<{
   );
 };
 
-const TIER_META = [
-  {
-    id: 0,
-    zh: "显存",
-    en: "VRAM",
-    top: "#2AF5A8",
-    mid: "#10B981",
-    bot: "#076348",
-    stroke: "#42FFB9",
-    glow: "rgba(20, 227, 154, 0.36)",
-    dot: "#1EEB9F",
-  },
-  {
-    id: 1,
-    zh: "对卡",
-    en: "Peer",
-    top: "#5CC2FF",
-    mid: "#1E88F5",
-    bot: "#0D448A",
-    stroke: "#82D2FF",
-    glow: "rgba(46, 168, 255, 0.36)",
-    dot: "#3BB0FF",
-  },
-  {
-    id: 2,
-    zh: "内存",
-    en: "RAM",
-    top: "#FFC95C",
-    mid: "#E88B14",
-    bot: "#7C4508",
-    stroke: "#FFD882",
-    glow: "rgba(245, 166, 35, 0.34)",
-    dot: "#F5A623",
-  },
-  {
-    id: 3,
-    zh: "固态盘",
-    en: "SSD",
-    top: "#46566E",
-    mid: "#2B374A",
-    bot: "#192230",
-    stroke: "#607594",
-    glow: "rgba(96, 117, 148, 0.22)",
-    dot: "#6D83A3",
-  },
+interface TierPalette {
+  fillA: string;
+  fillB: string;
+  stroke: string;
+  ridge: string;
+  swatch: string;
+  text: string;
+  bar: string;
+  glow: string;
+}
+
+const TIER_INFO = [
+  { id: 0, zh: "显存", en: "VRAM", code: "VRAM" },
+  { id: 1, zh: "对卡", en: "Peer", code: "PEER" },
+  { id: 2, zh: "内存", en: "RAM", code: "RAM" },
+  { id: 3, zh: "固态盘", en: "SSD", code: "SSD" },
 ] as const;
 
-function chooseHexCols(n: number, width: number, targetH: number): number {
+const TIER_PALETTES: Record<"light" | "dark", readonly TierPalette[]> = {
+  light: [
+    // 0: VRAM — Precision Emerald Silicon
+    {
+      fillA: "#10B981",
+      fillB: "#059669",
+      stroke: "#047857",
+      ridge: "rgba(255, 255, 255, 0.52)",
+      swatch: "#0DA872",
+      text: "#047857",
+      bar: "linear-gradient(90deg, #059669, #10B981)",
+      glow: "rgba(16, 185, 129, 0.38)",
+    },
+    // 1: Peer — Precision Cobalt
+    {
+      fillA: "#2589FF",
+      fillB: "#0066DB",
+      stroke: "#0052B5",
+      ridge: "rgba(255, 255, 255, 0.50)",
+      swatch: "#0A76F2",
+      text: "#0052B5",
+      bar: "linear-gradient(90deg, #0066DB, #3898FF)",
+      glow: "rgba(37, 137, 255, 0.36)",
+    },
+    // 2: RAM — Warm Precision Amber
+    {
+      fillA: "#F59E0B",
+      fillB: "#D97706",
+      stroke: "#B45309",
+      ridge: "rgba(255, 255, 255, 0.52)",
+      swatch: "#E58A08",
+      text: "#B45309",
+      bar: "linear-gradient(90deg, #D97706, #FBBF24)",
+      glow: "rgba(245, 158, 11, 0.38)",
+    },
+    // 3: SSD — Machined Ceramic Slate (clean, architectural, recedes gracefully on Light)
+    {
+      fillA: "#D5DDE8",
+      fillB: "#BCC7D8",
+      stroke: "#94A3B8",
+      ridge: "rgba(255, 255, 255, 0.65)",
+      swatch: "#94A3B8",
+      text: "#475569",
+      bar: "linear-gradient(90deg, #94A3B8, #B8C4D4)",
+      glow: "rgba(100, 116, 139, 0.25)",
+    },
+  ],
+  dark: [
+    // 0: VRAM — Luminous Emerald Silicon
+    {
+      fillA: "#2EE6A6",
+      fillB: "#0E9F6E",
+      stroke: "#4BF5BA",
+      ridge: "rgba(255, 255, 255, 0.42)",
+      swatch: "#1FD998",
+      text: "#34E8AA",
+      bar: "linear-gradient(90deg, #0E9F6E, #34E8AA)",
+      glow: "rgba(46, 230, 166, 0.44)",
+    },
+    // 1: Peer — Electric Sapphire
+    {
+      fillA: "#54B8FF",
+      fillB: "#1A7FE8",
+      stroke: "#82CEFF",
+      ridge: "rgba(255, 255, 255, 0.42)",
+      swatch: "#3BA4FA",
+      text: "#66C2FF",
+      bar: "linear-gradient(90deg, #1A7FE8, #54B8FF)",
+      glow: "rgba(84, 184, 255, 0.42)",
+    },
+    // 2: RAM — Solar Amber
+    {
+      fillA: "#FFC145",
+      fillB: "#D97706",
+      stroke: "#FFD580",
+      ridge: "rgba(255, 255, 255, 0.44)",
+      swatch: "#F59E0B",
+      text: "#FFC145",
+      bar: "linear-gradient(90deg, #D97706, #FFC145)",
+      glow: "rgba(255, 193, 69, 0.40)",
+    },
+    // 3: SSD — Brushed Titanium Slate
+    {
+      fillA: "#324056",
+      fillB: "#202A3A",
+      stroke: "#4A5E7A",
+      ridge: "rgba(255, 255, 255, 0.16)",
+      swatch: "#596F8E",
+      text: "#94A3B8",
+      bar: "linear-gradient(90deg, #475569, #64748B)",
+      glow: "rgba(148, 163, 184, 0.28)",
+    },
+  ],
+};
+
+function chooseHexCols(n: number, plotW: number, targetH: number): number {
   if (n <= 16) return Math.max(4, n);
-  const ideal = Math.max(12, Math.min(n, Math.round(Math.sqrt((n * 0.866 * width) / Math.max(84, targetH)))));
+  const ideal = Math.max(12, Math.min(n, Math.round(Math.sqrt((n * 0.88 * plotW) / Math.max(120, targetH)))));
   let best = 0;
   let bestGap = 1e9;
   const lim = Math.floor(Math.sqrt(n));
@@ -242,93 +308,33 @@ function chooseHexCols(n: number, width: number, targetH: number): number {
       }
     }
   }
-  return best && bestGap <= ideal * 0.25 ? best : ideal;
+  return best && bestGap <= ideal * 0.28 ? best : ideal;
 }
 
-function buildHexStamp(
-  r: number,
-  dpr: number,
-  meta: (typeof TIER_META)[number],
-  isHot: boolean
-): HTMLCanvasElement {
-  const pad = isHot ? Math.max(4, r * 0.45) : Math.max(2, r * 0.2);
-  const size = Math.ceil((r + pad) * 2);
-  const off = document.createElement("canvas");
-  off.width = Math.max(4, Math.round(size * dpr));
-  off.height = Math.max(4, Math.round(size * dpr));
-  const ctx = off.getContext("2d");
-  if (!ctx) return off;
-
-  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  const cx = size / 2;
-  const cy = size / 2;
-  const rad = r * 0.9;
-
-  const trace = (scale: number) => {
-    ctx.beginPath();
-    for (let k = 0; k < 6; k++) {
-      const ang = (Math.PI / 180) * (60 * k - 30);
-      const px = cx + rad * scale * Math.cos(ang);
-      const py = cy + rad * scale * Math.sin(ang);
-      if (k === 0) ctx.moveTo(px, py);
-      else ctx.lineTo(px, py);
-    }
-    ctx.closePath();
-  };
-
-  if (isHot) {
-    ctx.save();
-    ctx.shadowColor = meta.id === 3 ? "rgba(125, 249, 255, 0.72)" : meta.glow;
-    ctx.shadowBlur = Math.max(5, r * 0.7);
-    trace(1.0);
-    ctx.fillStyle = meta.top;
-    ctx.fill();
-    ctx.restore();
+function addHexToPath(path: Path2D, cx: number, cy: number, rad: number) {
+  for (let k = 0; k < 6; k++) {
+    const ang = (Math.PI / 180) * (60 * k - 30);
+    const px = cx + rad * Math.cos(ang);
+    const py = cy + rad * Math.sin(ang);
+    if (k === 0) path.moveTo(px, py);
+    else path.lineTo(px, py);
   }
+  path.closePath();
+}
 
-  // Faceted silicon bevel fill (top specular -> deep base)
-  trace(1.0);
-  const grad = ctx.createLinearGradient(cx, cy - rad, cx, cy + rad);
-  grad.addColorStop(0, isHot ? meta.top : meta.mid);
-  grad.addColorStop(0.55, meta.mid);
-  grad.addColorStop(1, meta.bot);
-  ctx.fillStyle = grad;
-  ctx.globalAlpha = isHot ? 1.0 : meta.id === 3 ? 0.88 : 0.94;
-  ctx.fill();
-  ctx.globalAlpha = 1.0;
-
-  // Inner specular top highlight facet for depth
-  if (r >= 4.5) {
-    trace(0.68);
-    const sheen = ctx.createLinearGradient(cx, cy - rad * 0.7, cx, cy + rad * 0.4);
-    sheen.addColorStop(0, isHot ? "rgba(255,255,255,0.45)" : "rgba(255,255,255,0.18)");
-    sheen.addColorStop(1, "rgba(255,255,255,0)");
-    ctx.fillStyle = sheen;
-    ctx.fill();
-  }
-
-  // Precision hairline edge / active router rim
-  trace(1.0);
-  ctx.strokeStyle = isHot ? "#E6FBFF" : meta.stroke;
-  ctx.globalAlpha = isHot ? 0.96 : meta.id === 3 ? 0.45 : 0.62;
-  ctx.lineWidth = isHot ? Math.max(1.3, r * 0.18) : Math.max(0.65, r * 0.09);
-  ctx.stroke();
-
-  if (isHot && r >= 5) {
-    ctx.beginPath();
-    ctx.arc(cx, cy, Math.max(1.2, r * 0.2), 0, Math.PI * 2);
-    ctx.fillStyle = "rgba(255, 255, 255, 0.92)";
-    ctx.globalAlpha = 0.92;
-    ctx.fill();
-  }
-
-  return off;
+function addTopRidgeToPath(path: Path2D, cx: number, cy: number, rad: number) {
+  // Vertices k=4 (upper-left, 210°), k=5 (top, 270°), k=0 (upper-right, -30°)
+  const c30 = 0.8660254037844386;
+  path.moveTo(cx - rad * c30, cy - rad * 0.5);
+  path.lineTo(cx, cy - rad);
+  path.lineTo(cx + rad * c30, cy - rad * 0.5);
 }
 
 /**
- * Apple Silicon Precision Telemetry MoE Expert Honeycomb.
- * Offscreen-cached faceted hex sprites draw 16..10,000+ experts in < 1.5ms,
- * with interactive hover inspection and live routed hotspot glow.
+ * Apple Silicon Precision Vector MoE Expert Matrix.
+ * Native DPR Path2D vector batching (zero offscreen bitmap resampling blur on Windows 125%/150%/200% DPI),
+ * dual Light Ceramic & Dark Obsidian architectural themes, coordinate rulers, hover crosshairs,
+ * and interactive tier spotlight filtering.
  */
 export const ExpertHexMap: React.FC<{
   tier: number[];
@@ -336,7 +342,7 @@ export const ExpertHexMap: React.FC<{
   totalExperts?: number;
   lang: "zh" | "en";
   theme: "light" | "dark";
-}> = React.memo(({ tier, routed, totalExperts, lang }) => {
+}> = React.memo(({ tier, routed, totalExperts, lang, theme }) => {
   const wrapRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const geomRef = useRef<{
@@ -348,7 +354,13 @@ export const ExpertHexMap: React.FC<{
     stepX: number;
     sy: number;
   } | null>(null);
+
   const [hoverIdx, setHoverIdx] = React.useState<number | null>(null);
+  const [hoverTier, setHoverTier] = React.useState<number | null>(null);
+  const [lockedTier, setLockedTier] = React.useState<number | null>(null);
+
+  const activeTier = hoverTier !== null ? hoverTier : lockedTier;
+  const palettes = TIER_PALETTES[theme];
 
   const stats = useMemo(() => {
     const n = tier.length;
@@ -361,12 +373,7 @@ export const ExpertHexMap: React.FC<{
       if (tv >= 0 && tv <= 3) counts[tv]++;
       if (routed[i]) hotCount++;
     }
-    let topTier = 0;
-    for (let t = 1; t < 4; t++) {
-      if (counts[t] > counts[topTier]) topTier = t;
-    }
-    const topPct = n > 0 ? Math.round((counts[topTier] / n) * 100) : 0;
-    return { n, total, each, counts, hotCount, topTier, topPct };
+    return { n, total, each, counts, hotCount };
   }, [tier, routed, totalExperts]);
 
   useEffect(() => {
@@ -374,35 +381,39 @@ export const ExpertHexMap: React.FC<{
     const cv = canvasRef.current;
     if (!wrap || !cv || tier.length === 0) return;
 
+    const isDark = theme === "dark";
     let rafId = 0;
-    let stamps: { r: number; dpr: number; normal: HTMLCanvasElement[]; hot: HTMLCanvasElement[] } | null = null;
 
     const paint = (pulse = 0) => {
-      const cssW = Math.max(260, wrap.clientWidth);
+      const cssW = Math.max(320, Math.floor(wrap.clientWidth));
       const n = tier.length;
-      const targetH = n > 1200 ? 250 : 210;
-      const cols = chooseHexCols(n, cssW, targetH);
+      const padL = 38;
+      const padR = 16;
+      const padT = 22;
+      const padB = 14;
+      const plotW = Math.max(220, cssW - padL - padR);
+      const targetH = n > 1400 ? 310 : n > 400 ? 255 : 210;
+      const cols = chooseHexCols(n, plotW, targetH);
       const rows = Math.ceil(n / cols);
-      const sx = (cssW - 18) / (cols + 0.5);
-      const r = Math.max(2.2, Math.min(17.5, (sx / Math.sqrt(3)) * 0.91));
-      const sy = r * 1.54;
-      const cssH = Math.max(146, Math.min(316, Math.ceil(rows * sy + r * 2.2 + 16)));
 
-      const dpr = Math.min(2.5, window.devicePixelRatio || 1);
-      if (cv.width !== Math.round(cssW * dpr) || cv.height !== Math.round(cssH * dpr)) {
-        cv.width = Math.round(cssW * dpr);
-        cv.height = Math.round(cssH * dpr);
+      const maxR = n <= 96 ? 16.5 : n <= 256 ? 13.5 : 12.2;
+      const sx = (plotW - 12) / (cols + 0.5);
+      const r = Math.max(2.6, Math.min(maxR, sx / Math.sqrt(3)));
+      const stepX = r * Math.sqrt(3);
+      const sy = r * 1.54;
+      const gridW = (cols + 0.5) * stepX;
+      const gridH = (rows - 1) * sy + r * 2;
+      const cssH = Math.max(152, Math.ceil(padT + gridH + padB + 8));
+
+      // Native DPR up to 3x for razor-sharp Windows 125%/150%/200%/4K rendering
+      const dpr = Math.min(3, window.devicePixelRatio || 1);
+      const backingW = Math.round(cssW * dpr);
+      const backingH = Math.round(cssH * dpr);
+      if (cv.width !== backingW || cv.height !== backingH) {
+        cv.width = backingW;
+        cv.height = backingH;
         cv.style.width = `${cssW}px`;
         cv.style.height = `${cssH}px`;
-      }
-
-      if (!stamps || Math.abs(stamps.r - r) > 0.05 || stamps.dpr !== dpr) {
-        stamps = {
-          r,
-          dpr,
-          normal: TIER_META.map((m) => buildHexStamp(r, dpr, m, false)),
-          hot: TIER_META.map((m) => buildHexStamp(r, dpr, m, true)),
-        };
       }
 
       const ctx = cv.getContext("2d");
@@ -410,91 +421,246 @@ export const ExpertHexMap: React.FC<{
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx.clearRect(0, 0, cssW, cssH);
 
-      // Subtle precision telemetry background grid
-      ctx.strokeStyle = "rgba(148, 163, 184, 0.055)";
-      ctx.lineWidth = 1;
-      for (let gx = 24; gx < cssW; gx += 48) {
-        ctx.beginPath();
-        ctx.moveTo(gx, 0);
-        ctx.lineTo(gx, cssH);
-        ctx.stroke();
-      }
-      for (let gy = 24; gy < cssH; gy += 48) {
-        ctx.beginPath();
-        ctx.moveTo(0, gy);
-        ctx.lineTo(cssW, gy);
-        ctx.stroke();
-      }
+      const snap = (v: number) => Math.round(v * dpr) / dpr;
+      const pxLine = (v: number) => (Math.round(v * dpr) + 0.5) / dpr;
 
-      const stepX = r * Math.sqrt(3);
-      const gridW = (cols + 0.5) * stepX;
-      const gridH = rows * sy + r * 0.5;
-      const ox = (cssW - gridW) / 2 + stepX / 2;
-      const oy = (cssH - gridH) / 2 + r;
+      const ox = padL + (plotW - gridW) / 2 + stepX / 2;
+      const oy = padT + (cssH - padT - padB - gridH) / 2 + r;
       geomRef.current = { cols, rows, r, ox, oy, stepX, sy };
 
-      // Pass 1: non-routed cells
-      const normSz = stamps.normal[0].width / dpr;
-      const hotSz = stamps.hot[0].width / dpr;
+      // 1. Subtle architectural precision backdrop grid + wafer calibration frame
+      const frameX0 = ox - stepX / 2 - 7;
+      const frameY0 = oy - r - 6;
+      const frameX1 = ox + (cols - 0.5) * stepX + stepX / 2 + 7;
+      const frameY1 = oy + (rows - 1) * sy + r + 6;
+
+      ctx.strokeStyle = isDark ? "rgba(148, 163, 184, 0.055)" : "rgba(15, 23, 42, 0.045)";
+      ctx.lineWidth = 1 / dpr;
+      const gridStep = Math.max(32, Math.round(stepX * 4));
+      for (let gx = ox; gx < frameX1; gx += gridStep) {
+        const sx0 = pxLine(gx);
+        ctx.beginPath();
+        ctx.moveTo(sx0, frameY0);
+        ctx.lineTo(sx0, frameY1);
+        ctx.stroke();
+      }
+      for (let gy = oy; gy < frameY1; gy += Math.max(28, Math.round(sy * 3))) {
+        const sy0 = pxLine(gy);
+        ctx.beginPath();
+        ctx.moveTo(frameX0, sy0);
+        ctx.lineTo(frameX1, sy0);
+        ctx.stroke();
+      }
+
+      // Precision L-shaped corner registration brackets around the silicon die
+      const brk = 9;
+      ctx.strokeStyle = isDark ? "rgba(148, 163, 184, 0.42)" : "rgba(15, 23, 42, 0.24)";
+      ctx.lineWidth = 1.25;
+      const drawCorner = (x: number, y: number, dx: number, dy: number) => {
+        const sx0 = pxLine(x);
+        const sy0 = pxLine(y);
+        ctx.beginPath();
+        ctx.moveTo(sx0 + dx * brk, sy0);
+        ctx.lineTo(sx0, sy0);
+        ctx.lineTo(sx0, sy0 + dy * brk);
+        ctx.stroke();
+      };
+      drawCorner(frameX0, frameY0, 1, 1);
+      drawCorner(frameX1, frameY0, -1, 1);
+      drawCorner(frameX0, frameY1, 1, -1);
+      drawCorner(frameX1, frameY1, -1, -1);
+
+      // 2. Coordinate rulers (Row ticks on left, Column ticks on top)
+      const hovRow = hoverIdx !== null ? Math.floor(hoverIdx / cols) : -1;
+      const hovCol = hoverIdx !== null ? hoverIdx % cols : -1;
+
+      ctx.font = `600 9.5px "SF Mono", "Cascadia Mono", "Consolas", monospace`;
+      ctx.textBaseline = "middle";
+
+      const rowStride = rows <= 8 ? 2 : rows <= 20 ? 4 : Math.max(4, Math.ceil(rows / 5));
+      ctx.textAlign = "right";
+      for (let row = 0; row < rows; row++) {
+        const isLast = row === rows - 1;
+        const isHov = row === hovRow;
+        if (!isHov && hovRow >= 0 && Math.abs(row - hovRow) <= 1) continue;
+        if (!isHov && row % rowStride !== 0 && !isLast) continue;
+        if (isLast && !isHov && rows > 2 && (rows - 1) % rowStride === 1) continue;
+        const ry = snap(oy + row * sy);
+        ctx.fillStyle = isHov
+          ? isDark
+            ? "#54B8FF"
+            : "#0062CC"
+          : isDark
+          ? "rgba(148, 163, 184, 0.56)"
+          : "rgba(71, 85, 105, 0.62)";
+        ctx.fillText(`R${String(row + 1).padStart(2, "0")}`, Math.max(28, frameX0 - 6), ry);
+      }
+
+      const colStride = cols <= 12 ? 3 : cols <= 24 ? 6 : 8;
+      ctx.textAlign = "center";
+      ctx.textBaseline = "bottom";
+      for (let col = 0; col < cols; col++) {
+        const isLast = col === cols - 1;
+        const isHov = col === hovCol;
+        if (!isHov && hovCol >= 0 && Math.abs(col - hovCol) <= 2) continue;
+        if (!isHov && col % colStride !== 0 && !isLast) continue;
+        if (isLast && !isHov && cols > 4 && (cols - 1) % colStride <= 2) continue;
+        const cx = snap(ox + col * stepX);
+        ctx.fillStyle = isHov
+          ? isDark
+            ? "#54B8FF"
+            : "#0062CC"
+          : isDark
+          ? "rgba(148, 163, 184, 0.56)"
+          : "rgba(71, 85, 105, 0.62)";
+        ctx.fillText(`C${String(col + 1).padStart(2, "0")}`, cx, Math.max(13, frameY0 - 4));
+      }
+
+      // 3. Hover crosshair guide lines (behind cells for clean optical layering)
+      if (hoverIdx !== null && hoverIdx >= 0 && hoverIdx < n) {
+        const rowOff = hovRow % 2 === 1 ? stepX / 2 : 0;
+        const hcx = pxLine(ox + hovCol * stepX + rowOff);
+        const hcy = pxLine(oy + hovRow * sy);
+        ctx.save();
+        ctx.strokeStyle = isDark ? "rgba(84, 184, 255, 0.34)" : "rgba(0, 98, 204, 0.24)";
+        ctx.lineWidth = 1;
+        ctx.setLineDash([3, 3]);
+        ctx.beginPath();
+        ctx.moveTo(frameX0, hcy);
+        ctx.lineTo(frameX1, hcy);
+        ctx.moveTo(hcx, frameY0);
+        ctx.lineTo(hcx, frameY1);
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      // 4. Batched Path2D vector construction per tier (razor-sharp, zero bitmap blur!)
+      const hexR = r * 0.87;
+      const ridgeR = hexR * 0.84;
+      const tierPaths = [new Path2D(), new Path2D(), new Path2D(), new Path2D()];
+      const ridgePaths = [new Path2D(), new Path2D(), new Path2D(), new Path2D()];
       const hotList: number[] = [];
 
       for (let i = 0; i < n; i++) {
+        const c = i % cols;
+        const row = Math.floor(i / cols);
+        const cx = ox + c * stepX + (row % 2 === 1 ? stepX / 2 : 0);
+        const cy = oy + row * sy;
+        const tv = tier[i];
+        const idx = tv >= 0 && tv <= 3 ? tv : 0;
+        addHexToPath(tierPaths[idx], cx, cy, hexR);
+        if (r >= 5.2) {
+          addTopRidgeToPath(ridgePaths[idx], cx, cy, ridgeR);
+        }
         if (routed[i]) {
           hotList.push(i);
-          continue;
         }
-        const c = i % cols;
-        const row = Math.floor(i / cols);
-        const cx = ox + c * stepX + (row % 2 === 1 ? stepX / 2 : 0);
-        const cy = oy + row * sy;
-        const tv = tier[i];
-        const idx = tv >= 0 && tv <= 3 ? tv : 0;
-        ctx.drawImage(stamps.normal[idx], cx - normSz / 2, cy - normSz / 2, normSz, normSz);
       }
 
-      // Pass 2: routed hot experts on top with crisp kinetic shimmer
-      for (const i of hotList) {
-        const c = i % cols;
-        const row = Math.floor(i / cols);
-        const cx = ox + c * stepX + (row % 2 === 1 ? stepX / 2 : 0);
-        const cy = oy + row * sy;
-        const tv = tier[i];
-        const idx = tv >= 0 && tv <= 3 ? tv : 0;
-        ctx.globalAlpha = 0.88 + 0.12 * Math.sin(pulse + i * 0.35);
-        ctx.drawImage(stamps.hot[idx], cx - hotSz / 2, cy - hotSz / 2, hotSz, hotSz);
-      }
-      ctx.globalAlpha = 1.0;
+      // Paint SSD first (t=3), then VRAM/Peer/RAM so active tiers feel crisp & prominent
+      const drawOrder = [3, 0, 1, 2];
+      const strokeW = Math.max(0.7, Math.min(1.05, r * 0.085));
 
-      // Pass 3: hovered cell precision reticle
+      for (const tIdx of drawOrder) {
+        if (stats.counts[tIdx] === 0) continue;
+        const pal = palettes[tIdx];
+        const dimmed = activeTier !== null && activeTier !== tIdx;
+        const grad = ctx.createLinearGradient(frameX0, frameY0, frameX1, frameY1);
+        grad.addColorStop(0, pal.fillA);
+        grad.addColorStop(1, pal.fillB);
+
+        ctx.save();
+        ctx.globalAlpha = dimmed ? (isDark ? 0.14 : 0.17) : 1.0;
+        ctx.fillStyle = grad;
+        ctx.fill(tierPaths[tIdx]);
+
+        ctx.strokeStyle = pal.stroke;
+        ctx.lineWidth = strokeW;
+        ctx.lineJoin = "miter";
+        ctx.globalAlpha = dimmed ? 0.18 : tIdx === 3 ? (isDark ? 0.65 : 0.72) : isDark ? 0.55 : 0.42;
+        ctx.stroke(tierPaths[tIdx]);
+
+        // Precision micro specular ridge along top-left & top-right hex bevels
+        if (r >= 5.2 && !dimmed) {
+          ctx.strokeStyle = pal.ridge;
+          ctx.lineWidth = 0.85;
+          ctx.lineCap = "round";
+          ctx.lineJoin = "round";
+          ctx.globalAlpha = tIdx === 3 ? (isDark ? 0.28 : 0.55) : 0.62;
+          ctx.stroke(ridgePaths[tIdx]);
+        }
+        ctx.restore();
+      }
+
+      // 5. Routed active hotspots — crisp vector optical pulse (only when routing is live)
+      if (hotList.length > 0) {
+        ctx.save();
+        for (const i of hotList) {
+          const tv = tier[i];
+          const idx = tv >= 0 && tv <= 3 ? tv : 0;
+          if (activeTier !== null && activeTier !== idx) continue;
+          const c = i % cols;
+          const row = Math.floor(i / cols);
+          const cx = ox + c * stepX + (row % 2 === 1 ? stepX / 2 : 0);
+          const cy = oy + row * sy;
+          const wave = 0.5 + 0.5 * Math.sin(pulse + i * 0.4);
+
+          // Crisp luminous outer halo
+          const halo = new Path2D();
+          addHexToPath(halo, cx, cy, hexR * (1.06 + wave * 0.08));
+          ctx.strokeStyle = isDark ? "rgba(94, 234, 212, 0.88)" : "rgba(0, 112, 243, 0.85)";
+          ctx.lineWidth = 1.45;
+          ctx.globalAlpha = 0.45 + wave * 0.48;
+          ctx.stroke(halo);
+
+          // Bright precision inner core ring + spark dot
+          const core = new Path2D();
+          addHexToPath(core, cx, cy, hexR * 0.92);
+          ctx.strokeStyle = isDark ? "#ECFEFF" : "#FFFFFF";
+          ctx.lineWidth = 1.15;
+          ctx.globalAlpha = 0.9;
+          ctx.stroke(core);
+
+          if (r >= 5) {
+            ctx.beginPath();
+            ctx.arc(cx, cy, Math.max(1.5, r * 0.2), 0, Math.PI * 2);
+            ctx.fillStyle = "#FFFFFF";
+            ctx.globalAlpha = 0.88 + wave * 0.12;
+            ctx.fill();
+          }
+        }
+        ctx.restore();
+      }
+
+      // 6. Hovered cell double-ring precision selection reticle
       if (hoverIdx !== null && hoverIdx >= 0 && hoverIdx < n) {
-        const c = hoverIdx % cols;
-        const row = Math.floor(hoverIdx / cols);
-        const cx = ox + c * stepX + (row % 2 === 1 ? stepX / 2 : 0);
-        const cy = oy + row * sy;
-        ctx.beginPath();
-        for (let k = 0; k < 6; k++) {
-          const ang = (Math.PI / 180) * (60 * k - 30);
-          const px = cx + r * 1.12 * Math.cos(ang);
-          const py = cy + r * 1.12 * Math.sin(ang);
-          if (k === 0) ctx.moveTo(px, py);
-          else ctx.lineTo(px, py);
-        }
-        ctx.closePath();
-        ctx.strokeStyle = "#FFFFFF";
-        ctx.lineWidth = Math.max(1.8, r * 0.22);
-        ctx.stroke();
+        const rowOff = hovRow % 2 === 1 ? stepX / 2 : 0;
+        const cx = ox + hovCol * stepX + rowOff;
+        const cy = oy + hovRow * sy;
+        ctx.save();
+        const outer = new Path2D();
+        addHexToPath(outer, cx, cy, hexR * 1.18);
+        ctx.strokeStyle = isDark ? "#54B8FF" : "#0062CC";
+        ctx.lineWidth = 1.8;
+        ctx.stroke(outer);
+
+        const inner = new Path2D();
+        addHexToPath(inner, cx, cy, hexR * 0.98);
+        ctx.strokeStyle = isDark ? "#FFFFFF" : "#FFFFFF";
+        ctx.lineWidth = 1.1;
+        ctx.stroke(inner);
+        ctx.restore();
       }
     };
 
     paint(0);
 
-    // Lightweight gentle shimmer ONLY when routed hotspots exist
     const hasHot = routed.some(Boolean);
     let lastFrame = 0;
     const tick = (ts: number) => {
-      if (ts - lastFrame >= 90) {
+      if (ts - lastFrame >= 75) {
         lastFrame = ts;
-        paint(ts * 0.003);
+        paint(ts * 0.004);
       }
       rafId = window.requestAnimationFrame(tick);
     };
@@ -508,7 +674,7 @@ export const ExpertHexMap: React.FC<{
       if (rafId) window.cancelAnimationFrame(rafId);
       ro.disconnect();
     };
-  }, [tier, routed, hoverIdx]);
+  }, [tier, routed, theme, hoverIdx, activeTier, palettes, stats.counts]);
 
   const handleMouseMove = (e: React.MouseEvent<HTMLCanvasElement>) => {
     const g = geomRef.current;
@@ -519,7 +685,7 @@ export const ExpertHexMap: React.FC<{
     const my = e.clientY - rect.top;
     const approxRow = Math.round((my - g.oy) / g.sy);
     let best = -1;
-    let bestD2 = (g.r * 1.18) ** 2;
+    let bestD2 = (g.r * 1.12) ** 2;
     for (let row = Math.max(0, approxRow - 1); row <= Math.min(g.rows - 1, approxRow + 1); row++) {
       const rowOff = row % 2 === 1 ? g.stepX / 2 : 0;
       const approxCol = Math.round((mx - g.ox - rowOff) / g.stepX);
@@ -539,105 +705,161 @@ export const ExpertHexMap: React.FC<{
   };
 
   const zh = lang === "zh";
-  const hoveredTier = hoverIdx !== null ? TIER_META[tier[hoverIdx] >= 0 && tier[hoverIdx] <= 3 ? tier[hoverIdx] : 0] : null;
-  const hoveredHot = hoverIdx !== null ? Boolean(routed[hoverIdx]) : false;
+  const colsForCoord = geomRef.current?.cols || 1;
+  const hovTierIdx = hoverIdx !== null ? (tier[hoverIdx] >= 0 && tier[hoverIdx] <= 3 ? tier[hoverIdx] : 0) : null;
+  const hovInfo = hovTierIdx !== null ? TIER_INFO[hovTierIdx] : null;
+  const hovPal = hovTierIdx !== null ? palettes[hovTierIdx] : null;
+  const hovHot = hoverIdx !== null ? Boolean(routed[hoverIdx]) : false;
+  const hovRowNum = hoverIdx !== null ? Math.floor(hoverIdx / colsForCoord) + 1 : 0;
+  const hovColNum = hoverIdx !== null ? (hoverIdx % colsForCoord) + 1 : 0;
 
   return (
-    <div className="expert-hud-panel">
-      {/* Precision Top Telemetry Strip */}
-      <div className="expert-hud-header">
-        <div className="expert-hud-title">
-          <span className={`expert-hud-dot ${stats.hotCount > 0 ? "live" : ""}`} />
-          <span className="mono">
-            MOE MATRIX · {stats.total.toLocaleString()} {zh ? "专家" : "EXPERTS"} · {stats.n} {zh ? "单元" : "CELLS"}
+    <div className="moe-die-shell">
+      {/* 1. Integrated Precision Telemetry Top Bar */}
+      <div className="moe-die-top">
+        <div className="moe-die-ident">
+          <span className={`moe-die-beacon ${stats.hotCount > 0 ? "live" : ""}`} />
+          <span className="moe-die-tag mono">SILICON MATRIX</span>
+          <span className="moe-die-sep">·</span>
+          <span className="moe-die-meta tabular">
+            {stats.total.toLocaleString()} {zh ? "专家" : "experts"} · {stats.n} {zh ? "单元" : "cells"}
+            <span className="moe-die-muted">
+              {" "}
+              ({zh ? `约 ${stats.each.toFixed(1)}/格` : `~${stats.each.toFixed(1)}/cell`})
+            </span>
           </span>
         </div>
-        <div className="expert-hud-readout mono">
-          {hoverIdx !== null && hoveredTier ? (
-            <>
-              <span style={{ color: hoveredTier.dot, fontWeight: 700 }}>
-                #{hoverIdx + 1} · {zh ? hoveredTier.zh : hoveredTier.en}
-              </span>
-              <span className="expert-hud-sep">·</span>
+
+        <div className="moe-die-readout mono">
+          {hoverIdx !== null && hovInfo && hovPal ? (
+            <span className="moe-inspect-pill">
+              <span className="moe-inspect-dot" style={{ background: hovPal.swatch }} />
+              <strong style={{ color: hovPal.text }}>
+                #{hoverIdx + 1} · R{String(hovRowNum).padStart(2, "0")}C{String(hovColNum).padStart(2, "0")}
+              </strong>
+              <span className="moe-die-sep">·</span>
               <span>
-                {zh ? "层区" : "Layer"} {Math.round(((hoverIdx + 1) / Math.max(1, stats.n)) * 100)}%
+                {zh ? hovInfo.zh : hovInfo.en} ({hovInfo.code})
               </span>
-              <span className="expert-hud-sep">·</span>
-              <span style={{ color: hoveredHot ? "#7DF9FF" : "#94A3B8" }}>
-                {hoveredHot ? (zh ? "⚡ 路由激活" : "⚡ ROUTED") : zh ? "静默驻留" : "RESIDENT"}
+              <span className="moe-die-sep">·</span>
+              <span className={hovHot ? "moe-hot-text" : "moe-die-muted"}>
+                {hovHot ? (zh ? "⚡ 路由激活" : "⚡ ROUTED") : zh ? "静默驻留" : "RESIDENT"}
               </span>
-            </>
+            </span>
+          ) : lockedTier !== null ? (
+            <button
+              type="button"
+              className="moe-inspect-pill moe-inspect-clear"
+              onClick={() => setLockedTier(null)}
+            >
+              <span className="moe-inspect-dot" style={{ background: palettes[lockedTier].swatch }} />
+              <span>
+                {zh
+                  ? `已聚焦 ${TIER_INFO[lockedTier].zh} · 点击恢复全部`
+                  : `Focused ${TIER_INFO[lockedTier].en} · Click to reset`}
+              </span>
+            </button>
           ) : (
-            <>
-              <span>
-                {zh ? `每格 ≈ ${stats.each.toFixed(1)} 专家` : `~${stats.each.toFixed(1)} exp/cell`}
+            <span className="moe-status-pill">
+              <span className={stats.hotCount > 0 ? "moe-hot-text" : "moe-die-muted"}>
+                {stats.hotCount > 0
+                  ? zh
+                    ? `⚡ 活跃路由 ${stats.hotCount} 格`
+                    : `⚡ ${stats.hotCount} Active Routed`
+                  : zh
+                  ? "活跃路由 0 格"
+                  : "0 Active Routed"}
               </span>
-              <span className="expert-hud-sep">·</span>
-              <span style={{ color: stats.hotCount > 0 ? "#7DF9FF" : "#94A3B8" }}>
-                {zh ? `活跃路由 ${stats.hotCount} 格` : `Active Routed: ${stats.hotCount}`}
+              <span className="moe-die-sep">·</span>
+              <span className="moe-die-muted">
+                {zh ? "点击下方层级可高亮透视" : "Click a tier to isolate"}
               </span>
-            </>
+            </span>
           )}
         </div>
       </div>
 
-      {/* Main Split: Left Precision Metrics + Right Obsidian Hex Matrix */}
-      <div className="expert-hud-body">
-        <div className="expert-hud-legend">
-          {TIER_META.map((m) => {
+      {/* 2. Sleek Segmented Proportion Bar + 4 Interactive Tier Filter Tiles */}
+      <div className="moe-die-controls">
+        <div className="moe-prop-rail" aria-hidden="true">
+          {TIER_INFO.map((m) => {
+            const cnt = stats.counts[m.id];
+            if (cnt <= 0 || stats.n <= 0) return null;
+            const pct = (cnt / stats.n) * 100;
+            const dimmed = activeTier !== null && activeTier !== m.id;
+            return (
+              <div
+                key={m.id}
+                className="moe-prop-seg"
+                style={{
+                  width: `${pct}%`,
+                  background: palettes[m.id].bar,
+                  opacity: dimmed ? 0.22 : 1,
+                }}
+              />
+            );
+          })}
+        </div>
+
+        <div className="moe-tier-grid">
+          {TIER_INFO.map((m) => {
+            const pal = palettes[m.id];
             const cnt = stats.counts[m.id];
             const experts = Math.round(cnt * stats.each);
             const pct = stats.n > 0 ? Math.round((cnt / stats.n) * 100) : 0;
+            const isSelected = lockedTier === m.id;
+            const isDimmed = activeTier !== null && activeTier !== m.id;
             return (
-              <div key={m.id} className="expert-tier-item">
-                <div className="expert-tier-row">
-                  <span className="expert-tier-name">
-                    <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true">
+              <button
+                key={m.id}
+                type="button"
+                className={`moe-tier-tile ${isSelected ? "selected" : ""} ${cnt === 0 ? "empty" : ""}`}
+                style={{ opacity: isDimmed ? 0.5 : 1 }}
+                onMouseEnter={() => cnt > 0 && setHoverTier(m.id)}
+                onMouseLeave={() => setHoverTier(null)}
+                onClick={() => {
+                  if (cnt === 0) return;
+                  setLockedTier((prev) => (prev === m.id ? null : m.id));
+                }}
+              >
+                <div className="moe-tier-head">
+                  <span className="moe-tier-label">
+                    <svg width="13" height="13" viewBox="0 0 16 16" aria-hidden="true">
                       <polygon
                         points="8,1 14,4.5 14,11.5 8,15 2,11.5 2,4.5"
-                        fill={m.mid}
-                        stroke={m.stroke}
+                        fill={pal.swatch}
+                        stroke={pal.stroke}
                         strokeWidth="1.2"
                       />
                     </svg>
                     <span>{zh ? m.zh : m.en}</span>
+                    <span className="moe-tier-code mono">{m.code}</span>
                   </span>
-                  <span className="expert-tier-val tabular mono" style={{ opacity: cnt > 0 ? 1 : 0.42 }}>
-                    {cnt > 0 ? experts.toLocaleString() : "0"}
-                    <span className="expert-tier-pct">{pct}%</span>
+                  <span className="moe-tier-pct mono tabular" style={{ color: cnt > 0 ? pal.text : undefined }}>
+                    {pct}%
                   </span>
                 </div>
-                <div className="expert-tier-track">
-                  <div
-                    className="expert-tier-fill"
-                    style={{
-                      width: `${pct}%`,
-                      background: `linear-gradient(90deg, ${m.mid}, ${m.top})`,
-                    }}
-                  />
+                <div className="moe-tier-count tabular mono">
+                  {cnt > 0 ? experts.toLocaleString() : "0"}
+                  <span className="moe-tier-unit">{zh ? "专家" : "exp"}</span>
                 </div>
-              </div>
+              </button>
             );
           })}
-
-          <div className="expert-hud-foot">
-            <span className="expert-hud-foot-label">{zh ? "主要驻留" : "Dominant"}</span>
-            <span className="expert-hud-foot-val tabular" style={{ color: TIER_META[stats.topTier].dot }}>
-              {zh ? TIER_META[stats.topTier].zh : TIER_META[stats.topTier].en} {stats.topPct}%
-            </span>
-          </div>
         </div>
+      </div>
 
-        <div ref={wrapRef} className="expert-hud-canvas-wrap">
-          <canvas
-            ref={canvasRef}
-            className="expert-hud-canvas"
-            onMouseMove={handleMouseMove}
-            onMouseLeave={() => setHoverIdx(null)}
-          />
-        </div>
+      {/* 3. Full-Width Razor-Sharp Native Vector Silicon Die Viewport */}
+      <div ref={wrapRef} className="moe-die-stage">
+        <canvas
+          ref={canvasRef}
+          className="moe-die-canvas"
+          onMouseMove={handleMouseMove}
+          onMouseLeave={() => setHoverIdx(null)}
+        />
       </div>
     </div>
   );
 });
+
 

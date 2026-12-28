@@ -9,6 +9,7 @@ import type {
   EngineRepairProgress,
   EngineSnapshot,
   HardwarePayload,
+  LauncherDownloadProgress,
   LogEntry,
   MonitorRequest,
   NavKey,
@@ -72,6 +73,7 @@ interface AppStoreValue {
   logs: LogEntry[];
   downloads: Record<string, DownloadProgress>;
   launcherUpdate: UpdateCheckResult | null;
+  launcherDownload: LauncherDownloadProgress | null;
   engineUpdate: UpdateCheckResult | null;
   engineDownload: EngineDownloadProgress | null;
   engineRepair: EngineRepairProgress | null;
@@ -87,6 +89,7 @@ interface AppStoreValue {
   toast: (text: string) => void;
   clearLogs: () => void;
   clearEngineRepair: () => void;
+  clearLauncherDownload: () => void;
   setConnectModalOpen: (v: boolean) => void;
   setUpdateModalOpen: (v: boolean) => void;
   setCloseModalOpen: (v: boolean) => void;
@@ -164,6 +167,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [logs, setLogs] = useState<LogEntry[]>([]);
   const [downloads, setDownloads] = useState<Record<string, DownloadProgress>>({});
   const [launcherUpdate, setLauncherUpdate] = useState<UpdateCheckResult | null>(null);
+  const [launcherDownload, setLauncherDownload] = useState<LauncherDownloadProgress | null>(null);
   const [engineUpdate, setEngineUpdate] = useState<UpdateCheckResult | null>(null);
   const [engineDownload, setEngineDownload] = useState<EngineDownloadProgress | null>(null);
   const [engineRepair, setEngineRepair] = useState<EngineRepairProgress | null>(null);
@@ -373,6 +377,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         })
       );
       unsubs.push(
+        await listenEvent<LauncherDownloadProgress>("update-progress", (p) => {
+          setLauncherDownload(p);
+        })
+      );
+      unsubs.push(
         await listenEvent("window-close-requested", () => {
           setCloseModalOpen(true);
         })
@@ -434,6 +443,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const clearLogs = useCallback(() => setLogs([]), []);
   const clearEngineRepair = useCallback(() => setEngineRepair(null), []);
+  const clearLauncherDownload = useCallback(() => setLauncherDownload(null), []);
 
   const value: AppStoreValue = {
     ready,
@@ -455,6 +465,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     logs,
     downloads,
     launcherUpdate,
+    launcherDownload,
     engineUpdate,
     engineDownload,
     engineRepair,
@@ -470,6 +481,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     toast,
     clearLogs,
     clearEngineRepair,
+    clearLauncherDownload,
     setConnectModalOpen,
     setUpdateModalOpen,
     setCloseModalOpen,

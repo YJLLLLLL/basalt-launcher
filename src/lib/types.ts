@@ -322,6 +322,15 @@ export interface EngineRepairProgress {
   log?: string;
 }
 
+export interface LauncherDownloadProgress {
+  done?: number;
+  total?: number;
+  speed?: number;
+  stage?: string;
+  state: "downloading" | "extracting" | "done" | "error";
+  error?: string;
+}
+
 export interface BenchRowResult {
   tps: number;
   n: number;
