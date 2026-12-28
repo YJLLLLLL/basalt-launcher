@@ -4,10 +4,11 @@ A fast, lightweight native desktop console for the **Basalt** LLM inference engi
 
 ## Highlights
 
-- **Zero-lag UI**: GPU-accelerated WebView2 rendering, instant page switching (< 3 ms), and crisp DirectWrite typography for both English and CJK.
+- **Zero-lag Native Architecture**: Rebuilt with **Tauri v2 (Rust + Edge WebView2 + React/TypeScript)** — instant page switching, crisp Windows ClearType typography, and native hardware UI zoom (`90%–125%`).
+- **Apple Liquid Glass MoE Expert Matrix**: High-DPI native `Path2D` vector honeycomb across **Light Optical Ice-Glass** and **Dark Smoked Crystal** themes, featuring coordinate rulers, hover crosshairs, live routing pulses, and click-to-isolate tier spotlighting (`VRAM / Peer / RAM / SSD`).
+- **Engine Update Preview & Auto-Repair**: Preview formatted release notes before downloading upstream `jesdga95/basalt` builds; automatically configures `uv` + `.venv` (with China PyPI mirror failover) and CUDA 13 `cuBLAS` DLLs, verified via `basalt doctor --json`.
 - **Native Rust Backend**: Asynchronous Tokio SSE streams (`/api/state/stream`, `/api/logs/stream`), non-blocking hardware telemetry (`nvidia-smi` + `sysinfo`), `.basalt` binary header parsing & VRAM/RAM memory planner, and multi-source resumable model downloads (ModelScope Direct / Mirror / HF-Mirror / Hugging Face).
-- **Apple HIG Visual System**: High-contrast semantic color tokens (Light & Dark), tabular numeric typography, crisp hairline card boundaries, and native SVG gauges/sparklines/MoE expert maps.
-- **Portable Windows Package**: Ships as a single self-contained `basalt-launcher.exe` (~10 MB) alongside `basalt-launcher-data/` for settings, API price tables, and daily savings logs.
+- **Portable Windows Package & Seamless v1.3.x Migration**: Ships as a single self-contained `basalt-launcher.exe` (~2.8 MB zipped) alongside `basalt-launcher-data/`. Existing **v1.3.x** users can simply extract the new `basalt-launcher.zip` and replace `basalt-launcher.exe` while keeping `basalt-launcher-data/` — all settings, price tables, and daily usage/savings history migrate automatically.
 
 ## Pages
 
