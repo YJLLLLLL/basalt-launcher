@@ -11,9 +11,11 @@ use config::{
     save_prices, save_settings, set_autostart, PricesDoc, Settings, APP_VERSION,
 };
 use engine::{
-    auto_discover_engine, check_environment, extract_port, get_lan_ip, plan_memory,
-    probe_port_pid, read_json_with_comments, reveal_in_explorer, run_shell_quiet,
-    scan_engine_versions, scan_local_models, write_engine_config, EngineManager,
+    active_engine_version, auto_add_model_to_config, auto_discover_engine, check_environment,
+    delete_engine_version, extract_port, get_lan_ip, list_local_docs, model_vram_precheck,
+    plan_memory, probe_port_pid, read_json_with_comments, read_local_doc, resolve_active_engine_dir,
+    reveal_in_explorer, run_basalt_doctor, run_shell_quiet, scan_engine_versions,
+    scan_local_models, set_boot_model, write_engine_config, EngineManager,
 };
 use hardware::recommend_params;
 use http_proxy::{
@@ -24,6 +26,7 @@ use hub::{download_model_file, hub_repo_files, hub_search, probe_sources, Downlo
 use reqwest::Method;
 use serde_json::{json, Value};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use stream::{spawn_background_workers, SharedTelemetry};
 use tauri::menu::{Menu, MenuItem};
@@ -32,7 +35,7 @@ use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
 use tokio::sync::watch;
 use updater::{
     apply_launcher_update_and_restart, check_engine_update, check_launcher_update,
-    download_launcher_update, ReleaseInfo,
+    download_and_install_engine, download_launcher_update, ReleaseInfo,
 };
 
 struct AppState {
@@ -44,6 +47,7 @@ struct AppState {
     stream_client: reqwest::Client,
     chat_aborts: ChatAborts,
     downloads: DownloadManager,
+    engine_dl_cancel: Mutex<Option<Arc<AtomicBool>>>,
 }
 
 impl AppState {
@@ -174,7 +178,6 @@ fn perform_window_close(action: String, app: AppHandle, state: State<'_, AppStat
             app.exit(0);
         }
         _ => {
-            // Stop launcher-owned engine before exiting
             if state.engine.is_alive() {
                 let _ = state.engine.stop(&app, &settings);
             }
@@ -266,6 +269,73 @@ async fn engine_stop(app: AppHandle, state: State<'_, AppState>) -> Result<Value
 }
 
 #[tauri::command]
+async fn model_switch(model_id: String, app: AppHandle, state: State<'_, AppState>) -> Result<Value, String> {
+    let cfg = state.get_settings();
+    let mid_check = model_id.clone();
+    let cfg_check = cfg.clone();
+
+    // 1. Pre-check VRAM for dense models before touching running engine
+    tokio::task::spawn_blocking(move || model_vram_precheck(&cfg_check, &mid_check))
+        .await
+        .map_err(|e| e.to_string())??;
+
+    // 2. Try native hot-swap via /v1/load first
+    let load_res = upstream_request_json(
+        &state.http_client,
+        &cfg.upstream,
+        &cfg.api_key,
+        Method::POST,
+        "/v1/load",
+        Some(json!({ "model": model_id })),
+    )
+    .await;
+
+    match load_res {
+        Ok(v) => Ok(json!({ "ok": true, "mode": "api", "response": v })),
+        Err(err) => {
+            let low = err.to_ascii_lowercase();
+            // Do NOT restart engine if engine explicitly reported out of VRAM / max-context too large
+            if low.contains("out of device memory") || low.contains("max-context") {
+                return Err(err);
+            }
+            if !cfg.is_local_mode() {
+                return Err(err);
+            }
+            // Fallback: move model to boot position and restart local engine cleanly
+            let cfg_boot = cfg.clone();
+            let mid_boot = model_id.clone();
+            let boot_res = tokio::task::spawn_blocking(move || set_boot_model(&cfg_boot, &mid_boot))
+                .await
+                .map_err(|e| e.to_string())?;
+            if boot_res.is_err() {
+                return Err(err);
+            }
+
+            let eng = state.engine.clone();
+            let app_c = app.clone();
+            let cfg_r = cfg.clone();
+            tokio::task::spawn_blocking(move || {
+                let _ = eng.stop(&app_c, &cfg_r);
+                std::thread::sleep(std::time::Duration::from_millis(800));
+                eng.start(&app_c, &cfg_r)
+            })
+            .await
+            .map_err(|e| e.to_string())??;
+
+            Ok(json!({ "ok": true, "mode": "restart", "note": err }))
+        }
+    }
+}
+
+#[tauri::command]
+async fn model_set_boot(model_id: String, state: State<'_, AppState>) -> Result<String, String> {
+    let cfg = state.get_settings();
+    tokio::task::spawn_blocking(move || set_boot_model(&cfg, &model_id))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
 async fn engine_discover(state: State<'_, AppState>) -> Result<Value, String> {
     let cfg = state.get_settings();
     tokio::task::spawn_blocking(move || {
@@ -273,10 +343,12 @@ async fn engine_discover(state: State<'_, AppState>) -> Result<Value, String> {
         let versions = scan_engine_versions(&cfg);
         let port = extract_port(&cfg.upstream).unwrap_or(8080);
         let port_pid = probe_port_pid(port);
+        let local_ver = active_engine_version(&cfg);
         json!({
             "discovered": disc,
             "versions": versions,
             "port_pid": port_pid,
+            "active_version": local_ver,
         })
     })
     .await
@@ -308,7 +380,33 @@ async fn engine_read_config(path: Option<String>, state: State<'_, AppState>) ->
 
 #[tauri::command]
 async fn engine_save_config(path: String, config_val: Value) -> Result<(), String> {
-    tokio::task::spawn_blocking(move || write_engine_config(&PathBuf::from(&path), &config_val))
+    tokio::task::spawn_blocking(move || {
+        let p = PathBuf::from(&path);
+        if p.is_file() {
+            let bak = PathBuf::from(format!("{}.bak", p.display()));
+            let _ = std::fs::copy(&p, &bak);
+        }
+        write_engine_config(&p, &config_val)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn delete_engine_ver(path: String, state: State<'_, AppState>) -> Result<(), String> {
+    let cfg = state.get_settings();
+    let active = resolve_active_engine_dir(&cfg)
+        .map(|p| p.to_string_lossy().to_string())
+        .unwrap_or_default();
+    tokio::task::spawn_blocking(move || delete_engine_version(&path, &active))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn run_engine_doctor(engine_dir: Option<String>, state: State<'_, AppState>) -> Result<Value, String> {
+    let cfg = state.get_settings();
+    tokio::task::spawn_blocking(move || run_basalt_doctor(&cfg, engine_dir.as_deref()))
         .await
         .map_err(|e| e.to_string())?
 }
@@ -398,6 +496,24 @@ fn reveal_file(path: String) -> Result<(), String> {
     reveal_in_explorer(&path)
 }
 
+// ---------------------------------------------------------------- Local Engine Docs
+
+#[tauri::command]
+async fn docs_list_local(state: State<'_, AppState>) -> Result<Value, String> {
+    let cfg = state.get_settings();
+    tokio::task::spawn_blocking(move || Value::Array(list_local_docs(&cfg)))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn docs_read_local(path: String, state: State<'_, AppState>) -> Result<String, String> {
+    let cfg = state.get_settings();
+    tokio::task::spawn_blocking(move || read_local_doc(&cfg, &path))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
 // ---------------------------------------------------------------- Pricing & Savings
 
 #[tauri::command]
@@ -455,9 +571,22 @@ async fn start_model_download(
     let id_c = id.clone();
     let pref = preferred_source.unwrap_or_default();
     let hint = size_hint.unwrap_or(0);
+    let cfg_c = cfg.clone();
 
     tauri::async_runtime::spawn(async move {
-        let _ = download_model_file(app, id_c, repo, filename, dest_dir, pref, hint, cancel).await;
+        if let Ok(saved_path) =
+            download_model_file(app.clone(), id_c.clone(), repo, filename.clone(), dest_dir, pref, hint, cancel).await
+        {
+            let added = tokio::task::spawn_blocking(move || {
+                auto_add_model_to_config(&cfg_c, &PathBuf::from(&saved_path)).unwrap_or(false)
+            })
+            .await
+            .unwrap_or(false);
+            let _ = app.emit(
+                "download-installed",
+                json!({ "id": id_c, "filename": filename, "added_to_cfg": added }),
+            );
+        }
     });
     Ok(())
 }
@@ -472,14 +601,84 @@ async fn cancel_model_download(id: String, state: State<'_, AppState>) -> Result
 // ---------------------------------------------------------------- Updates & Diagnostics
 
 #[tauri::command]
-async fn check_updates(engine_local_ver: Option<String>) -> Result<Value, String> {
-    let launcher = check_launcher_update().await;
-    let engine = if let Some(v) = engine_local_ver.filter(|s| !s.trim().is_empty()) {
-        Some(check_engine_update(&v).await)
-    } else {
-        None
-    };
+async fn check_updates(engine_local_ver: Option<String>, state: State<'_, AppState>) -> Result<Value, String> {
+    let cfg = state.get_settings();
+    let status_ver = state
+        .telemetry
+        .status_data
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .and_then(|v| v.get("version").and_then(|s| s.as_str()).map(|s| s.to_string()));
+    let snap_ver = state
+        .telemetry
+        .state_snapshot
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .and_then(|v| v.pointer("/engine/version").and_then(|s| s.as_str()).map(|s| s.to_string()));
+
+    let local_eng = engine_local_ver
+        .filter(|s| !s.trim().is_empty())
+        .or(status_ver)
+        .or(snap_ver)
+        .or_else(|| {
+            let v = active_engine_version(&cfg);
+            (!v.is_empty()).then_some(v)
+        })
+        .unwrap_or_default();
+
+    let (launcher, engine) = tokio::join!(
+        check_launcher_update(),
+        check_engine_update(&local_eng)
+    );
     Ok(json!({ "launcher": launcher, "engine": engine }))
+}
+
+#[tauri::command]
+async fn download_engine_release(
+    release: ReleaseInfo,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<String, String> {
+    let cfg = state.get_settings();
+    let parent = resolve_active_engine_dir(&cfg)
+        .and_then(|p| p.parent().map(|d| d.to_path_buf()))
+        .or_else(|| {
+            (!cfg.engine_cwd.trim().is_empty()).then(|| PathBuf::from(cfg.engine_cwd.trim()))
+        });
+    let cancel = Arc::new(AtomicBool::new(false));
+    {
+        let mut g = state.engine_dl_cancel.lock().unwrap_or_else(|e| e.into_inner());
+        *g = Some(cancel.clone());
+    }
+    let installed_dir = download_and_install_engine(&app, &release, parent, cancel).await?;
+    {
+        let mut g = state.engine_dl_cancel.lock().unwrap_or_else(|e| e.into_inner());
+        *g = None;
+    }
+    // Automatically point settings.engine_dir to the newly installed engine
+    let mut next_cfg = state.get_settings();
+    next_cfg.engine_dir = installed_dir.clone();
+    let _ = save_settings(&next_cfg);
+    {
+        let mut g = state.settings.lock().unwrap_or_else(|e| e.into_inner());
+        *g = next_cfg.clone();
+    }
+    let _ = state.settings_tx.send(next_cfg);
+    Ok(installed_dir)
+}
+
+#[tauri::command]
+fn cancel_engine_download(state: State<'_, AppState>) {
+    if let Some(flag) = state
+        .engine_dl_cancel
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+    {
+        flag.store(true, Ordering::SeqCst);
+    }
 }
 
 #[tauri::command]
@@ -541,6 +740,7 @@ pub fn run() {
         stream_client: build_stream_client(),
         chat_aborts: ChatAborts::default(),
         downloads: DownloadManager::default(),
+        engine_dl_cancel: Mutex::new(None),
     };
 
     let mut builder = tauri::Builder::default()
@@ -561,7 +761,6 @@ pub fn run() {
     builder
         .manage(app_state)
         .setup(move |app| {
-            // System Tray Icon
             let show_i = MenuItem::with_id(app, "show", "Show Basalt Launcher", true, None::<&str>)?;
             let quit_i = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
             let menu = Menu::with_items(app, &[&show_i, &quit_i])?;
@@ -608,9 +807,7 @@ pub fn run() {
             }
             let _ = tray.build(app);
 
-            // Launch async background streams & hardware monitor
             spawn_background_workers(app.handle().clone(), settings_rx, telemetry, engine_mgr);
-
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -618,7 +815,8 @@ pub fn run() {
                 let app = window.app_handle();
                 let st = app.state::<AppState>();
                 let cfg = st.get_settings();
-                if st.engine.is_alive() {
+                let owned_alive = st.engine.is_alive();
+                if owned_alive {
                     match cfg.close_action.as_str() {
                         "hide" => {
                             api.prevent_close();
@@ -648,15 +846,21 @@ pub fn run() {
             chat_stream_abort,
             engine_start,
             engine_stop,
+            model_switch,
+            model_set_boot,
             engine_discover,
             engine_read_config,
             engine_save_config,
+            delete_engine_ver,
+            run_engine_doctor,
             list_local_models,
             delete_local_model,
             engine_plan_memory,
             engine_check_env,
             run_watchdog_cmd,
             reveal_file,
+            docs_list_local,
+            docs_read_local,
             get_prices,
             set_prices,
             search_hub_models,
@@ -665,6 +869,8 @@ pub fn run() {
             start_model_download,
             cancel_model_download,
             check_updates,
+            download_engine_release,
+            cancel_engine_download,
             download_update_launcher,
             install_update_and_restart,
             export_diagnostics,

@@ -1,9 +1,29 @@
 import { invoke as tauriInvoke } from "@tauri-apps/api/core";
 import { listen as tauriListen, type UnlistenFn } from "@tauri-apps/api/event";
+import { open as tauriOpenDialog } from "@tauri-apps/plugin-dialog";
 import type { BootstrapPayload, Settings } from "./types";
 
 export const isTauriEnv = (): boolean =>
   typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+
+export async function pickPathDialog(opts: {
+  directory?: boolean;
+  filters?: Array<{ name: string; extensions: string[] }>;
+  title?: string;
+}): Promise<string | null> {
+  if (!isTauriEnv()) return null;
+  try {
+    const res = await tauriOpenDialog({
+      directory: Boolean(opts.directory),
+      multiple: false,
+      title: opts.title,
+      filters: opts.filters,
+    });
+    return typeof res === "string" ? res : null;
+  } catch {
+    return null;
+  }
+}
 
 const MOCK_SETTINGS: Settings = {
   upstream: "http://127.0.0.1:8080",
@@ -23,7 +43,7 @@ const MOCK_SETTINGS: Settings = {
   },
   engine_cmd: "",
   engine_cwd: "",
-  engine_dir: "D:\\Workspace\\Basalt\\basalt-v0.9.2",
+  engine_dir: "D:\\Workspace\\Basalt\\basalt-v0.8.4",
   engine_stop_cmd: "",
   engine_config: "D:\\Workspace\\Basalt\\basalt_config.json",
   models_dir: "D:\\Workspace\\Basalt\\models",
@@ -39,6 +59,15 @@ const MOCK_SETTINGS: Settings = {
   pending_update: "",
   pending_version: "",
 };
+
+// Realistic 576-cell (48x12) 4-tier Basalt MoE expert distribution matching real engine output
+const MOCK_TIER_576 = Array.from({ length: 576 }, (_, i) => {
+  if (i < 220) return 0; // VRAM
+  if (i < 268) return 1; // Peer
+  if (i < 448) return 2; // RAM
+  return 3; // SSD
+});
+const MOCK_ROUTED_576 = Array.from({ length: 576 }, (_, i) => i % 23 === 0 || i % 41 === 3);
 
 const MOCK_BOOTSTRAP: BootstrapPayload = {
   version: "2.0.0",
@@ -61,27 +90,35 @@ const MOCK_BOOTSTRAP: BootstrapPayload = {
     engine: {
       model: "Qwen3-235B-A22B-NVFP4",
       batch_slots: 6,
-      context_length: 131072,
-      version: "0.9.2",
+      context: 131072,
+      max_context: 131072,
+      elastic_kv_ceiling: 262144,
+      expert_slots: 3910,
+      expert_total: 10240,
+      spill: { bytes: 8.6 * 1_073_741_824, experts: 2275 },
+      version: "0.8.4",
     },
     live: {
       state: "generating",
       tok_s: 52.4,
-      prefill_tok_s: 1580,
+      prefill_tok_s_mean: 1580,
       generated: 428,
       elapsed_s: 8.2,
       slots: { total: 6, active: 2 },
     },
-    best: { tok_s: 61.8, prefill_tok_s: 1940 },
+    best: {
+      decode: { id: "req-1042", tok_s: 61.8, output_tokens: 680 },
+      prefill: { id: "req-1041", tok_s: 1940, read_tokens: 12400 },
+    },
     totals: { requests: 128, prompt_tokens: 482_000, generated_tokens: 146_000 },
     history: {
       tok_s: Array.from({ length: 48 }, (_, i) => 38 + Math.sin(i * 0.35) * 11 + (i % 5)),
       prefill_tok_s_mean: Array.from({ length: 48 }, (_, i) => 1250 + Math.cos(i * 0.25) * 280 + i * 5),
     },
     experts_map: {
-      total: 128,
-      tier: Array.from({ length: 128 }, (_, i) => (i < 82 ? 0 : i < 102 ? 1 : 2)),
-      routed: Array.from({ length: 128 }, (_, i) => i % 9 === 0 || i % 17 === 2),
+      total: 10240,
+      tier: MOCK_TIER_576,
+      routed: MOCK_ROUTED_576,
     },
     models: [
       { id: "Qwen3-235B-A22B-NVFP4", status: { value: "loaded" }, context_length: 131072 },
@@ -141,7 +178,8 @@ const MOCK_BOOTSTRAP: BootstrapPayload = {
   },
   status: {
     model: "Qwen3-235B-A22B-NVFP4",
-    engine: "basalt 0.9.2",
+    engine: "basalt 0.8.4",
+    version: "0.8.4",
     uptime_s: 4920,
     concurrency: { running: 2, serving: 6, queued: 0, preempted: 0 },
     context: { native: 131072, elastic_kv_ceiling: 262144 },
@@ -164,6 +202,8 @@ const MOCK_BOOTSTRAP: BootstrapPayload = {
         state: "completed",
         first_token_s: 0.28,
         wallclock_s: 6.4,
+        decode_tok_s: 53.1,
+        prompt_ms: 290,
         usage: { prompt_tokens: 4820, completion_tokens: 340, prompt_tokens_details: { cached_tokens: 3200 } },
         timings: { prompt_n: 4820, cache_n: 3200, predicted_n: 340, predicted_per_second: 53.1 },
       },
@@ -175,6 +215,8 @@ const MOCK_BOOTSTRAP: BootstrapPayload = {
         state: "completed",
         first_token_s: 0.34,
         wallclock_s: 11.2,
+        decode_tok_s: 51.8,
+        prompt_ms: 6390,
         usage: { prompt_tokens: 12400, completion_tokens: 580, prompt_tokens_details: { cached_tokens: 9600 } },
         timings: { prompt_n: 12400, cache_n: 9600, predicted_n: 580, predicted_per_second: 51.8 },
       },
@@ -240,8 +282,18 @@ export async function invokeCmd<T>(cmd: string, args?: Record<string, unknown>):
   if (isTauriEnv()) {
     return tauriInvoke<T>(cmd, args);
   }
-  // Browser-preview mock fallback so UI can be inspected outside Tauri
-  if (cmd === "get_bootstrap") return MOCK_BOOTSTRAP as unknown as T;
+  if (cmd === "get_bootstrap") {
+    const offline = typeof window !== "undefined" && window.location.search.includes("offline=1");
+    if (offline) {
+      return {
+        ...MOCK_BOOTSTRAP,
+        connected: false,
+        state_snapshot: null,
+        engine_proc: { ...MOCK_BOOTSTRAP.engine_proc, state: "idle", pid: null },
+      } as unknown as T;
+    }
+    return MOCK_BOOTSTRAP as unknown as T;
+  }
   if (cmd === "update_settings") {
     Object.assign(MOCK_SETTINGS, (args?.patch as Record<string, unknown>) || {});
     return { settings: { ...MOCK_SETTINGS }, local_mode: true } as unknown as T;
@@ -254,9 +306,13 @@ export async function invokeCmd<T>(cmd: string, args?: Record<string, unknown>):
   }
   if (cmd === "engine_discover") {
     return {
-      discovered: { cwd: "D:\\Workspace\\Basalt", config: "D:\\Workspace\\Basalt\\basalt_config.json", engine_dir: "D:\\Workspace\\Basalt\\basalt-v0.9.2", exe: "D:\\Workspace\\Basalt\\basalt-v0.9.2\\bin\\basalt.exe", models_dir: "D:\\Workspace\\Basalt\\models" },
-      versions: [{ path: "D:\\Workspace\\Basalt\\basalt-v0.9.2", name: "basalt-v0.9.2", version: "0.9.2", exe: "D:\\Workspace\\Basalt\\basalt-v0.9.2\\bin\\basalt.exe", valid: true, has_venv: true, has_cublas: true, active: true, newest: true }],
+      discovered: { cwd: "D:\\Workspace\\Basalt", config: "D:\\Workspace\\Basalt\\basalt_config.json", engine_dir: "D:\\Workspace\\Basalt\\basalt-v0.8.4", exe: "D:\\Workspace\\Basalt\\basalt-v0.8.4\\bin\\basalt.exe", models_dir: "D:\\Workspace\\Basalt\\models" },
+      versions: [
+        { path: "D:\\Workspace\\Basalt\\basalt-v0.8.4", name: "basalt-v0.8.4", version: "0.8.4", exe: "D:\\Workspace\\Basalt\\basalt-v0.8.4\\bin\\basalt.exe", valid: true, has_venv: true, has_cublas: true, active: true, newest: true },
+        { path: "D:\\Workspace\\Basalt\\basalt-v0.7.9", name: "basalt-v0.7.9", version: "0.7.9", exe: "D:\\Workspace\\Basalt\\basalt-v0.7.9\\bin\\basalt.exe", valid: true, has_venv: true, has_cublas: true, active: false, newest: false },
+      ],
       port_pid: { port: 8080, pid: 18420, name: "basalt.exe", is_engine: true },
+      active_version: "0.8.4",
     } as unknown as T;
   }
   if (cmd === "engine_read_config") {
@@ -276,7 +332,7 @@ export async function invokeCmd<T>(cmd: string, args?: Record<string, unknown>):
     return {
       checks: [
         { id: "gpu", ok: true, warn: false, detail: "NVIDIA GeForce RTX 4090 · 24.0 GiB · Driver 572.42" },
-        { id: "exe", ok: true, warn: false, detail: "D:\\Workspace\\Basalt\\basalt-v0.9.2" },
+        { id: "exe", ok: true, warn: false, detail: "D:\\Workspace\\Basalt\\basalt-v0.8.4" },
         { id: "venv", ok: true, warn: false, detail: ".venv OK" },
         { id: "cublas", ok: true, warn: false, detail: "cuBLAS runtime available" },
         { id: "config", ok: true, warn: false, detail: "D:\\Workspace\\Basalt\\basalt_config.json" },
@@ -297,7 +353,98 @@ export async function invokeCmd<T>(cmd: string, args?: Record<string, unknown>):
     } as unknown as T;
   }
   if (cmd === "check_updates") {
-    return { launcher: { state: "latest", local: "2.0.0", latest: "v2.0.0", release: null }, engine: null } as unknown as T;
+    return {
+      launcher: { state: "latest", local: "2.0.0", latest: "v2.0.0", release: null },
+      engine: {
+        state: "outdated",
+        local: "0.8.4",
+        latest: "v0.9.2",
+        asset_name: "basalt-v0.9.2-windows-x64.zip",
+        asset_size: 86_000_000,
+        release: {
+          tag: "v0.9.2",
+          published: "2026-12-26T10:00:00Z",
+          body: "### What's New in Basalt v0.9.2\n- Faster NVFP4 expert routing (+14% decode)\n- Improved elastic KV cache stability\n- Fixed hot-swap cleanup on Windows",
+          url: "https://github.com/jesdga95/basalt/releases/tag/v0.9.2",
+          assets: [{ name: "basalt-v0.9.2-windows-x64.zip", url: "https://github.com/jesdga95/basalt/releases/download/v0.9.2/basalt-v0.9.2-windows-x64.zip", size: 86_000_000 }],
+        },
+      },
+    } as unknown as T;
+  }
+  if (cmd === "docs_list_local") {
+    return [
+      { path: "models/index.md", title: "models/index.md" },
+      { path: "configuration/serve.md", title: "configuration/serve.md" },
+    ] as unknown as T;
+  }
+  if (cmd === "docs_read_local") {
+    return "# Basalt Models\n\nSupported `.basalt` quantized packages with MoE **VRAM / Peer / RAM / SSD** tiering.\n\n## Configuration\n\n- `kv`: `nvfp4`, `int8`, or `fp16`\n- `max-context`: per-slot context window\n\n```json\n{\n  \"kv\": \"int8\",\n  \"max-context\": 131072\n}\n```" as unknown as T;
+  }
+  if (cmd === "run_engine_doctor") {
+    return { ok: true, code: 0, output: "[OK] CUDA 13.0 detected\n[OK] cuBLAS runtime healthy\n[OK] Python .venv ready", dir: "D:\\Workspace\\Basalt\\basalt-v0.8.4" } as unknown as T;
+  }
+  if (cmd === "engine_plan_memory") {
+    return {
+      ok: true,
+      name: "Qwen3-235B-A22B-NVFP4.basalt",
+      total_gib: 118.0,
+      fixed_gib: 4.8,
+      experts_gib: 113.2,
+      kv_gib: 4.2,
+      exp_vram_gib: 13.0,
+      exp_ram_gib: 88.4,
+      exp_disk_gib: 11.8,
+      vram_gib: 24.0,
+      ram_gib: 128.0,
+    } as unknown as T;
+  }
+  if (cmd === "api_get") {
+    const p = String(args?.path || "");
+    if (p.startsWith("/api/monitor?id=")) {
+      return {
+        id: "req-1042",
+        input: {
+          model: "Qwen3-235B-A22B-NVFP4",
+          messages: [
+            { role: "system", content: "You are a concise assistant." },
+            { role: "user", content: "Summarize how Basalt tiers MoE experts across VRAM, RAM, and SSD." },
+          ],
+        },
+        response: {
+          choices: [
+            {
+              message: {
+                role: "assistant",
+                reasoning_content: "Break down the four residency tiers: VRAM, Peer GPU, Host RAM, and NVMe SSD spill.",
+                content: "Basalt keeps hot routed experts in VRAM, spills colder experts to Peer GPU / System RAM, and streams cold weights from NVMe SSD when needed.",
+              },
+            },
+          ],
+        },
+      } as unknown as T;
+    }
+    if (p.startsWith("/api/docs/search")) {
+      return {
+        results: [
+          { path: "models/index.md", title: "Models & Quantization" },
+          { path: "configuration/serve.md", title: "Serve Config Reference" },
+        ],
+      } as unknown as T;
+    }
+    if (p.startsWith("/api/docs/read")) {
+      return {
+        content: "# Basalt Serve Configuration\n\nBasalt supports **MoE expert tiering** and `elastic_kv_ceiling`.\n\n> Tip: Use `int8` KV cache for 128K+ context windows.\n\n```json\n{\n  \"server\": { \"host\": \"0.0.0.0\", \"port\": 8080 },\n  \"models\": [{ \"alias\": \"qwen3-235b\", \"kv\": \"int8\" }]\n}\n```",
+      } as unknown as T;
+    }
+  }
+  if (cmd === "api_get_text") {
+    return "# HELP basalt_decode_tokens_per_second Live decode speed\nbasalt_decode_tokens_per_second 52.4\nbasalt_requests_total 128\n" as unknown as T;
+  }
+  if (cmd === "model_switch") {
+    return { ok: true, mode: "api" } as unknown as T;
+  }
+  if (cmd === "model_set_boot") {
+    return String(args?.modelId || "qwen3-235b") as unknown as T;
   }
   return {} as T;
 }

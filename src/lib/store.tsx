@@ -4,6 +4,7 @@ import { invokeCmd, listenEvent } from "./tauri";
 import type {
   BootstrapPayload,
   DownloadProgress,
+  EngineDownloadProgress,
   EngineProcessState,
   EngineSnapshot,
   HardwarePayload,
@@ -70,6 +71,8 @@ interface AppStoreValue {
   logs: LogEntry[];
   downloads: Record<string, DownloadProgress>;
   launcherUpdate: UpdateCheckResult | null;
+  engineUpdate: UpdateCheckResult | null;
+  engineDownload: EngineDownloadProgress | null;
   navKey: NavKey;
   tab: TabKey;
   connectModalOpen: boolean;
@@ -87,6 +90,7 @@ interface AppStoreValue {
   startEngine: () => Promise<void>;
   stopEngine: () => Promise<void>;
   checkLauncherUpdate: (manual?: boolean) => Promise<void>;
+  checkEngineUpdate: (manual?: boolean, localVerOverride?: string) => Promise<UpdateCheckResult | null>;
 }
 
 const DEFAULT_SETTINGS: Settings = {
@@ -157,6 +161,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [logs, setLogs] = useState<LogEntry[]>([]);
   const [downloads, setDownloads] = useState<Record<string, DownloadProgress>>({});
   const [launcherUpdate, setLauncherUpdate] = useState<UpdateCheckResult | null>(null);
+  const [engineUpdate, setEngineUpdate] = useState<UpdateCheckResult | null>(null);
+  const [engineDownload, setEngineDownload] = useState<EngineDownloadProgress | null>(null);
   const [navKey, setNavKey] = useState<NavKey>("ov");
   const [tab, setTab] = useState<TabKey>("ov");
   const [connectModalOpen, setConnectModalOpen] = useState(false);
@@ -169,12 +175,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setToasts((prev) => [...prev.slice(-3), { id, text }]);
     window.setTimeout(() => {
       setToasts((prev) => prev.filter((x) => x.id !== id));
-    }, 3200);
+    }, 3600);
   }, []);
 
   const t = useMemo(() => createTranslator(settings.lang), [settings.lang]);
 
-  // Apply theme & UI scale cleanly via DOM root attributes (zero re-layout storms!)
   useEffect(() => {
     document.documentElement.setAttribute("data-theme", settings.theme);
     document.documentElement.lang = settings.lang === "zh" ? "zh-CN" : "en";
@@ -184,18 +189,21 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const checkLauncherUpdate = useCallback(
     async (manual = false) => {
       try {
-        const res = await invokeCmd<{ launcher: UpdateCheckResult }>("check_updates", {});
+        const res = await invokeCmd<{ launcher: UpdateCheckResult; engine: UpdateCheckResult | null }>("check_updates", {});
         if (res?.launcher) {
           setLauncherUpdate(res.launcher);
           if (manual) {
             if (res.launcher.state === "outdated") {
               setUpdateModalOpen(true);
             } else if (res.launcher.state === "latest") {
-              toast(settings.lang === "zh" ? `已是最新版本 v${version}` : `Up to date (v${version})`);
+              toast(settings.lang === "zh" ? `启动器已是最新版本 v${version}` : `Launcher is up to date (v${version})`);
             } else {
               toast(settings.lang === "zh" ? "暂时无法连接到 GitHub Releases" : "Unable to reach GitHub Releases");
             }
           }
+        }
+        if (res?.engine) {
+          setEngineUpdate(res.engine);
         }
       } catch (e) {
         if (manual) toast(String(e));
@@ -204,7 +212,44 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     [settings.lang, toast, version]
   );
 
-  // Bootstrap + Tauri async event listeners
+  const checkEngineUpdate = useCallback(
+    async (manual = false, localVerOverride?: string): Promise<UpdateCheckResult | null> => {
+      try {
+        const res = await invokeCmd<{ launcher: UpdateCheckResult; engine: UpdateCheckResult | null }>(
+          "check_updates",
+          localVerOverride ? { engineLocalVer: localVerOverride } : {}
+        );
+        if (res?.launcher) setLauncherUpdate(res.launcher);
+        if (res?.engine) {
+          setEngineUpdate(res.engine);
+          if (manual) {
+            if (res.engine.state === "outdated") {
+              toast(
+                settings.lang === "zh"
+                  ? `发现引擎新版本 ${res.engine.latest}（当前 ${res.engine.local || "未安装"}）`
+                  : `Engine update available: ${res.engine.latest} (local ${res.engine.local || "none"})`
+              );
+            } else if (res.engine.state === "latest") {
+              toast(
+                settings.lang === "zh"
+                  ? `引擎已是最新版本 ${res.engine.latest || res.engine.local}`
+                  : `Engine is up to date (${res.engine.latest || res.engine.local})`
+              );
+            } else {
+              toast(settings.lang === "zh" ? "无法检测上游引擎版本（网络超时或受限）" : "Could not check engine release");
+            }
+          }
+          return res.engine;
+        }
+        return null;
+      } catch (e) {
+        if (manual) toast(String(e));
+        return null;
+      }
+    },
+    [settings.lang, toast]
+  );
+
   useEffect(() => {
     let alive = true;
     const unsubs: Array<() => void> = [];
@@ -230,14 +275,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         if (boot.hw) setHw(boot.hw);
         setReady(true);
 
+        // Automatically check BOTH launcher and engine updates in background after boot
         if (boot.settings.auto_check_update) {
           window.setTimeout(() => {
-            invokeCmd<{ launcher: UpdateCheckResult }>("check_updates", {})
+            invokeCmd<{ launcher: UpdateCheckResult; engine: UpdateCheckResult | null }>("check_updates", {})
               .then((r) => {
-                if (alive && r?.launcher) setLauncherUpdate(r.launcher);
+                if (!alive) return;
+                if (r?.launcher) setLauncherUpdate(r.launcher);
+                if (r?.engine) setEngineUpdate(r.engine);
               })
               .catch(() => {});
-          }, 2500);
+          }, 1500);
         }
       } catch {
         if (alive) setReady(true);
@@ -302,6 +350,20 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         })
       );
       unsubs.push(
+        await listenEvent<{ filename: string; added_to_cfg: boolean }>("download-installed", (p) => {
+          toast(
+            p.added_to_cfg
+              ? `已下载并自动写入配置：${p.filename}`
+              : `下载完成：${p.filename}`
+          );
+        })
+      );
+      unsubs.push(
+        await listenEvent<EngineDownloadProgress>("engine-download-progress", (p) => {
+          setEngineDownload(p);
+        })
+      );
+      unsubs.push(
         await listenEvent("window-close-requested", () => {
           setCloseModalOpen(true);
         })
@@ -312,7 +374,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       alive = false;
       unsubs.forEach((u) => u());
     };
-  }, []);
+  }, [toast]);
 
   const navigate = useCallback((target: NavKey | TabKey, sub?: TabKey) => {
     if (target in NAV_TABS) {
@@ -383,6 +445,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     logs,
     downloads,
     launcherUpdate,
+    engineUpdate,
+    engineDownload,
     navKey,
     tab,
     connectModalOpen,
@@ -400,6 +464,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     startEngine,
     stopEngine,
     checkLauncherUpdate,
+    checkEngineUpdate,
   };
 
   return <AppStore.Provider value={value}>{children}</AppStore.Provider>;

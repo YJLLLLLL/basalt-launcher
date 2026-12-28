@@ -154,27 +154,32 @@ pub async fn hub_search(query: &str, limit: usize) -> Result<Vec<HubRepoItem>, S
         }
     }
 
-    // Also try ModelScope search
-    let ms_url = "https://www.modelscope.cn/api/v1/dolphin/models";
+    // Also try ModelScope search (POST /api/v1/models matching official toolkit.py)
+    let ms_url = "https://www.modelscope.cn/api/v1/models";
     let ms_body = json!({
         "PageSize": limit.min(30),
         "PageNumber": 1,
         "SortBy": "Default",
         "Target": "",
         "SingleCriterion": [],
-        "Name": q,
-        "Criterion": []
+        "Name": q
     });
-    if let Ok(resp) = client.put(ms_url).json(&ms_body).send().await {
+    if let Ok(resp) = client.post(ms_url).json(&ms_body).send().await {
         if resp.status().is_success() {
             if let Ok(v) = resp.json::<Value>().await {
-                if let Some(arr) = v
-                    .pointer("/Data/Model/Models")
-                    .and_then(|x| x.as_array())
-                {
+                if let Some(arr) = find_ms_models_array(&v) {
                     for item in arr {
-                        let path = item.get("Path").and_then(|x| x.as_str()).unwrap_or("");
-                        let nm = item.get("Name").and_then(|x| x.as_str()).unwrap_or("");
+                        let path = item
+                            .get("Path")
+                            .and_then(|x| x.as_str())
+                            .or_else(|| item.pointer("/Organization/Path").and_then(|x| x.as_str()))
+                            .or_else(|| item.pointer("/Organization/Name").and_then(|x| x.as_str()))
+                            .unwrap_or("");
+                        let nm = item
+                            .get("Name")
+                            .or_else(|| item.get("ModelName"))
+                            .and_then(|x| x.as_str())
+                            .unwrap_or("");
                         let id = if !path.is_empty() && !nm.is_empty() {
                             format!("{path}/{nm}")
                         } else {
@@ -200,6 +205,36 @@ pub async fn hub_search(query: &str, limit: usize) -> Result<Vec<HubRepoItem>, S
 
     results.sort_by(|a, b| b.downloads.cmp(&a.downloads));
     Ok(results)
+}
+
+fn find_ms_models_array(node: &Value) -> Option<&Vec<Value>> {
+    match node {
+        Value::Array(arr) => {
+            if arr
+                .first()
+                .and_then(|v| v.as_object())
+                .map(|o| o.contains_key("Name") || o.contains_key("ModelName"))
+                .unwrap_or(false)
+            {
+                return Some(arr);
+            }
+            for x in arr {
+                if let Some(found) = find_ms_models_array(x) {
+                    return Some(found);
+                }
+            }
+            None
+        }
+        Value::Object(map) => {
+            for v in map.values() {
+                if let Some(found) = find_ms_models_array(v) {
+                    return Some(found);
+                }
+            }
+            None
+        }
+        _ => None,
+    }
 }
 
 pub async fn hub_repo_files(repo: &str) -> Result<Vec<HubFileItem>, String> {

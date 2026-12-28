@@ -114,9 +114,18 @@ export interface EngineSnapshot {
   engine?: {
     model?: string;
     batch_slots?: number;
+    running?: number;
+    context?: number;
+    max_context?: number;
     context_length?: number;
     n_ctx?: number;
+    elastic_kv_ceiling?: number;
+    expert_slots?: number;
+    expert_total?: number;
+    spill?: { bytes?: number; experts?: number } | null;
     version?: string;
+    state?: string;
+    pid?: number;
     [key: string]: unknown;
   };
   live?: {
@@ -124,6 +133,7 @@ export interface EngineSnapshot {
     phase?: string;
     tok_s?: number;
     prefill_tok_s?: number;
+    prefill_tok_s_mean?: number;
     generated?: number;
     prompt_tokens?: number;
     elapsed_s?: number;
@@ -134,6 +144,8 @@ export interface EngineSnapshot {
   best?: {
     tok_s?: number;
     prefill_tok_s?: number;
+    decode?: { id?: string | number; tok_s?: number; output_tokens?: number };
+    prefill?: { id?: string | number; tok_s?: number; read_tokens?: number };
   };
   totals?: {
     requests?: number;
@@ -193,6 +205,12 @@ export interface MonitorRequest {
   state?: string;
   first_token_s?: number;
   wallclock_s?: number;
+  decode_tok_s?: number;
+  prompt_ms?: number;
+  reused?: number;
+  hit_rate?: number;
+  pcie_share?: number;
+  ssd_share?: number;
   usage?: {
     prompt_tokens?: number;
     input_tokens?: number;
@@ -286,6 +304,15 @@ export interface DownloadProgress {
   error?: string;
 }
 
+export interface EngineDownloadProgress {
+  done: number;
+  total: number;
+  speed: number;
+  stage: "dl" | "unzip" | "done";
+  state: "downloading" | "unzipping" | "done" | "cancelled" | "error";
+  path?: string;
+}
+
 export interface BenchRowResult {
   tps: number;
   n: number;
@@ -313,6 +340,8 @@ export interface UpdateCheckResult {
   local: string;
   latest: string | null;
   release: ReleaseInfo | null;
+  asset_name?: string | null;
+  asset_size?: number | null;
 }
 
 export interface BootstrapPayload {

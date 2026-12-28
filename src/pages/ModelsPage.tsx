@@ -8,8 +8,11 @@ import type { LocalModelFile } from "../lib/types";
 
 export const ModelsPage: React.FC = () => {
   const { connected, snapshot, settings, toast, t } = useApp();
+  const zh = settings.lang === "zh";
   const [localFiles, setLocalFiles] = useState<LocalModelFile[]>([]);
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [switchElapsed, setSwitchElapsed] = useState(0);
+  const [switchError, setSwitchError] = useState("");
   const [manualId, setManualId] = useState("");
 
   const refreshLocal = useCallback(async () => {
@@ -25,21 +28,71 @@ export const ModelsPage: React.FC = () => {
     refreshLocal();
   }, [refreshLocal]);
 
+  useEffect(() => {
+    if (!busyId) {
+      setSwitchElapsed(0);
+      return;
+    }
+    const start = Date.now();
+    const timer = window.setInterval(() => {
+      setSwitchElapsed(Math.floor((Date.now() - start) / 1000));
+    }, 500);
+    return () => window.clearInterval(timer);
+  }, [busyId]);
+
   const engModels = snapshot?.models || [];
 
-  const postModel = async (path: string, id: string) => {
+  const switchModel = async (id: string) => {
     setBusyId(id);
+    setSwitchError("");
     try {
-      await invokeCmd("api_post", { path, body: { model: id } });
-      toast(
-        settings.lang === "zh"
-          ? `已发送操作请求：${modelDisplay(id)}`
-          : `Request sent for ${modelDisplay(id)}`
-      );
+      const res = await invokeCmd<{ ok?: boolean; mode?: string; note?: string }>("model_switch", {
+        modelId: id,
+      });
+      if (res?.mode === "restart") {
+        toast(
+          zh
+            ? `热切换受限，已自动设为启动模型并重启引擎加载 ${modelDisplay(id)}`
+            : `Hot-swap unavailable; restarted engine with ${modelDisplay(id)}`
+        );
+      } else {
+        toast(zh ? `已加载模型：${modelDisplay(id)}` : `Loaded ${modelDisplay(id)}`);
+      }
     } catch (e) {
-      toast(String(e));
+      const msg = String(e);
+      setSwitchError(msg);
+      toast(msg);
     } finally {
       setBusyId(null);
+    }
+  };
+
+  const unloadModel = async (id: string) => {
+    setBusyId(id);
+    setSwitchError("");
+    try {
+      await invokeCmd("api_post", { path: "/v1/unload", body: { model: id } });
+      toast(zh ? `已卸载：${modelDisplay(id)}` : `Unloaded ${modelDisplay(id)}`);
+    } catch (e) {
+      const msg = String(e);
+      setSwitchError(msg);
+      toast(msg);
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const setBootDefault = async (id: string) => {
+    try {
+      const alias = await invokeCmd<string>("model_set_boot", { modelId: id });
+      toast(
+        zh
+          ? `已将 ${modelDisplay(alias || id)} 设为默认启动模型`
+          : `Set ${modelDisplay(alias || id)} as boot default`
+      );
+      refreshLocal();
+    } catch (e) {
+      toast(String(e));
     }
   };
 
@@ -50,7 +103,7 @@ export const ModelsPage: React.FC = () => {
         {}
       );
       if (!cfgRes?.path || !cfgRes.config) {
-        toast(settings.lang === "zh" ? "未找到 basalt_config.json，请先在引擎页配置" : "basalt_config.json not found");
+        toast(zh ? "未找到 basalt_config.json，请先在引擎页配置" : "basalt_config.json not found");
         return;
       }
       const cfg = { ...cfgRes.config };
@@ -66,7 +119,7 @@ export const ModelsPage: React.FC = () => {
       });
       cfg.models = models;
       await invokeCmd("engine_save_config", { path: cfgRes.path, configVal: cfg });
-      toast(settings.lang === "zh" ? `已将 ${file.name} 写入配置` : `Added ${file.name} to engine config`);
+      toast(zh ? `已将 ${file.name} 写入配置` : `Added ${file.name} to engine config`);
       refreshLocal();
     } catch (e) {
       toast(String(e));
@@ -76,7 +129,7 @@ export const ModelsPage: React.FC = () => {
   const deleteLocal = async (file: LocalModelFile) => {
     if (
       !window.confirm(
-        settings.lang === "zh"
+        zh
           ? `确定永久删除权重文件 ${file.name}（${fmtGiB(file.size)}）吗？`
           : `Permanently delete ${file.name} (${fmtGiB(file.size)})?`
       )
@@ -85,7 +138,7 @@ export const ModelsPage: React.FC = () => {
     }
     try {
       await invokeCmd("delete_local_model", { path: file.path });
-      toast(settings.lang === "zh" ? "文件已删除" : "File deleted");
+      toast(zh ? "文件已删除" : "File deleted");
       refreshLocal();
     } catch (e) {
       toast(String(e));
@@ -105,18 +158,42 @@ export const ModelsPage: React.FC = () => {
         </button>
       </div>
 
+      {busyId && (
+        <div className="update-banner">
+          <div className="row-gap">
+            <Chip tone="blue">{zh ? "切换中" : "Switching"}</Chip>
+            <span style={{ fontSize: 13, fontWeight: 600 }}>
+              {zh
+                ? `正在切换至 ${modelDisplay(busyId)}（已耗时 ${switchElapsed}s）…`
+                : `Switching to ${modelDisplay(busyId)} (${switchElapsed}s)…`}
+            </span>
+          </div>
+        </div>
+      )}
+
+      {switchError && (
+        <Card>
+          <div className="row-between" style={{ gap: 12 }}>
+            <div style={{ fontSize: 13, color: "var(--red-text)", fontWeight: 600 }}>{switchError}</div>
+            <button type="button" className="btn btn-sm btn-ghost" onClick={() => setSwitchError("")}>
+              {t("common.close")}
+            </button>
+          </div>
+        </Card>
+      )}
+
       {connected && (
         <Card
-          title={settings.lang === "zh" ? "引擎可用模型" : "Engine Models"}
+          title={zh ? "引擎可用模型" : "Engine Models"}
           subtitle={
-            settings.lang === "zh"
-              ? `共 ${engModels.length} 个模型条目，支持一键热切换加载/卸载`
+            zh
+              ? `共 ${engModels.length} 个模型条目，支持显存预检、一键热切换与设为启动默认`
               : `${engModels.length} model(s) registered in engine`
           }
         >
           {engModels.length === 0 ? (
             <div className="empty-state">
-              {settings.lang === "zh" ? "引擎未返回模型列表" : "No models returned by engine"}
+              {zh ? "引擎未返回模型列表" : "No models returned by engine"}
             </div>
           ) : (
             engModels.map((m) => {
@@ -139,12 +216,20 @@ export const ModelsPage: React.FC = () => {
                     </div>
                   </div>
                   <div className="row-gap">
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-secondary"
+                      disabled={busyId !== null}
+                      onClick={() => setBootDefault(m.id)}
+                    >
+                      {zh ? "设为启动模型" : "Set Boot"}
+                    </button>
                     {isLoaded ? (
                       <button
                         type="button"
                         className="btn btn-sm btn-danger"
-                        disabled={busyId === m.id}
-                        onClick={() => postModel("/v1/unload", m.id)}
+                        disabled={busyId !== null}
+                        onClick={() => unloadModel(m.id)}
                       >
                         {t("models.unload")}
                       </button>
@@ -152,8 +237,8 @@ export const ModelsPage: React.FC = () => {
                       <button
                         type="button"
                         className="btn btn-sm btn-primary"
-                        disabled={busyId === m.id || isLoading}
-                        onClick={() => postModel("/v1/load", m.id)}
+                        disabled={busyId !== null || isLoading}
+                        onClick={() => switchModel(m.id)}
                       >
                         {t("models.load")}
                       </button>
@@ -186,7 +271,7 @@ export const ModelsPage: React.FC = () => {
               onClick={() => {
                 const id = manualId.trim();
                 setManualId("");
-                postModel("/v1/load", id);
+                switchModel(id);
               }}
             >
               {t("models.load")}
@@ -198,7 +283,7 @@ export const ModelsPage: React.FC = () => {
       <Card title={t("models.localFiles")} subtitle={`${localFiles.length} .basalt`}>
         {localFiles.length === 0 ? (
           <div className="empty-state">
-            {settings.lang === "zh"
+            {zh
               ? "暂未扫描到本地 .basalt 文件，可前往「在线模型库」下载或在「引擎管理」指定模型目录。"
               : "No local .basalt files found. Download one from Model Hub or configure models_dir on Engine page."}
           </div>
@@ -209,7 +294,7 @@ export const ModelsPage: React.FC = () => {
                 <div className="item-title">
                   <span className="mono">{f.name}</span>
                   <Chip tone={f.in_cfg ? "green" : "gray"}>
-                    {f.in_cfg ? t("models.inCfg") : settings.lang === "zh" ? "未入配置" : "Unconfigured"}
+                    {f.in_cfg ? t("models.inCfg") : zh ? "未入配置" : "Unconfigured"}
                   </Chip>
                   {!f.valid && <Chip tone="orange">v{f.version}</Chip>}
                 </div>
@@ -218,6 +303,15 @@ export const ModelsPage: React.FC = () => {
                 </div>
               </div>
               <div className="row-gap">
+                {f.in_cfg && f.alias && (
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-secondary"
+                    onClick={() => setBootDefault(f.alias!)}
+                  >
+                    {zh ? "设为启动模型" : "Set Boot"}
+                  </button>
+                )}
                 {!f.in_cfg && (
                   <button type="button" className="btn btn-sm btn-primary" onClick={() => addFileToConfig(f)}>
                     {t("models.addCfg")}

@@ -318,15 +318,48 @@ pub fn run_shell_quiet(cmd_line: &str) -> Result<String, String> {
 pub fn kill_pid_tree(pid: u32) {
     #[cfg(windows)]
     {
+        let root = find_basalt_root_pid(pid);
         let mut c = Command::new("taskkill");
-        c.args(["/PID", &pid.to_string(), "/F", "/T"]);
+        c.args(["/PID", &root.to_string(), "/F", "/T"]);
         c.creation_flags(CREATE_NO_WINDOW);
         let _ = c.output();
+        if root != pid {
+            let mut c2 = Command::new("taskkill");
+            c2.args(["/PID", &pid.to_string(), "/F", "/T"]);
+            c2.creation_flags(CREATE_NO_WINDOW);
+            let _ = c2.output();
+        }
     }
     #[cfg(not(windows))]
     {
         let _ = Command::new("kill").args(["-TERM", &pid.to_string()]).output();
     }
+}
+
+#[cfg(windows)]
+fn find_basalt_root_pid(pid: u32) -> u32 {
+    let ps = format!(
+        "$m=@{{}}; Get-CimInstance Win32_Process | ForEach-Object {{ $m[[int]$_.ProcessId]=@($_.ParentProcessId,$_.Name) }}; \
+         $cur={pid}; $root=$cur; \
+         for($i=0;$i -lt 6;$i++){{ \
+           if(-not $m.ContainsKey($cur)){{break}}; \
+           $pp=[int]$m[$cur][0]; \
+           if($pp -le 0 -or -not $m.ContainsKey($pp)){{break}}; \
+           $nm=(''+$m[$pp][1]).ToLower(); \
+           if($nm.StartsWith('basalt') -or $nm.StartsWith('python')){{ $root=$pp; $cur=$pp }} else {{ break }} \
+         }}; Write-Output $root"
+    );
+    let mut c = Command::new("powershell");
+    c.args(["-NoProfile", "-Command", &ps]);
+    c.creation_flags(CREATE_NO_WINDOW);
+    if let Ok(out) = c.output() {
+        if let Ok(p) = String::from_utf8_lossy(&out.stdout).trim().parse::<u32>() {
+            if p > 0 {
+                return p;
+            }
+        }
+    }
+    pid
 }
 
 // ---------------------------------------------------------------- Discovery & Versions
@@ -550,7 +583,7 @@ pub fn probe_engine_dir(dir: &Path, active_dir: &str) -> EngineVersionInfo {
 }
 
 fn extract_engine_version(dir: &Path, folder_name: &str) -> String {
-    for rel in ["VERSION", "version.txt"] {
+    for rel in ["VERSION", "bin/VERSION", "version.txt"] {
         if let Ok(s) = fs::read_to_string(dir.join(rel)) {
             let t = s.trim();
             if !t.is_empty() {
@@ -1055,7 +1088,7 @@ pub fn probe_port_pid(port: u16) -> Option<PortPidInfo> {
             if cols.len() >= 5 && cols[3].eq_ignore_ascii_case("LISTENING") && cols[1].ends_with(&needle) {
                 if let Ok(pid) = cols[4].parse::<u32>() {
                     let name = process_name_for_pid(pid);
-                    let is_engine = name.to_ascii_lowercase().contains("basalt");
+                    let is_engine = is_basalt_engine_pid(pid, &name);
                     return Some(PortPidInfo { port, pid, name, is_engine });
                 }
             }
@@ -1083,6 +1116,30 @@ fn process_name_for_pid(pid: u32) -> String {
         }
     }
     String::new()
+}
+
+#[cfg(windows)]
+fn is_basalt_engine_pid(pid: u32, name: &str) -> bool {
+    let low = name.to_ascii_lowercase();
+    if low.contains("basalt") {
+        return true;
+    }
+    if low.starts_with("python") {
+        let mut c = Command::new("powershell");
+        c.args([
+            "-NoProfile",
+            "-Command",
+            &format!("(Get-CimInstance Win32_Process -Filter 'ProcessId={pid}').CommandLine"),
+        ]);
+        c.creation_flags(CREATE_NO_WINDOW);
+        if let Ok(out) = c.output() {
+            let cmdline = String::from_utf8_lossy(&out.stdout).to_ascii_lowercase();
+            if cmdline.contains("basalt") || cmdline.contains("serve.server") {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 pub fn check_environment(settings: &Settings, hw: Option<&HardwareData>) -> Vec<Value> {
@@ -1227,3 +1284,325 @@ pub fn reveal_in_explorer(path: &str) -> Result<(), String> {
         Ok(())
     }
 }
+
+// ---------------------------------------------------------------- VRAM Pre-Check, Boot Model & Auto-Add
+
+pub fn local_vram_free_mib() -> Option<u64> {
+    let mut cmd = Command::new("nvidia-smi");
+    cmd.args(["--query-gpu=memory.free", "--format=csv,noheader,nounits"]);
+    #[cfg(windows)]
+    cmd.creation_flags(CREATE_NO_WINDOW);
+    let out = cmd.output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let s = String::from_utf8_lossy(&out.stdout);
+    s.lines()
+        .next()
+        .and_then(|l| l.trim().parse::<f64>().ok())
+        .map(|v| v.max(0.0) as u64)
+}
+
+pub fn resolve_cfg_path(settings: &Settings) -> Option<PathBuf> {
+    if !settings.engine_config.trim().is_empty() {
+        let p = PathBuf::from(settings.engine_config.trim());
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    let d = auto_discover_engine();
+    if !d.config.is_empty() {
+        let p = PathBuf::from(d.config);
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    None
+}
+
+pub fn resolve_active_engine_dir(settings: &Settings) -> Option<PathBuf> {
+    if !settings.engine_dir.trim().is_empty() {
+        let p = PathBuf::from(settings.engine_dir.trim());
+        if p.is_dir() {
+            return Some(p);
+        }
+    }
+    let d = auto_discover_engine();
+    if !d.engine_dir.is_empty() {
+        let p = PathBuf::from(d.engine_dir);
+        if p.is_dir() {
+            return Some(p);
+        }
+    }
+    None
+}
+
+pub fn active_engine_version(settings: &Settings) -> String {
+    if let Some(dir) = resolve_active_engine_dir(settings) {
+        let nm = dir
+            .file_name()
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_default();
+        return extract_engine_version(&dir, &nm);
+    }
+    String::new()
+}
+
+pub fn model_vram_precheck(settings: &Settings, model_id: &str) -> Result<(), String> {
+    let Some(cfg_path) = resolve_cfg_path(settings) else {
+        return Ok(());
+    };
+    let Ok(cfg) = read_json_with_comments(&cfg_path) else {
+        return Ok(());
+    };
+    let cfg_dir = cfg_path.parent().unwrap_or_else(|| Path::new("."));
+    let mut model_file: Option<PathBuf> = None;
+    if let Some(arr) = cfg.get("models").and_then(|v| v.as_array()) {
+        for m in arr {
+            let alias = m.get("alias").and_then(|v| v.as_str()).unwrap_or("");
+            if alias.eq_ignore_ascii_case(model_id) {
+                if let Some(rel) = m.get("model").and_then(|v| v.as_str()) {
+                    let p = if Path::new(rel).is_absolute() {
+                        PathBuf::from(rel)
+                    } else {
+                        cfg_dir.join(rel)
+                    };
+                    if p.is_file() {
+                        model_file = Some(p);
+                    }
+                }
+                break;
+            }
+        }
+    }
+    let Some(mf) = model_file else { return Ok(()) };
+    // Check if dense (no experts section) vs MoE — only block dense models that cannot fit VRAM
+    let plan = plan_memory(&mf, 32768, "int8", 0.0, 0.0);
+    let experts_gib = plan.get("experts_gib").and_then(|v| v.as_f64()).unwrap_or(0.0);
+    if experts_gib > 0.5 {
+        // MoE models spill experts to RAM/SSD; let engine plan it
+        return Ok(());
+    }
+    let need_mib = fs::metadata(&mf).map(|m| m.len() / (1024 * 1024)).unwrap_or(0);
+    let Some(free_mib) = local_vram_free_mib() else {
+        return Ok(());
+    };
+    let reserve_mib = cfg
+        .pointer("/engine/vram-reserve-mib")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(1024);
+    let work_mib = 1229u64;
+    let budget = free_mib.saturating_sub(reserve_mib + work_mib);
+    if need_mib > budget {
+        let up = |m: u64| (m + 1023) / 1024;
+        return Err(format!(
+            "VRAM insufficient for {}: model needs ~{} GiB, free VRAM {} GiB (available ~{} GiB after {} GiB reserve + 1 GiB workspace)",
+            model_id,
+            up(need_mib),
+            up(free_mib),
+            up(budget),
+            up(reserve_mib)
+        ));
+    }
+    Ok(())
+}
+
+pub fn set_boot_model(settings: &Settings, model_id: &str) -> Result<String, String> {
+    let cfg_path = resolve_cfg_path(settings)
+        .ok_or_else(|| "basalt_config.json not found".to_string())?;
+    let mut cfg = read_json_with_comments(&cfg_path)?;
+    let arr = cfg
+        .get_mut("models")
+        .and_then(|v| v.as_array_mut())
+        .ok_or_else(|| "No models array in basalt_config.json".to_string())?;
+    let target = model_id.trim().to_ascii_lowercase();
+    let idx = arr.iter().position(|m| {
+        let a = m.get("alias").and_then(|v| v.as_str()).unwrap_or("").to_ascii_lowercase();
+        let f = m.get("model").and_then(|v| v.as_str()).unwrap_or("").to_ascii_lowercase();
+        a == target || f.contains(&target)
+    });
+    let Some(i) = idx else {
+        return Err(format!("Model '{model_id}' not found in basalt_config.json"));
+    };
+    if i > 0 {
+        let item = arr.remove(i);
+        arr.insert(0, item);
+        let bak = PathBuf::from(format!("{}.bak", cfg_path.display()));
+        let _ = fs::copy(&cfg_path, &bak);
+        write_engine_config(&cfg_path, &cfg)?;
+    }
+    Ok(cfg_path.to_string_lossy().to_string())
+}
+
+pub fn auto_add_model_to_config(settings: &Settings, file_path: &Path) -> Result<bool, String> {
+    let Some(cfg_path) = resolve_cfg_path(settings) else {
+        return Ok(false);
+    };
+    let mut cfg = read_json_with_comments(&cfg_path)?;
+    let cfg_dir = cfg_path.parent().unwrap_or_else(|| Path::new("."));
+    let target_key = normalize_path_key(&file_path.to_string_lossy());
+
+    let models = cfg
+        .as_object_mut()
+        .ok_or_else(|| "Invalid config root".to_string())?
+        .entry("models")
+        .or_insert_with(|| json!([]))
+        .as_array_mut()
+        .ok_or_else(|| "models is not an array".to_string())?;
+
+    for m in models.iter() {
+        if let Some(rel) = m.get("model").and_then(|v| v.as_str()) {
+            let abs = if Path::new(rel).is_absolute() {
+                PathBuf::from(rel)
+            } else {
+                cfg_dir.join(rel)
+            };
+            if normalize_path_key(&abs.to_string_lossy()) == target_key {
+                return Ok(true); // already present
+            }
+        }
+    }
+
+    let rel = file_path
+        .strip_prefix(cfg_dir)
+        .map(|p| p.to_string_lossy().replace('\\', "/"))
+        .unwrap_or_else(|_| file_path.to_string_lossy().replace('\\', "/"));
+    let alias = file_path
+        .file_stem()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_else(|| "model".to_string());
+
+    models.push(json!({
+        "alias": alias,
+        "model": rel,
+        "max-running": settings.slots.max(1),
+        "max-context": 131072,
+        "kv": "int8",
+        "vision": "dynamic"
+    }));
+    let bak = PathBuf::from(format!("{}.bak", cfg_path.display()));
+    let _ = fs::copy(&cfg_path, &bak);
+    write_engine_config(&cfg_path, &cfg)?;
+    Ok(true)
+}
+
+pub fn delete_engine_version(path: &str, active_dir: &str) -> Result<(), String> {
+    let p = PathBuf::from(path);
+    if !p.is_dir() {
+        return Err("Directory does not exist".to_string());
+    }
+    if !active_dir.is_empty() && normalize_path_key(path) == normalize_path_key(active_dir) {
+        return Err("Cannot delete currently active engine version; switch to another version first".to_string());
+    }
+    if find_exe_in_dir(&p).is_none() {
+        return Err("Refusing to delete directory that does not contain a Basalt binary".to_string());
+    }
+    fs::remove_dir_all(&p).map_err(|e| format!("Failed to delete {}: {e}", p.display()))
+}
+
+pub fn run_basalt_doctor(settings: &Settings, engine_dir_opt: Option<&str>) -> Result<Value, String> {
+    let dir = engine_dir_opt
+        .filter(|s| !s.trim().is_empty())
+        .map(PathBuf::from)
+        .or_else(|| resolve_active_engine_dir(settings))
+        .ok_or_else(|| "Engine directory not found".to_string())?;
+    let exe = find_exe_in_dir(&dir)
+        .ok_or_else(|| format!("basalt executable not found in {}", dir.display()))?;
+
+    let mut cmd = Command::new(&exe);
+    cmd.arg("doctor").current_dir(&dir);
+    let venv_win = dir.join(".venv/Scripts/python.exe");
+    let venv_unix = dir.join(".venv/bin/python");
+    if venv_win.is_file() {
+        cmd.args(["--python", &venv_win.to_string_lossy()]);
+    } else if venv_unix.is_file() {
+        cmd.args(["--python", &venv_unix.to_string_lossy()]);
+    }
+    #[cfg(windows)]
+    cmd.creation_flags(CREATE_NO_WINDOW);
+
+    let out = cmd.output().map_err(|e| format!("Failed to run doctor: {e}"))?;
+    let stdout = String::from_utf8_lossy(&out.stdout).to_string();
+    let stderr = String::from_utf8_lossy(&out.stderr).to_string();
+    Ok(json!({
+        "ok": out.status.success(),
+        "code": out.status.code().unwrap_or(-1),
+        "output": format!("{stdout}{stderr}").trim().to_string(),
+        "dir": dir.to_string_lossy().to_string(),
+    }))
+}
+
+// ---------------------------------------------------------------- Local Engine Docs Reader
+
+pub fn list_local_docs(settings: &Settings) -> Vec<Value> {
+    let Some(root) = resolve_active_engine_dir(settings) else {
+        return Vec::new();
+    };
+    let docs_root = if root.join("docs").is_dir() {
+        root.join("docs")
+    } else {
+        root.clone()
+    };
+    let mut out = Vec::new();
+    collect_md_files(&docs_root, &docs_root, 0, &mut out);
+    out.sort_by(|a, b| {
+        let pa = a.get("path").and_then(|v| v.as_str()).unwrap_or("");
+        let pb = b.get("path").and_then(|v| v.as_str()).unwrap_or("");
+        let rank = |p: &str| {
+            if p == "models/index.md" || p == "README.md" {
+                0
+            } else if p.starts_with("changelog/") {
+                3
+            } else if p.contains('/') {
+                1
+            } else {
+                2
+            }
+        };
+        rank(pa).cmp(&rank(pb)).then_with(|| pa.cmp(pb))
+    });
+    out
+}
+
+fn collect_md_files(base: &Path, dir: &Path, depth: usize, out: &mut Vec<Value>) {
+    if depth > 4 {
+        return;
+    }
+    let Ok(rd) = fs::read_dir(dir) else { return };
+    for ent in rd.flatten() {
+        let p = ent.path();
+        let nm = ent.file_name().to_string_lossy().to_string();
+        if nm.starts_with('.') || nm == "node_modules" || nm == ".venv" || nm == "bin" {
+            continue;
+        }
+        if p.is_dir() {
+            collect_md_files(base, &p, depth + 1, out);
+        } else if nm.to_ascii_lowercase().ends_with(".md") {
+            let rel = p
+                .strip_prefix(base)
+                .map(|r| r.to_string_lossy().replace('\\', "/"))
+                .unwrap_or(nm);
+            out.push(json!({ "path": rel, "title": rel }));
+        }
+    }
+}
+
+pub fn read_local_doc(settings: &Settings, rel_path: &str) -> Result<String, String> {
+    let root = resolve_active_engine_dir(settings)
+        .ok_or_else(|| "Engine directory not found".to_string())?;
+    let clean = rel_path.trim().trim_start_matches('/').replace('\\', "/");
+    if clean.contains("..") {
+        return Err("Invalid doc path".to_string());
+    }
+    let candidates = [
+        root.join("docs").join(&clean),
+        root.join(&clean),
+    ];
+    for c in candidates {
+        if c.is_file() {
+            return fs::read_to_string(&c).map_err(|e| e.to_string());
+        }
+    }
+    Err(format!("Local document not found: {clean}"))
+}
+

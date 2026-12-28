@@ -1,11 +1,27 @@
 import React from "react";
 import { ExpertHexMap, Sparkline } from "../components/Charts";
-import { Card, Chip, MetricWell } from "../components/Ui";
-import { fmtKt, fmtNum, modelDisplay } from "../lib/format";
+import { Icon } from "../components/Icons";
+import { Card, Chip, MetricWell, SegBar } from "../components/Ui";
+import { fmtGiB, fmtKt, fmtNum, modelDisplay } from "../lib/format";
 import { useApp } from "../lib/store";
+import type { MonitorRequest } from "../lib/types";
 
 export const OverviewPage: React.FC = () => {
-  const { connected, snapshot, lastSnapshot, savings, settings, navigate, t } = useApp();
+  const {
+    connected,
+    localMode,
+    snapshot,
+    lastSnapshot,
+    monitor,
+    savings,
+    settings,
+    engineUpdate,
+    navigate,
+    startEngine,
+    t,
+  } = useApp();
+
+  const zh = settings.lang === "zh";
   const M = snapshot || lastSnapshot;
   const stale = !snapshot && Boolean(lastSnapshot);
   const live = M?.live || {};
@@ -13,19 +29,178 @@ export const OverviewPage: React.FC = () => {
   const eng = M?.engine || {};
   const totals = M?.totals || {};
   const hist = M?.history || {};
+  const models = M?.models || [];
   const em = M?.experts_map || {};
-  const tier = em.tier || [];
-  const routed = em.routed || [];
+  const tier = Array.isArray(em.tier) ? em.tier : [];
+  const routed = Array.isArray(em.routed) ? em.routed : [];
 
-  const vramCnt = tier.filter((x) => x === 0).length;
-  const peerCnt = tier.filter((x) => x === 1).length;
-  const ramCnt = tier.filter((x) => x === 2).length;
-  const hotCnt = routed.filter(Boolean).length;
+  // Mirror main:gui.py `_weights_in()` — never trust config fields after unload
+  const modelStatuses = new Set(models.map((m) => m.status?.value).filter(Boolean));
+  const loadingModel = modelStatuses.has("loading") || modelStatuses.has("starting");
+  const weightsIn = modelStatuses.has("loaded")
+    ? true
+    : loadingModel || modelStatuses.size > 0
+    ? false
+    : ["ready", "reading", "generating"].includes(String(live.state || ""));
+  const serving = Boolean(connected && weightsIn && !loadingModel);
+  const show = serving || stale;
 
-  const activeSlots = live.slots?.active ?? (M?.slots || []).filter((s) => s.is_processing).length;
+  const loadedModelObj = models.find((m) => m.status?.value === "loaded");
+  const loadedModel = loadedModelObj?.id || (show ? eng.model || "" : "");
+
+  // Recent requests (state stream may supply array OR integer count)
+  const reqs: MonitorRequest[] = Array.isArray(M?.requests)
+    ? M.requests
+    : Array.isArray(monitor?.requests)
+    ? monitor.requests
+    : [];
+  const r0 = reqs[0] || null;
+
+  // Decode & Prefill speed with exact real Basalt field names + fallbacks
+  const r0Dec = r0?.decode_tok_s || r0?.timings?.predicted_per_second || 0;
+  const dec = show
+    ? (live.tok_s && live.tok_s > 0 ? live.tok_s : r0Dec > 0 ? r0Dec : null)
+    : null;
+  const bestDec = best.decode?.tok_s ?? best.tok_s ?? null;
+
+  const livePre =
+    (typeof live.prefill_tok_s_mean === "number" && live.prefill_tok_s_mean > 0
+      ? live.prefill_tok_s_mean
+      : typeof live.prefill_tok_s === "number" && live.prefill_tok_s > 0
+      ? live.prefill_tok_s
+      : null);
+
+  let pre: number | null = null;
+  let preApprox = false;
+  if (show) {
+    if (livePre !== null) {
+      pre = livePre;
+      if ((live.prompt_tokens || 0) > 32768 || ((live.prompt_tokens || 0) > 0 && (live.prompt_tokens || 0) < 512)) {
+        preApprox = true;
+      }
+    } else if (r0) {
+      if (r0.timings?.prompt_per_second && r0.timings.prompt_per_second > 0) {
+        pre = r0.timings.prompt_per_second;
+        preApprox = true;
+      } else if (r0.prompt_ms && r0.prompt_ms > 0) {
+        const pTok = r0.usage?.prompt_tokens || r0.usage?.input_tokens || r0.timings?.prompt_n || 0;
+        const reused = r0.reused ?? r0.timings?.cache_n ?? r0.usage?.prompt_tokens_details?.cached_tokens ?? 0;
+        const eff = Math.max(0, pTok - reused);
+        if (eff > 0) {
+          pre = eff / (r0.prompt_ms / 1000);
+          preApprox = true;
+        }
+      }
+    }
+  }
+  const bestPre = best.prefill?.tok_s ?? best.prefill_tok_s ?? null;
+
+  const activeSlots = live.slots?.active ?? eng.running ?? (M?.slots || []).filter((s) => s.is_processing).length;
   const totalSlots = live.slots?.total ?? eng.batch_slots ?? settings.slots;
-  const loadedModel =
-    (M?.models || []).find((m) => m.status?.value === "loaded")?.id || eng.model || "";
+
+  const ctxSlot =
+    eng.context ??
+    eng.max_context ??
+    eng.context_length ??
+    eng.n_ctx ??
+    loadedModelObj?.context_length ??
+    loadedModelObj?.meta?.n_ctx ??
+    null;
+  const ctxCeil = eng.elastic_kv_ceiling ?? null;
+
+  // MoE Expert Placement calculations (identical basis for header & legend)
+  const hasMap = show && tier.length > 0;
+  const resident =
+    serving &&
+    !eng.spill &&
+    (eng.expert_slots ?? 0) > 0 &&
+    (eng.expert_slots ?? 0) >= (eng.expert_total ?? 0);
+
+  let vFrac = 0;
+  let pFrac = 0;
+  let cFrac = 0;
+  let sFrac = 0;
+  let hasRate = false;
+  if (resident) {
+    vFrac = 1;
+    hasRate = true;
+  } else if (serving && r0 && typeof r0.hit_rate === "number") {
+    const p = r0.pcie_share || 0;
+    const s = eng.spill ? r0.ssd_share || 0 : 0;
+    vFrac = r0.hit_rate * (1 - p);
+    pFrac = p;
+    sFrac = s;
+    cFrac = Math.max(0, (1 - r0.hit_rate) * (1 - p) - s);
+    hasRate = true;
+  }
+
+  const totalExperts = em.total || eng.expert_total || tier.length;
+  const eachExpert = tier.length > 0 && totalExperts > 0 ? totalExperts / tier.length : 1;
+  const tierCounts = [0, 0, 0, 0];
+  for (const tv of tier) {
+    if (tv >= 0 && tv <= 3) tierCounts[tv]++;
+  }
+
+  let expertSummaryRight: React.ReactNode = null;
+  if (!show) {
+    expertSummaryRight = (
+      <Chip tone="gray">
+        {connected
+          ? loadingModel
+            ? t("top.loading")
+            : t("top.unloaded")
+          : zh
+          ? "引擎未启动"
+          : "Engine Offline"}
+      </Chip>
+    );
+  } else if (resident) {
+    expertSummaryRight = (
+      <Chip tone="green">
+        {zh
+          ? `全部 ${Number(eng.expert_total || totalExperts).toLocaleString()} 个专家常驻显存`
+          : `All ${Number(eng.expert_total || totalExperts).toLocaleString()} experts resident in VRAM`}
+      </Chip>
+    );
+  } else if (hasMap) {
+    const inVram = Math.round(tierCounts[0] * eachExpert);
+    const inRam = Math.round(tierCounts[2] * eachExpert);
+    const onSsd = Math.round(tierCounts[3] * eachExpert);
+    const spillGib = eng.spill?.bytes ? fmtGiB(eng.spill.bytes) : null;
+    expertSummaryRight = (
+      <span className="tabular" style={{ fontSize: 12.5, fontWeight: 600, color: "var(--text-secondary)" }}>
+        {onSsd > 0 || spillGib
+          ? zh
+            ? `显存 ${inVram.toLocaleString()} · 固态盘 ${onSsd.toLocaleString()}${spillGib ? ` (${spillGib})` : ""}`
+            : `VRAM ${inVram.toLocaleString()} · SSD ${onSsd.toLocaleString()}${spillGib ? ` (${spillGib})` : ""}`
+          : zh
+          ? `显存 ${inVram.toLocaleString()} · 内存 ${inRam.toLocaleString()}`
+          : `VRAM ${inVram.toLocaleString()} · RAM ${inRam.toLocaleString()}`}
+      </span>
+    );
+  } else if (eng.spill) {
+    const onSsd = eng.spill.experts || 0;
+    const totE = eng.expert_total || 0;
+    const inVram = Math.max(0, totE - onSsd);
+    const spillGib = eng.spill.bytes ? fmtGiB(eng.spill.bytes) : "";
+    expertSummaryRight = (
+      <span className="tabular" style={{ fontSize: 12.5, fontWeight: 600, color: "var(--text-secondary)" }}>
+        {zh
+          ? `显存 ${inVram.toLocaleString()} · 固态盘 ${onSsd.toLocaleString()}${spillGib ? ` (${spillGib})` : ""}`
+          : `VRAM ${inVram.toLocaleString()} · SSD ${onSsd.toLocaleString()}${spillGib ? ` (${spillGib})` : ""}`}
+      </span>
+    );
+  } else {
+    expertSummaryRight = <Chip tone="blue">{zh ? "等待首条请求" : "Awaiting request"}</Chip>;
+  }
+
+  const decHist = hist.tok_s || [];
+  const preHist = hist.prefill_tok_s_mean || [];
+  const sparkEmpty = (hasVal: boolean) => {
+    if (!show) return zh ? "未加载模型 · 加载后展示 60 秒速度曲线" : "Load a model to record 60s throughput";
+    if (hasVal) return zh ? "近 60 秒无新采样 · 当前速率见右上" : "Idle over last 60s · last rate above";
+    return zh ? "尚无请求 · 发送一条请求后显示速度曲线" : "Waiting for requests to plot throughput";
+  };
 
   return (
     <div className="page-container">
@@ -36,77 +211,242 @@ export const OverviewPage: React.FC = () => {
         </div>
         <div className="row-gap">
           {stale && (
-            <Chip tone="orange">{settings.lang === "zh" ? "显示上一轮运行数据" : "Showing last run"}</Chip>
+            <Chip tone="orange">{zh ? "显示上一轮运行数据" : "Showing last run"}</Chip>
           )}
           {loadedModel && <Chip tone="blue">{modelDisplay(loadedModel)}</Chip>}
         </div>
       </div>
 
+      {engineUpdate?.state === "outdated" && (
+        <div className="update-banner">
+          <div className="row-gap" style={{ gap: 10 }}>
+            <Chip tone="blue">{zh ? "引擎更新" : "Engine Update"}</Chip>
+            <span style={{ fontSize: 13, fontWeight: 600, color: "var(--text-primary)" }}>
+              {zh
+                ? `发现 Basalt 引擎新版本 ${engineUpdate.latest}（当前本机 ${engineUpdate.local || "未检测"}）`
+                : `New Basalt engine ${engineUpdate.latest} available (local ${engineUpdate.local || "none"})`}
+            </span>
+          </div>
+          <button type="button" className="btn btn-sm btn-primary" onClick={() => navigate("eng")}>
+            <Icon name="download" size={13} />
+            {zh ? "前往引擎页更新" : "Update in Engine"}
+          </button>
+        </div>
+      )}
+
       {!connected && !M && (
         <Card>
-          <div className="empty-state">{t("common.offline")}</div>
+          <div className="row-between" style={{ gap: 14, flexWrap: "wrap" }}>
+            <div style={{ fontSize: 13.5, color: "var(--text-secondary)", fontWeight: 500 }}>
+              {t("common.offline")}
+            </div>
+            <div className="row-gap">
+              {localMode && (
+                <button type="button" className="btn btn-sm btn-success" onClick={startEngine}>
+                  <Icon name="play" size={13} />
+                  {t("top.start")}
+                </button>
+              )}
+              <button type="button" className="btn btn-sm btn-secondary" onClick={() => navigate("eng")}>
+                {t("tab.eng")}
+              </button>
+            </div>
+          </div>
         </Card>
       )}
 
+      {/* 1. Live Status Hero Metrics */}
       <Card
-        title={settings.lang === "zh" ? "运行状态" : "Live Status"}
+        title={zh ? "运行状态" : "Live Status"}
+        subtitle={
+          stale
+            ? zh
+              ? "引擎已停止，当前保留上一轮快照供参考"
+              : "Engine stopped — showing last session snapshot"
+            : undefined
+        }
         right={
           <button type="button" className="btn btn-sm btn-ghost" onClick={() => navigate("svc")}>
-            {settings.lang === "zh" ? "查看服务与账单 →" : "Service & Savings →"}
+            {zh ? "查看服务与账单 →" : "Service & Savings →"}
           </button>
         }
       >
         <div className="metric-grid">
           <MetricWell
             label={t("ov.decode")}
-            value={live.tok_s ? `${fmtNum(live.tok_s, 1)} tok/s` : "–"}
-            sub={best.tok_s ? `${t("ov.best")} ${fmtNum(best.tok_s, 1)} tok/s` : "–"}
-            accent="var(--accent-text)"
+            value={dec !== null ? `${fmtNum(dec, 1)} tok/s` : "–"}
+            sub={bestDec ? `${t("ov.best")} ${fmtNum(bestDec, 1)} tok/s` : show ? (zh ? "尚无生成样本" : "No decode yet") : "–"}
+            accent={dec !== null ? "var(--accent-text)" : undefined}
           />
           <MetricWell
             label={t("ov.prefill")}
-            value={live.prefill_tok_s ? `${fmtNum(live.prefill_tok_s, 0)} tok/s` : "–"}
-            sub={best.prefill_tok_s ? `${t("ov.best")} ${fmtNum(best.prefill_tok_s, 0)} tok/s` : "–"}
-            accent="var(--teal-text)"
+            value={pre !== null ? `${preApprox ? "~" : ""}${fmtNum(pre, 0)} tok/s` : "–"}
+            sub={bestPre ? `${t("ov.best")} ${fmtNum(bestPre, 0)} tok/s` : show ? (zh ? "尚无预填样本" : "No prefill yet") : "–"}
+            accent={pre !== null ? "var(--teal-text)" : undefined}
           />
           <MetricWell
-            label={t("ov.activeSlots")}
-            value={`${activeSlots} / ${totalSlots}`}
+            label={t("ov.ctxLen")}
+            value={ctxSlot ? `${fmtKt(ctxSlot)}${totalSlots > 1 ? ` × ${totalSlots}` : ""}` : "–"}
             sub={
-              live.state === "generating"
-                ? t("top.generating")
-                : live.state === "reading"
-                ? t("top.reading")
-                : settings.lang === "zh"
-                ? "空闲待命"
-                : "Idle"
+              ctxCeil && ctxSlot && ctxCeil > ctxSlot
+                ? zh
+                  ? `弹性 KV 上限 ${fmtKt(ctxCeil)}`
+                  : `Elastic KV up to ${fmtKt(ctxCeil)}`
+                : ctxCeil && ctxSlot && serving
+                ? zh
+                  ? "已达弹性 KV 上限"
+                  : "At elastic ceiling"
+                : `${t("ov.activeSlots")} ${activeSlots} / ${totalSlots}`
             }
           />
           <MetricWell
             label={t("ov.todaySave")}
-            value={`¥${fmtNum(savings.today_cost, 2)}`}
-            sub={`${t("ov.reqsToday")} ${savings.today_reqs}`}
-            accent="var(--green-text)"
+            value={savings.today_reqs > 0 ? `¥${fmtNum(savings.today_cost, 2)}` : "–"}
+            sub={
+              savings.today_reqs > 0
+                ? `${t("ov.reqsToday")} ${savings.today_reqs}`
+                : zh
+                ? "今日暂无请求"
+                : "No requests today"
+            }
+            accent={savings.today_reqs > 0 ? "var(--green-text)" : undefined}
           />
         </div>
       </Card>
 
+      {/* 2. MoE Expert Placement — ALWAYS VISIBLE before & after running engine */}
+      <Card
+        title={t("ov.expertsTitle")}
+        subtitle={
+          stale
+            ? `${t("ov.expertsSub")} · ${zh ? "上一轮快照" : "Last run"}`
+            : t("ov.expertsSub")
+        }
+        right={expertSummaryRight}
+      >
+        {hasMap ? (
+          <ExpertHexMap
+            tier={tier}
+            routed={routed}
+            totalExperts={totalExperts}
+            lang={settings.lang}
+            theme={settings.theme}
+          />
+        ) : hasRate ? (
+          <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+            <SegBar
+              height={11}
+              segments={[
+                { frac: vFrac, color: "var(--green-bright)" },
+                { frac: pFrac, color: "var(--accent)" },
+                { frac: cFrac, color: "var(--orange-bright)" },
+                { frac: sFrac, color: "var(--red-bright)" },
+              ]}
+            />
+            <div className="legend-row">
+              <span>
+                <span className="legend-dot" style={{ background: "var(--green-bright)" }} />
+                {t("ov.tier.vram")} {Math.round(vFrac * 100)}%
+              </span>
+              <span>
+                <span className="legend-dot" style={{ background: "var(--accent)" }} />
+                {t("ov.tier.peer")} {Math.round(pFrac * 100)}%
+              </span>
+              <span>
+                <span className="legend-dot" style={{ background: "var(--orange-bright)" }} />
+                {t("ov.tier.ram")} {Math.round(cFrac * 100)}%
+              </span>
+              <span>
+                <span className="legend-dot" style={{ background: "var(--red-bright)" }} />
+                {zh ? "固态盘" : "SSD"} {Math.round(sFrac * 100)}%
+              </span>
+            </div>
+          </div>
+        ) : (
+          <div
+            className="row-between"
+            style={{
+              padding: "14px 16px",
+              borderRadius: 10,
+              background: "var(--bg-subtle)",
+              border: "1px solid var(--border-hairline)",
+              gap: 14,
+              flexWrap: "wrap",
+            }}
+          >
+            <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+              <div style={{ fontSize: 13.5, fontWeight: 600, color: "var(--text-primary)" }}>
+                {!connected
+                  ? zh
+                    ? "引擎未启动，暂无可展示的 MoE 专家分层数据"
+                    : "Engine offline — no MoE expert placement data yet"
+                  : !serving
+                  ? zh
+                    ? "未加载模型，加载后将展示各层专家驻留分布"
+                    : "No model loaded — load a model to inspect expert placement"
+                  : zh
+                  ? "模型已就绪，发送一条请求后展示实时专家分布"
+                  : "Model ready — send a request to display live expert placement"}
+              </div>
+              <div className="legend-row" style={{ fontSize: 12 }}>
+                <span>
+                  <span className="legend-dot" style={{ background: "var(--green-bright)" }} />
+                  {t("ov.tier.vram")}
+                </span>
+                <span>
+                  <span className="legend-dot" style={{ background: "var(--accent)" }} />
+                  {t("ov.tier.peer")}
+                </span>
+                <span>
+                  <span className="legend-dot" style={{ background: "var(--orange-bright)" }} />
+                  {t("ov.tier.ram")}
+                </span>
+                <span>
+                  <span className="legend-dot" style={{ background: "var(--red-bright)" }} />
+                  {zh ? "固态盘" : "SSD"}
+                </span>
+              </div>
+            </div>
+            <div className="row-gap">
+              {!connected && localMode ? (
+                <button type="button" className="btn btn-sm btn-primary" onClick={startEngine}>
+                  <Icon name="play" size={13} />
+                  {t("top.start")}
+                </button>
+              ) : !serving ? (
+                <button type="button" className="btn btn-sm btn-secondary" onClick={() => navigate("models")}>
+                  {zh ? "前往模型页加载 →" : "Go to Models →"}
+                </button>
+              ) : (
+                <button type="button" className="btn btn-sm btn-secondary" onClick={() => navigate("chat")}>
+                  {zh ? "前往对话页测试 →" : "Open Chat →"}
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+      </Card>
+
+      {/* 3. Throughput Trends & Session Totals */}
       <div className="grid-2">
-        <Card title={t("ov.trendTitle")} subtitle={t("ov.trendSub")}>
+        <Card
+          title={t("ov.trendTitle")}
+          subtitle={stale ? `${t("ov.trendSub")} · ${zh ? "上一轮" : "Last run"}` : t("ov.trendSub")}
+        >
           <div className="chart-box">
             <div className="row-between">
               <span style={{ fontSize: 12.5, fontWeight: 650, color: "var(--text-secondary)" }}>
                 {t("ov.decode")}
               </span>
               <span className="tabular" style={{ fontSize: 12.5, fontWeight: 700, color: "var(--accent-text)" }}>
-                {live.tok_s ? `${fmtNum(live.tok_s, 1)} tok/s` : "–"}
+                {dec !== null ? `${fmtNum(dec, 1)} tok/s` : "–"}
               </span>
             </div>
             <Sparkline
-              data={hist.tok_s || []}
+              data={show ? decHist : []}
               color="var(--accent)"
-              height={78}
-              emptyText={settings.lang === "zh" ? "等待采样数据…" : "Waiting for samples…"}
+              height={76}
+              emptyText={sparkEmpty(dec !== null)}
             />
 
             <div className="row-between" style={{ marginTop: 8 }}>
@@ -114,20 +454,37 @@ export const OverviewPage: React.FC = () => {
                 {t("ov.prefill")}
               </span>
               <span className="tabular" style={{ fontSize: 12.5, fontWeight: 700, color: "var(--teal-text)" }}>
-                {live.prefill_tok_s ? `${fmtNum(live.prefill_tok_s, 0)} tok/s` : "–"}
+                {pre !== null ? `${preApprox ? "~" : ""}${fmtNum(pre, 0)} tok/s` : "–"}
               </span>
             </div>
             <Sparkline
-              data={hist.prefill_tok_s_mean || []}
+              data={show ? preHist : []}
               color="var(--teal)"
-              height={78}
-              emptyText={settings.lang === "zh" ? "等待采样数据…" : "Waiting for samples…"}
+              height={76}
+              emptyText={sparkEmpty(pre !== null)}
             />
           </div>
         </Card>
 
         <Card title={t("ov.totalsTitle")}>
           <div className="kv-list">
+            <div className="kv-row">
+              <span className="kv-k">{t("ov.activeSlots")}</span>
+              <span className="kv-v tabular">
+                {activeSlots} / {totalSlots} ·{" "}
+                {live.state === "generating"
+                  ? t("top.generating")
+                  : live.state === "reading"
+                  ? t("top.reading")
+                  : serving
+                  ? zh
+                    ? "空闲待命"
+                    : "Idle"
+                  : zh
+                  ? "未服务"
+                  : "Inactive"}
+              </span>
+            </div>
             <div className="kv-row">
               <span className="kv-k">{t("ov.totalReqs")}</span>
               <span className="kv-v tabular">{totals.requests ?? 0}</span>
@@ -141,54 +498,14 @@ export const OverviewPage: React.FC = () => {
               <span className="kv-v tabular">{fmtKt(totals.generated_tokens ?? 0)}</span>
             </div>
             <div className="kv-row">
-              <span className="kv-k">{t("ov.ctxLen")}</span>
-              <span className="kv-v tabular">
-                {eng.context_length || eng.n_ctx
-                  ? `${Number(eng.context_length || eng.n_ctx).toLocaleString()} tok`
-                  : "–"}
-              </span>
-            </div>
-            <div className="kv-row">
-              <span className="kv-k">{settings.lang === "zh" ? "近 7 日累计节省" : "7-Day API Savings"}</span>
+              <span className="kv-k">{zh ? "近 7 日累计节省" : "7-Day API Savings"}</span>
               <span className="kv-v tabular" style={{ color: "var(--green-text)" }}>
-                ¥{fmtNum(savings.week_cost, 2)} ({savings.week_reqs}{" "}
-                {settings.lang === "zh" ? "次请求" : "reqs"})
+                ¥{fmtNum(savings.week_cost, 2)} ({savings.week_reqs} {zh ? "次请求" : "reqs"})
               </span>
             </div>
           </div>
         </Card>
       </div>
-
-      {tier.length > 0 && (
-        <Card
-          title={t("ov.expertsTitle")}
-          subtitle={t("ov.expertsSub")}
-          right={
-            <div className="legend-row">
-              <span>
-                <span className="legend-dot" style={{ background: "var(--green-bright)" }} />
-                {t("ov.tier.vram")} {vramCnt}
-              </span>
-              {peerCnt > 0 && (
-                <span>
-                  <span className="legend-dot" style={{ background: "var(--accent)" }} />
-                  {t("ov.tier.peer")} {peerCnt}
-                </span>
-              )}
-              <span>
-                <span className="legend-dot" style={{ background: "var(--orange-bright)" }} />
-                {t("ov.tier.ram")} {ramCnt}
-              </span>
-              <span>
-                <span className="legend-dot" style={{ background: "var(--text-primary)" }} />
-                {t("ov.tier.hot")} {hotCnt}
-              </span>
-            </div>
-          }
-        >
-          <ExpertHexMap tier={tier} routed={routed} />
-        </Card>
-      )}
     </div>
   );
 };

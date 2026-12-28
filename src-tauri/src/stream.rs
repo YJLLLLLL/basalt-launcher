@@ -68,7 +68,7 @@ pub fn spawn_background_workers(
         });
     }
 
-    // 2. Engine SSE State Stream (/api/state/stream)
+    // 2. Engine SSE State Stream (/api/state/stream) with guaranteed trailing-edge flush
     {
         let app_c = app.clone();
         let mut rx = settings_rx.clone();
@@ -97,58 +97,63 @@ pub fn spawn_background_workers(
                     Ok(resp) if resp.status().is_success() => {
                         set_connected(&app_c, &tel, true);
                         let mut stream = resp.bytes_stream();
-                        let mut buf = String::new();
+                        let mut buf: Vec<u8> = Vec::new();
                         let mut last_emit = Instant::now() - Duration::from_secs(1);
                         let mut pending: Option<Value> = None;
 
                         loop {
-                            let next_item = tokio::select! {
-                                item = stream.next() => item,
+                            let flush_delay = if pending.is_some() {
+                                let elapsed = last_emit.elapsed();
+                                if elapsed >= Duration::from_millis(220) {
+                                    Duration::from_millis(1)
+                                } else {
+                                    Duration::from_millis(220) - elapsed
+                                }
+                            } else {
+                                Duration::from_secs(3600)
+                            };
+
+                            tokio::select! {
+                                item = stream.next() => {
+                                    match item {
+                                        Some(Ok(bytes)) => {
+                                            buf.extend_from_slice(&bytes);
+                                            while let Some(pos) = buf.iter().position(|&b| b == b'\n') {
+                                                let raw_line: Vec<u8> = buf.drain(..=pos).collect();
+                                                let line = String::from_utf8_lossy(&raw_line).trim().to_string();
+                                                if let Some(rest) = line.strip_prefix("data:") {
+                                                    if let Ok(val) = serde_json::from_str::<Value>(rest.trim()) {
+                                                        if has_loaded_model(&val) {
+                                                            eng.mark_ready();
+                                                        }
+                                                        pending = Some(val);
+                                                    }
+                                                }
+                                            }
+                                            if pending.is_some() && last_emit.elapsed() >= Duration::from_millis(220) {
+                                                if let Some(val) = pending.take() {
+                                                    emit_state(&app_c, &tel, val);
+                                                    last_emit = Instant::now();
+                                                }
+                                            }
+                                        }
+                                        Some(Err(_)) | None => {
+                                            if let Some(val) = pending.take() {
+                                                emit_state(&app_c, &tel, val);
+                                            }
+                                            break;
+                                        }
+                                    }
+                                }
+                                _ = tokio::time::sleep(flush_delay), if pending.is_some() => {
+                                    if let Some(val) = pending.take() {
+                                        emit_state(&app_c, &tel, val);
+                                        last_emit = Instant::now();
+                                    }
+                                }
                                 _ = rx.changed() => {
                                     break;
                                 }
-                            };
-                            match next_item {
-                                Some(Ok(bytes)) => {
-                                    buf.push_str(&String::from_utf8_lossy(&bytes));
-                                    while let Some(pos) = buf.find('\n') {
-                                        let line = buf[..pos].trim().to_string();
-                                        buf.drain(..=pos);
-                                        if let Some(rest) = line.strip_prefix("data:") {
-                                            if let Ok(val) = serde_json::from_str::<Value>(rest.trim()) {
-                                                // Detect loaded model -> mark launcher-started engine ready
-                                                if val
-                                                    .get("models")
-                                                    .and_then(|m| m.as_array())
-                                                    .map(|arr| {
-                                                        arr.iter().any(|x| {
-                                                            x.pointer("/status/value").and_then(|s| s.as_str()) == Some("loaded")
-                                                        })
-                                                    })
-                                                    .unwrap_or(false)
-                                                {
-                                                    eng.mark_ready();
-                                                }
-                                                pending = Some(val);
-                                            }
-                                        }
-                                    }
-                                    if let Some(val) = pending.take() {
-                                        if last_emit.elapsed().as_millis() >= 250 {
-                                            {
-                                                let mut g = tel.state_snapshot.lock().unwrap_or_else(|e| e.into_inner());
-                                                *g = Some(val.clone());
-                                            }
-                                            let _ = app_c.emit("engine-state", &val);
-                                            last_emit = Instant::now();
-                                        } else {
-                                            // Keep latest snapshot in cache
-                                            let mut g = tel.state_snapshot.lock().unwrap_or_else(|e| e.into_inner());
-                                            *g = Some(val);
-                                        }
-                                    }
-                                }
-                                Some(Err(_)) | None => break,
                             }
                         }
                         set_connected(&app_c, &tel, false);
@@ -159,7 +164,7 @@ pub fn spawn_background_workers(
                 }
 
                 tokio::select! {
-                    _ = tokio::time::sleep(Duration::from_millis(1800)) => {}
+                    _ = tokio::time::sleep(Duration::from_millis(1500)) => {}
                     _ = rx.changed() => {}
                 }
             }
@@ -204,7 +209,7 @@ pub fn spawn_background_workers(
                 if let Ok(resp) = resp_res {
                     if resp.status().is_success() {
                         let mut stream = resp.bytes_stream();
-                        let mut buf = String::new();
+                        let mut buf: Vec<u8> = Vec::new();
                         loop {
                             let item = tokio::select! {
                                 i = stream.next() => i,
@@ -217,10 +222,10 @@ pub fn spawn_background_workers(
                             };
                             match item {
                                 Some(Ok(bytes)) => {
-                                    buf.push_str(&String::from_utf8_lossy(&bytes));
-                                    while let Some(pos) = buf.find('\n') {
-                                        let line = buf[..pos].trim().to_string();
-                                        buf.drain(..=pos);
+                                    buf.extend_from_slice(&bytes);
+                                    while let Some(pos) = buf.iter().position(|&b| b == b'\n') {
+                                        let raw_line: Vec<u8> = buf.drain(..=pos).collect();
+                                        let line = String::from_utf8_lossy(&raw_line).trim().to_string();
                                         if let Some(rest) = line.strip_prefix("data:") {
                                             if let Ok(d) = serde_json::from_str::<Value>(rest.trim()) {
                                                 let next_inst = d
@@ -274,21 +279,28 @@ pub fn spawn_background_workers(
         let tel = telemetry;
         let eng = engine;
         tauri::async_runtime::spawn(async move {
-            let client = build_direct_client(4);
+            let client = build_direct_client(3);
             let mut props_fetched_for = String::new();
 
             loop {
                 let cfg = rx.borrow_and_update().clone();
                 let connected = *tel.connected.lock().unwrap_or_else(|e| e.into_inner());
                 let proc_state = eng.snapshot();
-                let should_poll = connected
+
+                // Always probe /health lightly if connected or starting, and periodically even if offline
+                let should_poll_full = connected
                     || matches!(proc_state.state.as_str(), "starting" | "running" | "ready");
 
-                if should_poll {
-                    let st = upstream_request_json(&client, &cfg.upstream, &cfg.api_key, Method::GET, "/v1/status", None)
+                let hl = if should_poll_full {
+                    upstream_request_json(&client, &cfg.upstream, &cfg.api_key, Method::GET, "/health", None)
                         .await
-                        .ok();
-                    let hl = upstream_request_json(&client, &cfg.upstream, &cfg.api_key, Method::GET, "/health", None)
+                        .ok()
+                } else {
+                    None
+                };
+
+                if should_poll_full || hl.is_some() {
+                    let st = upstream_request_json(&client, &cfg.upstream, &cfg.api_key, Method::GET, "/v1/status", None)
                         .await
                         .ok();
                     let mon = upstream_request_json(&client, &cfg.upstream, &cfg.api_key, Method::GET, "/api/monitor", None)
@@ -296,7 +308,7 @@ pub fn spawn_background_workers(
                         .ok();
 
                     let mut props_out = None;
-                    if props_fetched_for != cfg.upstream {
+                    if props_fetched_for != cfg.upstream && (st.is_some() || hl.is_some()) {
                         if let Ok(p) = upstream_request_json(&client, &cfg.upstream, &cfg.api_key, Method::GET, "/props", None).await {
                             props_fetched_for = cfg.upstream.clone();
                             props_out = Some(p);
@@ -364,6 +376,24 @@ pub fn spawn_background_workers(
             }
         });
     }
+}
+
+fn has_loaded_model(val: &Value) -> bool {
+    val.get("models")
+        .and_then(|m| m.as_array())
+        .map(|arr| {
+            arr.iter()
+                .any(|x| x.pointer("/status/value").and_then(|s| s.as_str()) == Some("loaded"))
+        })
+        .unwrap_or(false)
+}
+
+fn emit_state(app: &AppHandle, tel: &SharedTelemetry, val: Value) {
+    {
+        let mut g = tel.state_snapshot.lock().unwrap_or_else(|e| e.into_inner());
+        *g = Some(val.clone());
+    }
+    let _ = app.emit("engine-state", &val);
 }
 
 fn set_connected(app: &AppHandle, tel: &SharedTelemetry, on: bool) {

@@ -162,7 +162,7 @@ pub async fn run_chat_stream(
     }
 
     let mut stream = resp.bytes_stream();
-    let mut buf = String::new();
+    let mut buf: Vec<u8> = Vec::new();
 
     while let Some(item) = stream.next().await {
         if abort_flag.load(Ordering::SeqCst) {
@@ -182,11 +182,11 @@ pub async fn run_chat_stream(
                 return;
             }
         };
-        buf.push_str(&String::from_utf8_lossy(&chunk));
+        buf.extend_from_slice(&chunk);
 
-        while let Some(pos) = buf.find('\n') {
-            let line = buf[..pos].trim().to_string();
-            buf.drain(..=pos);
+        while let Some(pos) = buf.iter().position(|&b| b == b'\n') {
+            let raw_line: Vec<u8> = buf.drain(..=pos).collect();
+            let line = String::from_utf8_lossy(&raw_line).trim().to_string();
 
             if !line.starts_with("data:") {
                 continue;

@@ -12,7 +12,9 @@ export const Topbar: React.FC = () => {
     engineProc,
     snapshot,
     launcherUpdate,
+    engineUpdate,
     t,
+    navigate,
     setConnectModalOpen,
     setUpdateModalOpen,
     startEngine,
@@ -24,6 +26,11 @@ export const Topbar: React.FC = () => {
   const loading = models.find((m) => m.status?.value === "loading" || m.status?.value === "starting");
   const liveState = snapshot?.live?.state || "idle";
   const busy = liveState === "reading" || liveState === "generating";
+  const weightsIn = loaded
+    ? true
+    : loading || models.length > 0
+    ? false
+    : ["ready", "reading", "generating"].includes(liveState);
 
   let dotTone: "on" | "warn" | "err" | "gray" = "err";
   let statusLine = t("top.unreachable");
@@ -31,23 +38,25 @@ export const Topbar: React.FC = () => {
   if (engineProc.state === "stopping") {
     dotTone = "warn";
     statusLine = t("top.stopping");
-  } else if ((engineProc.state === "starting" || engineProc.state === "running") && !loaded) {
+  } else if ((engineProc.state === "starting" || engineProc.state === "running") && !weightsIn) {
     dotTone = "warn";
     const sec = engineProc.started_at ? Math.max(0, Math.floor(Date.now() / 1000 - engineProc.started_at)) : 0;
     statusLine = `${t("top.starting")} · ${sec}s`;
   } else if (connected && snapshot) {
     const name = modelDisplay(loaded?.id || snapshot.engine?.model) || (settings.lang === "zh" ? "无模型" : "No model");
     const ctx =
-      snapshot.engine?.context_length ||
-      snapshot.engine?.n_ctx ||
-      loaded?.context_length ||
+      snapshot.engine?.context ??
+      snapshot.engine?.max_context ??
+      snapshot.engine?.context_length ??
+      snapshot.engine?.n_ctx ??
+      loaded?.context_length ??
       loaded?.meta?.n_ctx;
     const ctxStr = ctx ? ` · ctx ${Number(ctx).toLocaleString()}` : "";
 
     if (loading) {
       dotTone = "warn";
       statusLine = `${t("top.loading")} · ${name}`;
-    } else if (loaded) {
+    } else if (weightsIn) {
       dotTone = busy ? "warn" : "on";
       const phase =
         liveState === "reading"
@@ -67,7 +76,8 @@ export const Topbar: React.FC = () => {
 
   const engineRunning =
     engineProc.state === "starting" || engineProc.state === "running" || engineProc.state === "ready" || connected;
-  const hasUpdate = launcherUpdate?.state === "outdated";
+  const hasLauncherUpdate = launcherUpdate?.state === "outdated";
+  const hasEngineUpdate = engineUpdate?.state === "outdated";
 
   return (
     <header className="topbar">
@@ -90,7 +100,24 @@ export const Topbar: React.FC = () => {
       </div>
 
       <div className="topbar-actions">
-        {hasUpdate && (
+        {hasEngineUpdate && (
+          <button
+            type="button"
+            id="btn-top-engine-update"
+            className="btn btn-sm btn-secondary"
+            onClick={() => navigate("eng")}
+            title={
+              settings.lang === "zh"
+                ? `发现 Basalt 引擎新版本 ${engineUpdate?.latest}`
+                : `Basalt Engine ${engineUpdate?.latest} available`
+            }
+          >
+            <Icon name="download" size={14} />
+            {settings.lang === "zh" ? `引擎 ${engineUpdate?.latest}` : `Engine ${engineUpdate?.latest}`}
+          </button>
+        )}
+
+        {hasLauncherUpdate && (
           <button
             type="button"
             id="btn-top-update"

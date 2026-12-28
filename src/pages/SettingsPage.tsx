@@ -159,9 +159,10 @@ export const SettingsPage: React.FC = () => {
             <div className="setting-name">{settings.lang === "zh" ? "连上引擎后自动加载模型" : "Auto-Load Model"}</div>
             <div className="setting-desc">{settings.lang === "zh" ? "留空表示不自动加载" : "Leave empty to disable"}</div>
           </div>
-          <div className="row-gap" style={{ width: 280 }}>
+          <div className="row-gap" style={{ width: 290, flexWrap: "nowrap" }}>
             <input
               className="input mono"
+              style={{ flex: 1, minWidth: 0 }}
               value={autoModel}
               onChange={(e) => setAutoModel(e.target.value)}
               placeholder="qwen3-235b"
