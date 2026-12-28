@@ -93,13 +93,27 @@ export const SettingsPage: React.FC = () => {
           <div className="setting-info">
             <div className="setting-name">{settings.lang === "zh" ? "文字与界面缩放" : "UI Scale"}</div>
             <div className="setting-desc">
-              {settings.lang === "zh" ? "高分屏下觉得文字偏小时可在此微调" : "Adjust base text and layout density"}
+              {settings.lang === "zh"
+                ? `高分屏下觉得文字偏小时可在此微调（当前 ${Math.round((settings.ui_scale || 1) * 100)}%）`
+                : `Adjust native window zoom (${Math.round((settings.ui_scale || 1) * 100)}%)`}
             </div>
           </div>
           <Segmented
             small
-            value={String(settings.ui_scale) as "0.9" | "1" | "1.1" | "1.25"}
-            onChange={(v) => patchSettings({ ui_scale: Number(v) })}
+            value={
+              (["0.9", "1", "1.1", "1.25"].includes(String(Number((settings.ui_scale || 1).toFixed(2))))
+                ? String(Number((settings.ui_scale || 1).toFixed(2)))
+                : "1") as "0.9" | "1" | "1.1" | "1.25"
+            }
+            onChange={async (v) => {
+              const next = Number(v);
+              await patchSettings({ ui_scale: next });
+              toast(
+                settings.lang === "zh"
+                  ? `界面缩放已切换为 ${Math.round(next * 100)}%`
+                  : `UI scale set to ${Math.round(next * 100)}%`
+              );
+            }}
             options={[
               { key: "0.9", label: "90%" },
               { key: "1", label: "100%" },

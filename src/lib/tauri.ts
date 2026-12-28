@@ -283,8 +283,8 @@ export async function invokeCmd<T>(cmd: string, args?: Record<string, unknown>):
     return tauriInvoke<T>(cmd, args);
   }
   if (cmd === "get_bootstrap") {
-    const offline = typeof window !== "undefined" && window.location.search.includes("offline=1");
-    if (offline) {
+    const search = typeof window !== "undefined" ? window.location.search : "";
+    if (search.includes("offline=1")) {
       return {
         ...MOCK_BOOTSTRAP,
         connected: false,
@@ -292,7 +292,26 @@ export async function invokeCmd<T>(cmd: string, args?: Record<string, unknown>):
         engine_proc: { ...MOCK_BOOTSTRAP.engine_proc, state: "idle", pid: null },
       } as unknown as T;
     }
+    if (search.includes("ssd96=1") && MOCK_BOOTSTRAP.state_snapshot) {
+      const tier96 = Array.from({ length: 576 }, (_, i) =>
+        i === 7 || i === 35 || i === 37 ? 0 : i % 26 === 2 ? 2 : 3
+      );
+      return {
+        ...MOCK_BOOTSTRAP,
+        state_snapshot: {
+          ...MOCK_BOOTSTRAP.state_snapshot,
+          experts_map: {
+            total: 10240,
+            tier: tier96,
+            routed: Array.from({ length: 576 }, () => false),
+          },
+        },
+      } as unknown as T;
+    }
     return MOCK_BOOTSTRAP as unknown as T;
+  }
+  if (cmd === "set_ui_zoom") {
+    return null as unknown as T;
   }
   if (cmd === "update_settings") {
     Object.assign(MOCK_SETTINGS, (args?.patch as Record<string, unknown>) || {});

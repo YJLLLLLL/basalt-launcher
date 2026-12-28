@@ -130,9 +130,21 @@ fn get_bootstrap(state: State<'_, AppState>) -> Value {
     })
 }
 
+fn apply_window_zoom(app: &AppHandle, scale: f64) {
+    let clamped = if scale.is_finite() {
+        scale.clamp(0.75, 2.5)
+    } else {
+        1.0
+    };
+    if let Some(win) = app.get_webview_window("main") {
+        let _ = win.set_zoom(clamped);
+    }
+}
+
 #[tauri::command]
-fn update_settings(patch: Value, state: State<'_, AppState>) -> Result<Value, String> {
+fn update_settings(patch: Value, app: AppHandle, state: State<'_, AppState>) -> Result<Value, String> {
     let mut cur = state.get_settings();
+    let prev_scale = cur.ui_scale;
     let mut cur_val = serde_json::to_value(&cur).map_err(|e| e.to_string())?;
     if let (Some(dst), Some(src)) = (cur_val.as_object_mut(), patch.as_object()) {
         for (k, v) in src {
@@ -147,10 +159,18 @@ fn update_settings(patch: Value, state: State<'_, AppState>) -> Result<Value, St
         *g = cur.clone();
     }
     let _ = state.settings_tx.send(cur.clone());
+    if (cur.ui_scale - prev_scale).abs() > 0.001 || patch.get("ui_scale").is_some() {
+        apply_window_zoom(&app, cur.ui_scale);
+    }
     Ok(json!({
         "settings": cur,
         "local_mode": cur.is_local_mode(),
     }))
+}
+
+#[tauri::command]
+fn set_ui_zoom(scale: f64, app: AppHandle) {
+    apply_window_zoom(&app, scale);
 }
 
 #[tauri::command]
@@ -916,6 +936,11 @@ pub fn run() {
             }
             let _ = tray.build(app);
 
+            let init_scale = app.state::<AppState>().get_settings().ui_scale;
+            if (init_scale - 1.0).abs() > 0.001 {
+                apply_window_zoom(app.handle(), init_scale);
+            }
+
             spawn_background_workers(app.handle().clone(), settings_rx, telemetry, engine_mgr);
             Ok(())
         })
@@ -945,6 +970,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             get_bootstrap,
             update_settings,
+            set_ui_zoom,
             toggle_autostart,
             perform_window_close,
             api_get,

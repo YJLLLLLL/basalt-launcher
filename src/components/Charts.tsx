@@ -184,11 +184,14 @@ interface TierPalette {
   fillA: string;
   fillB: string;
   stroke: string;
+  facet: string;
   ridge: string;
-  swatch: string;
+  caustic: string;
+  shadow: string;
+  swatchFill: string;
+  swatchStroke: string;
   text: string;
   bar: string;
-  glow: string;
 }
 
 const TIER_INFO = [
@@ -200,95 +203,119 @@ const TIER_INFO = [
 
 const TIER_PALETTES: Record<"light" | "dark", readonly TierPalette[]> = {
   light: [
-    // 0: VRAM — Precision Emerald Silicon
+    // 0: VRAM — Translucent Emerald Crystal Glass
     {
-      fillA: "#10B981",
-      fillB: "#059669",
-      stroke: "#047857",
-      ridge: "rgba(255, 255, 255, 0.52)",
-      swatch: "#0DA872",
+      fillA: "rgba(16, 196, 134, 0.88)",
+      fillB: "rgba(5, 146, 102, 0.94)",
+      stroke: "rgba(4, 120, 87, 0.56)",
+      facet: "rgba(255, 255, 255, 0.30)",
+      ridge: "rgba(255, 255, 255, 0.88)",
+      caustic: "rgba(110, 245, 198, 0.65)",
+      shadow: "rgba(5, 150, 105, 0.22)",
+      swatchFill: "#10B981",
+      swatchStroke: "#047857",
       text: "#047857",
-      bar: "linear-gradient(90deg, #059669, #10B981)",
-      glow: "rgba(16, 185, 129, 0.38)",
+      bar: "linear-gradient(90deg, #059669, #10C486)",
     },
-    // 1: Peer — Precision Cobalt
+    // 1: Peer — Translucent Sapphire Crystal Glass
     {
-      fillA: "#2589FF",
-      fillB: "#0066DB",
-      stroke: "#0052B5",
-      ridge: "rgba(255, 255, 255, 0.50)",
-      swatch: "#0A76F2",
+      fillA: "rgba(46, 148, 255, 0.88)",
+      fillB: "rgba(0, 102, 224, 0.94)",
+      stroke: "rgba(0, 82, 181, 0.54)",
+      facet: "rgba(255, 255, 255, 0.30)",
+      ridge: "rgba(255, 255, 255, 0.88)",
+      caustic: "rgba(147, 210, 255, 0.65)",
+      shadow: "rgba(0, 102, 224, 0.22)",
+      swatchFill: "#1E88F5",
+      swatchStroke: "#0052B5",
       text: "#0052B5",
       bar: "linear-gradient(90deg, #0066DB, #3898FF)",
-      glow: "rgba(37, 137, 255, 0.36)",
     },
-    // 2: RAM — Warm Precision Amber
+    // 2: RAM — Translucent Amber Crystal Glass
     {
-      fillA: "#F59E0B",
-      fillB: "#D97706",
-      stroke: "#B45309",
-      ridge: "rgba(255, 255, 255, 0.52)",
-      swatch: "#E58A08",
+      fillA: "rgba(252, 174, 28, 0.90)",
+      fillB: "rgba(217, 114, 6, 0.95)",
+      stroke: "rgba(180, 83, 9, 0.54)",
+      facet: "rgba(255, 255, 255, 0.32)",
+      ridge: "rgba(255, 255, 255, 0.90)",
+      caustic: "rgba(254, 224, 140, 0.68)",
+      shadow: "rgba(217, 119, 6, 0.22)",
+      swatchFill: "#F59E0B",
+      swatchStroke: "#B45309",
       text: "#B45309",
       bar: "linear-gradient(90deg, #D97706, #FBBF24)",
-      glow: "rgba(245, 158, 11, 0.38)",
     },
-    // 3: SSD — Machined Ceramic Slate (clean, architectural, recedes gracefully on Light)
+    // 3: SSD — Clear Frosted Optical Ice-Glass Lens (airy & crystal-sharp even at 96% SSD)
     {
-      fillA: "#D5DDE8",
-      fillB: "#BCC7D8",
-      stroke: "#94A3B8",
-      ridge: "rgba(255, 255, 255, 0.65)",
-      swatch: "#94A3B8",
+      fillA: "rgba(255, 255, 255, 0.88)",
+      fillB: "rgba(222, 234, 248, 0.58)",
+      stroke: "rgba(130, 152, 180, 0.44)",
+      facet: "rgba(255, 255, 255, 0.68)",
+      ridge: "rgba(255, 255, 255, 0.98)",
+      caustic: "rgba(165, 198, 235, 0.52)",
+      shadow: "rgba(30, 58, 95, 0.085)",
+      swatchFill: "rgba(241, 247, 255, 0.95)",
+      swatchStroke: "#8EA4C0",
       text: "#475569",
-      bar: "linear-gradient(90deg, #94A3B8, #B8C4D4)",
-      glow: "rgba(100, 116, 139, 0.25)",
+      bar: "linear-gradient(90deg, #94A8C2, #C5D4E6)",
     },
   ],
   dark: [
-    // 0: VRAM — Luminous Emerald Silicon
+    // 0: VRAM — Backlit Luminous Emerald Glass Prism
     {
-      fillA: "#2EE6A6",
-      fillB: "#0E9F6E",
-      stroke: "#4BF5BA",
-      ridge: "rgba(255, 255, 255, 0.42)",
-      swatch: "#1FD998",
+      fillA: "rgba(52, 238, 172, 0.86)",
+      fillB: "rgba(14, 159, 110, 0.92)",
+      stroke: "rgba(110, 250, 200, 0.72)",
+      facet: "rgba(255, 255, 255, 0.24)",
+      ridge: "rgba(255, 255, 255, 0.72)",
+      caustic: "rgba(94, 245, 195, 0.55)",
+      shadow: "rgba(16, 185, 129, 0.28)",
+      swatchFill: "#1FD998",
+      swatchStroke: "#5CF5C0",
       text: "#34E8AA",
       bar: "linear-gradient(90deg, #0E9F6E, #34E8AA)",
-      glow: "rgba(46, 230, 166, 0.44)",
     },
-    // 1: Peer — Electric Sapphire
+    // 1: Peer — Backlit Sapphire Glass Prism
     {
-      fillA: "#54B8FF",
-      fillB: "#1A7FE8",
-      stroke: "#82CEFF",
-      ridge: "rgba(255, 255, 255, 0.42)",
-      swatch: "#3BA4FA",
+      fillA: "rgba(92, 190, 255, 0.86)",
+      fillB: "rgba(26, 127, 232, 0.92)",
+      stroke: "rgba(138, 210, 255, 0.72)",
+      facet: "rgba(255, 255, 255, 0.24)",
+      ridge: "rgba(255, 255, 255, 0.72)",
+      caustic: "rgba(125, 211, 252, 0.55)",
+      shadow: "rgba(56, 189, 248, 0.26)",
+      swatchFill: "#3BA4FA",
+      swatchStroke: "#82CEFF",
       text: "#66C2FF",
       bar: "linear-gradient(90deg, #1A7FE8, #54B8FF)",
-      glow: "rgba(84, 184, 255, 0.42)",
     },
-    // 2: RAM — Solar Amber
+    // 2: RAM — Backlit Solar Amber Glass Prism
     {
-      fillA: "#FFC145",
-      fillB: "#D97706",
-      stroke: "#FFD580",
-      ridge: "rgba(255, 255, 255, 0.44)",
-      swatch: "#F59E0B",
+      fillA: "rgba(255, 198, 76, 0.88)",
+      fillB: "rgba(217, 119, 6, 0.92)",
+      stroke: "rgba(255, 218, 138, 0.72)",
+      facet: "rgba(255, 255, 255, 0.24)",
+      ridge: "rgba(255, 255, 255, 0.76)",
+      caustic: "rgba(253, 224, 138, 0.55)",
+      shadow: "rgba(245, 158, 11, 0.26)",
+      swatchFill: "#F59E0B",
+      swatchStroke: "#FFD580",
       text: "#FFC145",
       bar: "linear-gradient(90deg, #D97706, #FFC145)",
-      glow: "rgba(255, 193, 69, 0.40)",
     },
-    // 3: SSD — Brushed Titanium Slate
+    // 3: SSD — Smoked Crystal Obsidian Glass Lens
     {
-      fillA: "#324056",
-      fillB: "#202A3A",
-      stroke: "#4A5E7A",
-      ridge: "rgba(255, 255, 255, 0.16)",
-      swatch: "#596F8E",
+      fillA: "rgba(255, 255, 255, 0.095)",
+      fillB: "rgba(148, 175, 212, 0.03)",
+      stroke: "rgba(186, 208, 238, 0.25)",
+      facet: "rgba(255, 255, 255, 0.085)",
+      ridge: "rgba(255, 255, 255, 0.36)",
+      caustic: "rgba(125, 165, 220, 0.22)",
+      shadow: "rgba(0, 0, 0, 0.36)",
+      swatchFill: "rgba(255, 255, 255, 0.14)",
+      swatchStroke: "rgba(186, 208, 238, 0.42)",
       text: "#94A3B8",
       bar: "linear-gradient(90deg, #475569, #64748B)",
-      glow: "rgba(148, 163, 184, 0.28)",
     },
   ],
 };
@@ -322,19 +349,37 @@ function addHexToPath(path: Path2D, cx: number, cy: number, rad: number) {
   path.closePath();
 }
 
+function addUpperGlassFacet(path: Path2D, cx: number, cy: number, rad: number) {
+  // Upper crystalline prism wedge catching studio top-light (upper-left -> top -> upper-right -> optical waist)
+  const c30 = 0.8660254037844386;
+  const inner = rad * 0.92;
+  path.moveTo(cx - inner * c30, cy - inner * 0.42);
+  path.lineTo(cx, cy - inner);
+  path.lineTo(cx + inner * c30, cy - inner * 0.42);
+  path.lineTo(cx + inner * c30 * 0.72, cy + inner * 0.04);
+  path.lineTo(cx - inner * c30 * 0.72, cy - inner * 0.10);
+  path.closePath();
+}
+
 function addTopRidgeToPath(path: Path2D, cx: number, cy: number, rad: number) {
-  // Vertices k=4 (upper-left, 210°), k=5 (top, 270°), k=0 (upper-right, -30°)
   const c30 = 0.8660254037844386;
   path.moveTo(cx - rad * c30, cy - rad * 0.5);
   path.lineTo(cx, cy - rad);
   path.lineTo(cx + rad * c30, cy - rad * 0.5);
 }
 
+function addBottomCausticToPath(path: Path2D, cx: number, cy: number, rad: number) {
+  const c30 = 0.8660254037844386;
+  path.moveTo(cx - rad * c30, cy + rad * 0.5);
+  path.lineTo(cx, cy + rad);
+  path.lineTo(cx + rad * c30, cy + rad * 0.5);
+}
+
 /**
- * Apple Silicon Precision Vector MoE Expert Matrix.
- * Native DPR Path2D vector batching (zero offscreen bitmap resampling blur on Windows 125%/150%/200% DPI),
- * dual Light Ceramic & Dark Obsidian architectural themes, coordinate rulers, hover crosshairs,
- * and interactive tier spotlight filtering.
+ * Apple Liquid Glass Crystal MoE Expert Matrix.
+ * Native DPR Path2D vector batching (zero offscreen bitmap blur across Windows 100%-250% zoom),
+ * translucent crystal-glass SSD lenses & backlit jewel-glass active prisms, coordinate rulers,
+ * hover crosshairs, and interactive tier spotlight filtering.
  */
 export const ExpertHexMap: React.FC<{
   tier: number[];
@@ -392,20 +437,20 @@ export const ExpertHexMap: React.FC<{
       const padT = 22;
       const padB = 14;
       const plotW = Math.max(220, cssW - padL - padR);
-      const targetH = n > 1400 ? 310 : n > 400 ? 255 : 210;
+      const targetH = n > 1400 ? 310 : n > 400 ? 258 : 210;
       const cols = chooseHexCols(n, plotW, targetH);
       const rows = Math.ceil(n / cols);
 
-      const maxR = n <= 96 ? 16.5 : n <= 256 ? 13.5 : 12.2;
+      const maxR = n <= 96 ? 16.5 : n <= 256 ? 13.8 : 12.4;
       const sx = (plotW - 12) / (cols + 0.5);
       const r = Math.max(2.6, Math.min(maxR, sx / Math.sqrt(3)));
       const stepX = r * Math.sqrt(3);
-      const sy = r * 1.54;
+      const sy = r * 1.56;
       const gridW = (cols + 0.5) * stepX;
       const gridH = (rows - 1) * sy + r * 2;
       const cssH = Math.max(152, Math.ceil(padT + gridH + padB + 8));
 
-      // Native DPR up to 3x for razor-sharp Windows 125%/150%/200%/4K rendering
+      // Native DPR up to 3x (dynamically updates on Windows WebView2 SetZoomFactor!)
       const dpr = Math.min(3, window.devicePixelRatio || 1);
       const backingW = Math.round(cssW * dpr);
       const backingH = Math.round(cssH * dpr);
@@ -428,15 +473,55 @@ export const ExpertHexMap: React.FC<{
       const oy = padT + (cssH - padT - padB - gridH) / 2 + r;
       geomRef.current = { cols, rows, r, ox, oy, stepX, sy };
 
-      // 1. Subtle architectural precision backdrop grid + wafer calibration frame
+      // 1. Subtle architectural precision frame + under-glass optical refraction glow
       const frameX0 = ox - stepX / 2 - 7;
       const frameY0 = oy - r - 6;
       const frameX1 = ox + (cols - 0.5) * stepX + stepX / 2 + 7;
       const frameY1 = oy + (rows - 1) * sy + r + 6;
 
-      ctx.strokeStyle = isDark ? "rgba(148, 163, 184, 0.055)" : "rgba(15, 23, 42, 0.045)";
+      // Soft optical light pools behind the glass matrix so crystal cells refract real depth
+      ctx.save();
+      const glowA = ctx.createRadialGradient(
+        frameX0 + (frameX1 - frameX0) * 0.22,
+        frameY0 + (frameY1 - frameY0) * 0.25,
+        8,
+        frameX0 + (frameX1 - frameX0) * 0.22,
+        frameY0 + (frameY1 - frameY0) * 0.25,
+        (frameX1 - frameX0) * 0.48
+      );
+      if (isDark) {
+        glowA.addColorStop(0, "rgba(46, 230, 166, 0.08)");
+        glowA.addColorStop(1, "rgba(46, 230, 166, 0)");
+      } else {
+        glowA.addColorStop(0, "rgba(56, 189, 248, 0.13)");
+        glowA.addColorStop(1, "rgba(56, 189, 248, 0)");
+      }
+      ctx.fillStyle = glowA;
+      ctx.fillRect(frameX0, frameY0, frameX1 - frameX0, frameY1 - frameY0);
+
+      const glowB = ctx.createRadialGradient(
+        frameX0 + (frameX1 - frameX0) * 0.78,
+        frameY0 + (frameY1 - frameY0) * 0.72,
+        8,
+        frameX0 + (frameX1 - frameX0) * 0.78,
+        frameY0 + (frameY1 - frameY0) * 0.72,
+        (frameX1 - frameX0) * 0.45
+      );
+      if (isDark) {
+        glowB.addColorStop(0, "rgba(84, 184, 255, 0.08)");
+        glowB.addColorStop(1, "rgba(84, 184, 255, 0)");
+      } else {
+        glowB.addColorStop(0, "rgba(99, 102, 241, 0.09)");
+        glowB.addColorStop(1, "rgba(99, 102, 241, 0)");
+      }
+      ctx.fillStyle = glowB;
+      ctx.fillRect(frameX0, frameY0, frameX1 - frameX0, frameY1 - frameY0);
+      ctx.restore();
+
+      // Whisper-quiet precision hairlines behind glass
+      ctx.strokeStyle = isDark ? "rgba(148, 163, 184, 0.055)" : "rgba(59, 130, 246, 0.055)";
       ctx.lineWidth = 1 / dpr;
-      const gridStep = Math.max(32, Math.round(stepX * 4));
+      const gridStep = Math.max(36, Math.round(stepX * 4));
       for (let gx = ox; gx < frameX1; gx += gridStep) {
         const sx0 = pxLine(gx);
         ctx.beginPath();
@@ -444,7 +529,7 @@ export const ExpertHexMap: React.FC<{
         ctx.lineTo(sx0, frameY1);
         ctx.stroke();
       }
-      for (let gy = oy; gy < frameY1; gy += Math.max(28, Math.round(sy * 3))) {
+      for (let gy = oy; gy < frameY1; gy += Math.max(30, Math.round(sy * 3))) {
         const sy0 = pxLine(gy);
         ctx.beginPath();
         ctx.moveTo(frameX0, sy0);
@@ -452,10 +537,10 @@ export const ExpertHexMap: React.FC<{
         ctx.stroke();
       }
 
-      // Precision L-shaped corner registration brackets around the silicon die
+      // Precision L-shaped corner calibration brackets
       const brk = 9;
-      ctx.strokeStyle = isDark ? "rgba(148, 163, 184, 0.42)" : "rgba(15, 23, 42, 0.24)";
-      ctx.lineWidth = 1.25;
+      ctx.strokeStyle = isDark ? "rgba(148, 163, 184, 0.40)" : "rgba(71, 105, 148, 0.30)";
+      ctx.lineWidth = 1.2;
       const drawCorner = (x: number, y: number, dx: number, dy: number) => {
         const sx0 = pxLine(x);
         const sy0 = pxLine(y);
@@ -492,7 +577,7 @@ export const ExpertHexMap: React.FC<{
             : "#0062CC"
           : isDark
           ? "rgba(148, 163, 184, 0.56)"
-          : "rgba(71, 85, 105, 0.62)";
+          : "rgba(71, 85, 105, 0.64)";
         ctx.fillText(`R${String(row + 1).padStart(2, "0")}`, Math.max(28, frameX0 - 6), ry);
       }
 
@@ -512,17 +597,17 @@ export const ExpertHexMap: React.FC<{
             : "#0062CC"
           : isDark
           ? "rgba(148, 163, 184, 0.56)"
-          : "rgba(71, 85, 105, 0.62)";
+          : "rgba(71, 85, 105, 0.64)";
         ctx.fillText(`C${String(col + 1).padStart(2, "0")}`, cx, Math.max(13, frameY0 - 4));
       }
 
-      // 3. Hover crosshair guide lines (behind cells for clean optical layering)
+      // 3. Hover crosshair guide lines
       if (hoverIdx !== null && hoverIdx >= 0 && hoverIdx < n) {
         const rowOff = hovRow % 2 === 1 ? stepX / 2 : 0;
         const hcx = pxLine(ox + hovCol * stepX + rowOff);
         const hcy = pxLine(oy + hovRow * sy);
         ctx.save();
-        ctx.strokeStyle = isDark ? "rgba(84, 184, 255, 0.34)" : "rgba(0, 98, 204, 0.24)";
+        ctx.strokeStyle = isDark ? "rgba(84, 184, 255, 0.36)" : "rgba(0, 98, 204, 0.28)";
         ctx.lineWidth = 1;
         ctx.setLineDash([3, 3]);
         ctx.beginPath();
@@ -534,12 +619,17 @@ export const ExpertHexMap: React.FC<{
         ctx.restore();
       }
 
-      // 4. Batched Path2D vector construction per tier (razor-sharp, zero bitmap blur!)
-      const hexR = r * 0.87;
-      const ridgeR = hexR * 0.84;
+      // 4. Batched Path2D crystal glass prisms with generous optical breathing space (hexR = 0.80)
+      const hexR = r * 0.80;
+      const ridgeR = hexR * 0.89;
+      const shadowPaths = [new Path2D(), new Path2D(), new Path2D(), new Path2D()];
       const tierPaths = [new Path2D(), new Path2D(), new Path2D(), new Path2D()];
+      const facetPaths = [new Path2D(), new Path2D(), new Path2D(), new Path2D()];
       const ridgePaths = [new Path2D(), new Path2D(), new Path2D(), new Path2D()];
+      const causticPaths = [new Path2D(), new Path2D(), new Path2D(), new Path2D()];
       const hotList: number[] = [];
+
+      const shadowDy = Math.max(1.0, Math.min(2.0, r * 0.14));
 
       for (let i = 0; i < n; i++) {
         const c = i % cols;
@@ -548,18 +638,23 @@ export const ExpertHexMap: React.FC<{
         const cy = oy + row * sy;
         const tv = tier[i];
         const idx = tv >= 0 && tv <= 3 ? tv : 0;
+        if (r >= 4.5) {
+          addHexToPath(shadowPaths[idx], cx, cy + shadowDy, hexR * 0.99);
+        }
         addHexToPath(tierPaths[idx], cx, cy, hexR);
-        if (r >= 5.2) {
+        if (r >= 5.0) {
+          addUpperGlassFacet(facetPaths[idx], cx, cy, hexR);
           addTopRidgeToPath(ridgePaths[idx], cx, cy, ridgeR);
+          addBottomCausticToPath(causticPaths[idx], cx, cy, ridgeR);
         }
         if (routed[i]) {
           hotList.push(i);
         }
       }
 
-      // Paint SSD first (t=3), then VRAM/Peer/RAM so active tiers feel crisp & prominent
+      // Paint clear frosted SSD glass first (t=3), then backlit jewel glass VRAM/Peer/RAM
       const drawOrder = [3, 0, 1, 2];
-      const strokeW = Math.max(0.7, Math.min(1.05, r * 0.085));
+      const strokeW = Math.max(0.75, Math.min(1.05, r * 0.085));
 
       for (const tIdx of drawOrder) {
         if (stats.counts[tIdx] === 0) continue;
@@ -570,29 +665,46 @@ export const ExpertHexMap: React.FC<{
         grad.addColorStop(1, pal.fillB);
 
         ctx.save();
-        ctx.globalAlpha = dimmed ? (isDark ? 0.14 : 0.17) : 1.0;
+        // Pass A: Soft optical contact / caustic elevation shadow underneath each glass prism
+        if (r >= 4.5 && !dimmed) {
+          ctx.fillStyle = pal.shadow;
+          ctx.fill(shadowPaths[tIdx]);
+        }
+
+        // Pass B: Translucent glass crystal body
+        ctx.globalAlpha = dimmed ? (isDark ? 0.14 : 0.22) : 1.0;
         ctx.fillStyle = grad;
         ctx.fill(tierPaths[tIdx]);
 
+        // Pass C: Upper studio-light crystal reflection facet (creates unmistakable glass gloss!)
+        if (r >= 5.0 && !dimmed) {
+          ctx.fillStyle = pal.facet;
+          ctx.fill(facetPaths[tIdx]);
+        }
+
+        // Pass D: Razor-sharp outer optical rim
         ctx.strokeStyle = pal.stroke;
         ctx.lineWidth = strokeW;
         ctx.lineJoin = "miter";
-        ctx.globalAlpha = dimmed ? 0.18 : tIdx === 3 ? (isDark ? 0.65 : 0.72) : isDark ? 0.55 : 0.42;
+        ctx.globalAlpha = dimmed ? 0.22 : 1.0;
         ctx.stroke(tierPaths[tIdx]);
 
-        // Precision micro specular ridge along top-left & top-right hex bevels
-        if (r >= 5.2 && !dimmed) {
-          ctx.strokeStyle = pal.ridge;
-          ctx.lineWidth = 0.85;
+        // Pass E: Crisp bright white upper glass specular ridge + soft lower refracted caustic rim
+        if (r >= 5.0 && !dimmed) {
           ctx.lineCap = "round";
           ctx.lineJoin = "round";
-          ctx.globalAlpha = tIdx === 3 ? (isDark ? 0.28 : 0.55) : 0.62;
+          ctx.strokeStyle = pal.ridge;
+          ctx.lineWidth = 0.95;
           ctx.stroke(ridgePaths[tIdx]);
+
+          ctx.strokeStyle = pal.caustic;
+          ctx.lineWidth = 0.75;
+          ctx.stroke(causticPaths[tIdx]);
         }
         ctx.restore();
       }
 
-      // 5. Routed active hotspots — crisp vector optical pulse (only when routing is live)
+      // 5. Routed active hotspots — crisp optical pulse halo (only when routing is live)
       if (hotList.length > 0) {
         ctx.save();
         for (const i of hotList) {
@@ -605,27 +717,25 @@ export const ExpertHexMap: React.FC<{
           const cy = oy + row * sy;
           const wave = 0.5 + 0.5 * Math.sin(pulse + i * 0.4);
 
-          // Crisp luminous outer halo
           const halo = new Path2D();
-          addHexToPath(halo, cx, cy, hexR * (1.06 + wave * 0.08));
-          ctx.strokeStyle = isDark ? "rgba(94, 234, 212, 0.88)" : "rgba(0, 112, 243, 0.85)";
+          addHexToPath(halo, cx, cy, hexR * (1.12 + wave * 0.08));
+          ctx.strokeStyle = isDark ? "rgba(94, 234, 212, 0.90)" : "rgba(0, 112, 243, 0.86)";
           ctx.lineWidth = 1.45;
           ctx.globalAlpha = 0.45 + wave * 0.48;
           ctx.stroke(halo);
 
-          // Bright precision inner core ring + spark dot
           const core = new Path2D();
-          addHexToPath(core, cx, cy, hexR * 0.92);
+          addHexToPath(core, cx, cy, hexR * 0.94);
           ctx.strokeStyle = isDark ? "#ECFEFF" : "#FFFFFF";
           ctx.lineWidth = 1.15;
-          ctx.globalAlpha = 0.9;
+          ctx.globalAlpha = 0.92;
           ctx.stroke(core);
 
           if (r >= 5) {
             ctx.beginPath();
-            ctx.arc(cx, cy, Math.max(1.5, r * 0.2), 0, Math.PI * 2);
+            ctx.arc(cx, cy, Math.max(1.5, r * 0.19), 0, Math.PI * 2);
             ctx.fillStyle = "#FFFFFF";
-            ctx.globalAlpha = 0.88 + wave * 0.12;
+            ctx.globalAlpha = 0.9;
             ctx.fill();
           }
         }
@@ -639,15 +749,15 @@ export const ExpertHexMap: React.FC<{
         const cy = oy + hovRow * sy;
         ctx.save();
         const outer = new Path2D();
-        addHexToPath(outer, cx, cy, hexR * 1.18);
+        addHexToPath(outer, cx, cy, hexR * 1.24);
         ctx.strokeStyle = isDark ? "#54B8FF" : "#0062CC";
         ctx.lineWidth = 1.8;
         ctx.stroke(outer);
 
         const inner = new Path2D();
-        addHexToPath(inner, cx, cy, hexR * 0.98);
-        ctx.strokeStyle = isDark ? "#FFFFFF" : "#FFFFFF";
-        ctx.lineWidth = 1.1;
+        addHexToPath(inner, cx, cy, hexR * 1.02);
+        ctx.strokeStyle = "#FFFFFF";
+        ctx.lineWidth = 1.15;
         ctx.stroke(inner);
         ctx.restore();
       }
@@ -668,11 +778,14 @@ export const ExpertHexMap: React.FC<{
       rafId = window.requestAnimationFrame(tick);
     }
 
-    const ro = new ResizeObserver(() => paint(0));
+    const onResize = () => paint(0);
+    const ro = new ResizeObserver(onResize);
     ro.observe(wrap);
+    window.addEventListener("resize", onResize);
     return () => {
       if (rafId) window.cancelAnimationFrame(rafId);
       ro.disconnect();
+      window.removeEventListener("resize", onResize);
     };
   }, [tier, routed, theme, hoverIdx, activeTier, palettes, stats.counts]);
 
@@ -681,8 +794,11 @@ export const ExpertHexMap: React.FC<{
     const cv = canvasRef.current;
     if (!g || !cv) return;
     const rect = cv.getBoundingClientRect();
-    const mx = e.clientX - rect.left;
-    const my = e.clientY - rect.top;
+    // Compensate for CSS zoom in browser preview if active
+    const scaleX = rect.width > 0 ? cv.clientWidth / rect.width : 1;
+    const scaleY = rect.height > 0 ? cv.clientHeight / rect.height : 1;
+    const mx = (e.clientX - rect.left) * scaleX;
+    const my = (e.clientY - rect.top) * scaleY;
     const approxRow = Math.round((my - g.oy) / g.sy);
     let best = -1;
     let bestD2 = (g.r * 1.12) ** 2;
@@ -715,7 +831,7 @@ export const ExpertHexMap: React.FC<{
 
   return (
     <div className="moe-die-shell">
-      {/* 1. Integrated Precision Telemetry Top Bar */}
+      {/* 1. Integrated Liquid Glass Telemetry Top Bar */}
       <div className="moe-die-top">
         <div className="moe-die-ident">
           <span className={`moe-die-beacon ${stats.hotCount > 0 ? "live" : ""}`} />
@@ -733,7 +849,10 @@ export const ExpertHexMap: React.FC<{
         <div className="moe-die-readout mono">
           {hoverIdx !== null && hovInfo && hovPal ? (
             <span className="moe-inspect-pill">
-              <span className="moe-inspect-dot" style={{ background: hovPal.swatch }} />
+              <span
+                className="moe-inspect-dot"
+                style={{ background: hovPal.swatchFill, border: `1px solid ${hovPal.swatchStroke}` }}
+              />
               <strong style={{ color: hovPal.text }}>
                 #{hoverIdx + 1} · R{String(hovRowNum).padStart(2, "0")}C{String(hovColNum).padStart(2, "0")}
               </strong>
@@ -752,7 +871,13 @@ export const ExpertHexMap: React.FC<{
               className="moe-inspect-pill moe-inspect-clear"
               onClick={() => setLockedTier(null)}
             >
-              <span className="moe-inspect-dot" style={{ background: palettes[lockedTier].swatch }} />
+              <span
+                className="moe-inspect-dot"
+                style={{
+                  background: palettes[lockedTier].swatchFill,
+                  border: `1px solid ${palettes[lockedTier].swatchStroke}`,
+                }}
+              />
               <span>
                 {zh
                   ? `已聚焦 ${TIER_INFO[lockedTier].zh} · 点击恢复全部`
@@ -779,7 +904,7 @@ export const ExpertHexMap: React.FC<{
         </div>
       </div>
 
-      {/* 2. Sleek Segmented Proportion Bar + 4 Interactive Tier Filter Tiles */}
+      {/* 2. Sleek Segmented Proportion Bar + 4 Liquid Glass Tier Tiles */}
       <div className="moe-die-controls">
         <div className="moe-prop-rail" aria-hidden="true">
           {TIER_INFO.map((m) => {
@@ -827,9 +952,9 @@ export const ExpertHexMap: React.FC<{
                     <svg width="13" height="13" viewBox="0 0 16 16" aria-hidden="true">
                       <polygon
                         points="8,1 14,4.5 14,11.5 8,15 2,11.5 2,4.5"
-                        fill={pal.swatch}
-                        stroke={pal.stroke}
-                        strokeWidth="1.2"
+                        fill={pal.swatchFill}
+                        stroke={pal.swatchStroke}
+                        strokeWidth="1.25"
                       />
                     </svg>
                     <span>{zh ? m.zh : m.en}</span>
@@ -849,7 +974,7 @@ export const ExpertHexMap: React.FC<{
         </div>
       </div>
 
-      {/* 3. Full-Width Razor-Sharp Native Vector Silicon Die Viewport */}
+      {/* 3. Full-Width Razor-Sharp Crystal Glass Silicon Matrix Viewport */}
       <div ref={wrapRef} className="moe-die-stage">
         <canvas
           ref={canvasRef}

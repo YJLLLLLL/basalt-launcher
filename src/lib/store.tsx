@@ -1,6 +1,6 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
 import { createTranslator } from "./i18n";
-import { invokeCmd, listenEvent } from "./tauri";
+import { invokeCmd, isTauriEnv, listenEvent } from "./tauri";
 import type {
   BootstrapPayload,
   DownloadProgress,
@@ -191,7 +191,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   useEffect(() => {
     document.documentElement.setAttribute("data-theme", settings.theme);
     document.documentElement.lang = settings.lang === "zh" ? "zh-CN" : "en";
-    document.documentElement.style.fontSize = `${Math.round(13.5 * (settings.ui_scale || 1.0) * 10) / 10}px`;
+    const scale = Number.isFinite(settings.ui_scale) ? Math.max(0.75, Math.min(2.5, settings.ui_scale)) : 1.0;
+    if (isTauriEnv()) {
+      document.documentElement.style.zoom = "";
+      invokeCmd("set_ui_zoom", { scale }).catch(() => {});
+    } else {
+      document.documentElement.style.zoom = scale === 1 ? "" : String(scale);
+    }
   }, [settings.theme, settings.lang, settings.ui_scale]);
 
   const checkLauncherUpdate = useCallback(
