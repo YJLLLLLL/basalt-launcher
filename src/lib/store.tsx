@@ -6,6 +6,7 @@ import type {
   DownloadProgress,
   EngineDownloadProgress,
   EngineProcessState,
+  EngineRepairProgress,
   EngineSnapshot,
   HardwarePayload,
   LogEntry,
@@ -73,6 +74,7 @@ interface AppStoreValue {
   launcherUpdate: UpdateCheckResult | null;
   engineUpdate: UpdateCheckResult | null;
   engineDownload: EngineDownloadProgress | null;
+  engineRepair: EngineRepairProgress | null;
   navKey: NavKey;
   tab: TabKey;
   connectModalOpen: boolean;
@@ -84,6 +86,7 @@ interface AppStoreValue {
   patchSettings: (patch: Partial<Settings>) => Promise<void>;
   toast: (text: string) => void;
   clearLogs: () => void;
+  clearEngineRepair: () => void;
   setConnectModalOpen: (v: boolean) => void;
   setUpdateModalOpen: (v: boolean) => void;
   setCloseModalOpen: (v: boolean) => void;
@@ -163,6 +166,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [launcherUpdate, setLauncherUpdate] = useState<UpdateCheckResult | null>(null);
   const [engineUpdate, setEngineUpdate] = useState<UpdateCheckResult | null>(null);
   const [engineDownload, setEngineDownload] = useState<EngineDownloadProgress | null>(null);
+  const [engineRepair, setEngineRepair] = useState<EngineRepairProgress | null>(null);
   const [navKey, setNavKey] = useState<NavKey>("ov");
   const [tab, setTab] = useState<TabKey>("ov");
   const [connectModalOpen, setConnectModalOpen] = useState(false);
@@ -364,6 +368,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         })
       );
       unsubs.push(
+        await listenEvent<EngineRepairProgress>("engine-repair-progress", (p) => {
+          setEngineRepair(p);
+        })
+      );
+      unsubs.push(
         await listenEvent("window-close-requested", () => {
           setCloseModalOpen(true);
         })
@@ -424,6 +433,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, [settings.lang, toast]);
 
   const clearLogs = useCallback(() => setLogs([]), []);
+  const clearEngineRepair = useCallback(() => setEngineRepair(null), []);
 
   const value: AppStoreValue = {
     ready,
@@ -447,6 +457,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     launcherUpdate,
     engineUpdate,
     engineDownload,
+    engineRepair,
     navKey,
     tab,
     connectModalOpen,
@@ -458,6 +469,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     patchSettings,
     toast,
     clearLogs,
+    clearEngineRepair,
     setConnectModalOpen,
     setUpdateModalOpen,
     setCloseModalOpen,

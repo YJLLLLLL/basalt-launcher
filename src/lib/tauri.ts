@@ -60,18 +60,18 @@ const MOCK_SETTINGS: Settings = {
   pending_version: "",
 };
 
-// Realistic 576-cell (48x12) 4-tier Basalt MoE expert distribution matching real engine output
+// Realistic 576-cell (48x12) organic scattered Basalt MoE expert distribution (~77% VRAM, ~3% RAM, ~20% SSD)
 const MOCK_TIER_576 = Array.from({ length: 576 }, (_, i) => {
-  if (i < 220) return 0; // VRAM
-  if (i < 268) return 1; // Peer
-  if (i < 448) return 2; // RAM
+  const h = ((i * 2654435761) >>> 0) % 100;
+  if (h < 77) return 0; // VRAM
+  if (h < 80) return 2; // RAM
   return 3; // SSD
 });
 const MOCK_ROUTED_576 = Array.from({ length: 576 }, (_, i) => i % 23 === 0 || i % 41 === 3);
 
 const MOCK_BOOTSTRAP: BootstrapPayload = {
   version: "2.0.0",
-  data_dir: "D:\\Workspace\\Basalt\\basalt-launcher-data",
+  data_dir: "D:\\Basalt\\basalt-launcher-data",
   local_mode: true,
   lan_ip: "192.168.1.24",
   autostart: false,
@@ -306,18 +306,19 @@ export async function invokeCmd<T>(cmd: string, args?: Record<string, unknown>):
   }
   if (cmd === "engine_discover") {
     return {
-      discovered: { cwd: "D:\\Workspace\\Basalt", config: "D:\\Workspace\\Basalt\\basalt_config.json", engine_dir: "D:\\Workspace\\Basalt\\basalt-v0.8.4", exe: "D:\\Workspace\\Basalt\\basalt-v0.8.4\\bin\\basalt.exe", models_dir: "D:\\Workspace\\Basalt\\models" },
+      discovered: { cwd: "D:\\Basalt", config: "D:\\Basalt\\basalt_config.json", engine_dir: "D:\\Basalt\\basalt-v0.8.0-windows-x64", exe: "D:\\Basalt\\basalt-v0.8.0-windows-x64\\bin\\basalt.exe", models_dir: "D:\\Basalt\\models" },
       versions: [
-        { path: "D:\\Workspace\\Basalt\\basalt-v0.8.4", name: "basalt-v0.8.4", version: "0.8.4", exe: "D:\\Workspace\\Basalt\\basalt-v0.8.4\\bin\\basalt.exe", valid: true, has_venv: true, has_cublas: true, active: true, newest: true },
-        { path: "D:\\Workspace\\Basalt\\basalt-v0.7.9", name: "basalt-v0.7.9", version: "0.7.9", exe: "D:\\Workspace\\Basalt\\basalt-v0.7.9\\bin\\basalt.exe", valid: true, has_venv: true, has_cublas: true, active: false, newest: false },
+        { path: "D:\\Basalt\\basalt-v0.11.0", name: "basalt-v0.11.0", version: "0.11.0", exe: "D:\\Basalt\\basalt-v0.11.0\\bin\\basalt.exe", valid: true, has_venv: false, has_cublas: true, active: false, newest: true },
+        { path: "D:\\Basalt\\basalt-v0.8.0-windows-x64", name: "basalt-v0.8.0-windows-x64", version: "0.8.0", exe: "D:\\Basalt\\basalt-v0.8.0-windows-x64\\bin\\basalt.exe", valid: true, has_venv: true, has_cublas: true, active: true, newest: false },
+        { path: "D:\\Basalt\\basalt-v0.7.3-windows-x64", name: "basalt-v0.7.3-windows-x64", version: "0.7.3", exe: "D:\\Basalt\\basalt-v0.7.3-windows-x64\\bin\\basalt.exe", valid: true, has_venv: true, has_cublas: true, active: false, newest: false },
       ],
       port_pid: { port: 8080, pid: 18420, name: "basalt.exe", is_engine: true },
-      active_version: "0.8.4",
+      active_version: "0.8.0",
     } as unknown as T;
   }
   if (cmd === "engine_read_config") {
     return {
-      path: "D:\\Workspace\\Basalt\\basalt_config.json",
+      path: "D:\\Basalt\\basalt_config.json",
       error: "",
       config: {
         server: { host: "0.0.0.0", port: 8080, "model-cache-mib": 4096 },
@@ -332,10 +333,10 @@ export async function invokeCmd<T>(cmd: string, args?: Record<string, unknown>):
     return {
       checks: [
         { id: "gpu", ok: true, warn: false, detail: "NVIDIA GeForce RTX 4090 · 24.0 GiB · Driver 572.42" },
-        { id: "exe", ok: true, warn: false, detail: "D:\\Workspace\\Basalt\\basalt-v0.8.4" },
+        { id: "exe", ok: true, warn: false, detail: "D:\\Basalt\\basalt-v0.8.0-windows-x64" },
         { id: "venv", ok: true, warn: false, detail: ".venv OK" },
         { id: "cublas", ok: true, warn: false, detail: "cuBLAS runtime available" },
-        { id: "config", ok: true, warn: false, detail: "D:\\Workspace\\Basalt\\basalt_config.json" },
+        { id: "config", ok: true, warn: false, detail: "D:\\Basalt\\basalt_config.json" },
         { id: "models", ok: true, warn: false, detail: "2 .basalt file(s) found" },
         { id: "port", ok: true, warn: false, detail: "Port 8080 in use (engine running)" },
       ],
@@ -357,18 +358,39 @@ export async function invokeCmd<T>(cmd: string, args?: Record<string, unknown>):
       launcher: { state: "latest", local: "2.0.0", latest: "v2.0.0", release: null },
       engine: {
         state: "outdated",
-        local: "0.8.4",
-        latest: "v0.9.2",
-        asset_name: "basalt-v0.9.2-windows-x64.zip",
-        asset_size: 86_000_000,
+        local: "0.8.0",
+        latest: "v0.11.0",
+        asset_name: "basalt-v0.11.0-windows-x64.zip",
+        asset_size: 106_430_464,
         release: {
-          tag: "v0.9.2",
+          tag: "v0.11.0",
           published: "2026-12-26T10:00:00Z",
-          body: "### What's New in Basalt v0.9.2\n- Faster NVFP4 expert routing (+14% decode)\n- Improved elastic KV cache stability\n- Fixed hot-swap cleanup on Windows",
-          url: "https://github.com/jesdga95/basalt/releases/tag/v0.9.2",
-          assets: [{ name: "basalt-v0.9.2-windows-x64.zip", url: "https://github.com/jesdga95/basalt/releases/download/v0.9.2/basalt-v0.9.2-windows-x64.zip", size: 86_000_000 }],
+          body: "## What's New in Basalt v0.11.0\n\n- **MoE Expert Routing**: +16% decode throughput on NVFP4 weights with lower PCIe stalls\n- **Elastic KV Cache**: improved memory reclamation under concurrent multi-slot load\n- **Windows Stability**: fixed `basalt doctor --json` reporting & graceful unload cleanup\n\n> Note: New engine builds require `.venv` (`uv sync`) and CUDA 13 `cuBLAS`, which Basalt Launcher configures automatically.",
+          url: "https://github.com/jesdga95/basalt/releases/tag/v0.11.0",
+          assets: [{ name: "basalt-v0.11.0-windows-x64.zip", url: "https://github.com/jesdga95/basalt/releases/download/v0.11.0/basalt-v0.11.0-windows-x64.zip", size: 106_430_464 }],
         },
       },
+    } as unknown as T;
+  }
+  if (cmd === "repair_engine_env") {
+    return {
+      ok: true,
+      path: String(args?.path || "D:\\Basalt\\basalt-v0.11.0"),
+      repaired_venv: true,
+      repaired_cublas: false,
+      has_venv: true,
+      has_cublas: true,
+      doctor: { ok: true, code: 0, output: "[OK] python: .venv/Scripts/python.exe\n[OK] cuda: CUDA 13.0\n[OK] cublas: cublas64_13.dll" },
+      log: "[OK] uv ready: uv\n[OK] .venv created via uv sync\n[OK] CUDA 13 cuBLAS available\n--- basalt doctor ---\n[OK] python: .venv/Scripts/python.exe\n[OK] cublas: OK",
+      error: "",
+    } as unknown as T;
+  }
+  if (cmd === "download_engine_release") {
+    return {
+      path: "D:\\Basalt\\basalt-v0.11.0",
+      restarted: false,
+      was_running: false,
+      repair: { ok: true, repaired_venv: true, repaired_cublas: true, log: "[OK] .venv created\n[OK] cuBLAS ready" },
     } as unknown as T;
   }
   if (cmd === "docs_list_local") {
@@ -381,7 +403,7 @@ export async function invokeCmd<T>(cmd: string, args?: Record<string, unknown>):
     return "# Basalt Models\n\nSupported `.basalt` quantized packages with MoE **VRAM / Peer / RAM / SSD** tiering.\n\n## Configuration\n\n- `kv`: `nvfp4`, `int8`, or `fp16`\n- `max-context`: per-slot context window\n\n```json\n{\n  \"kv\": \"int8\",\n  \"max-context\": 131072\n}\n```" as unknown as T;
   }
   if (cmd === "run_engine_doctor") {
-    return { ok: true, code: 0, output: "[OK] CUDA 13.0 detected\n[OK] cuBLAS runtime healthy\n[OK] Python .venv ready", dir: "D:\\Workspace\\Basalt\\basalt-v0.8.4" } as unknown as T;
+    return { ok: true, code: 0, output: "[OK] CUDA 13.0 detected\n[OK] cuBLAS runtime healthy\n[OK] Python .venv ready", dir: "D:\\Basalt\\basalt-v0.8.0-windows-x64" } as unknown as T;
   }
   if (cmd === "engine_plan_memory") {
     return {

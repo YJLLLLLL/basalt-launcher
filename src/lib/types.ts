@@ -308,9 +308,18 @@ export interface EngineDownloadProgress {
   done: number;
   total: number;
   speed: number;
-  stage: "dl" | "unzip" | "done";
-  state: "downloading" | "unzipping" | "done" | "cancelled" | "error";
+  stage: "dl" | "unzip" | "repair_uv" | "repair_venv" | "repair_cublas" | "repair_doctor" | "repair_done" | "repair_error" | "done";
+  state: "downloading" | "unzipping" | "repairing" | "done" | "cancelled" | "error";
+  detail?: string;
   path?: string;
+}
+
+export interface EngineRepairProgress {
+  path: string;
+  step: "uv" | "venv" | "cublas" | "doctor" | "done" | "error";
+  status: "running" | "done" | "error";
+  detail: string;
+  log?: string;
 }
 
 export interface BenchRowResult {

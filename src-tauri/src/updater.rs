@@ -1,5 +1,7 @@
-use crate::config::{app_home_dir, data_dir, APP_VERSION, ENGINE_REPO, LAUNCHER_REPO};
-use crate::engine::version_tuple;
+use crate::config::{app_home_dir, data_dir, Settings, APP_VERSION, ENGINE_REPO, LAUNCHER_REPO};
+use crate::engine::{check_cublas, run_basalt_doctor, version_tuple};
+#[cfg(windows)]
+use crate::engine::normalize_path_key;
 #[cfg(windows)]
 use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
 use futures_util::StreamExt;
@@ -9,7 +11,6 @@ use serde_json::{json, Value};
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-#[cfg(windows)]
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -22,7 +23,11 @@ use std::os::windows::process::CommandExt;
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-const DL_MIRRORS: &[&str] = &["https://gh-proxy.com/", ""];
+const UV_INDEXES: &[Option<&str>] = &[
+    Some("https://pypi.tuna.tsinghua.edu.cn/simple"),
+    Some("https://mirrors.aliyun.com/pypi/simple/"),
+    None,
+];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ReleaseAsset {
@@ -248,21 +253,38 @@ pub async fn download_with_mirrors(
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
     let part = PathBuf::from(format!("{}.part", dest.display()));
-    let client = Client::builder()
+    let direct_client = Client::builder()
         .no_proxy()
         .connect_timeout(Duration::from_secs(12))
         .user_agent(format!("basalt-launcher/{APP_VERSION}"))
         .build()
         .unwrap_or_else(|_| Client::new());
+    let proxy_client = Client::builder()
+        .connect_timeout(Duration::from_secs(12))
+        .user_agent(format!("basalt-launcher/{APP_VERSION}"))
+        .build()
+        .unwrap_or_else(|_| Client::new());
+
+    let targets: Vec<(&Client, String)> = if raw_url.contains("github.com") {
+        vec![
+            (&direct_client, format!("https://gh-proxy.com/{raw_url}")),
+            (&direct_client, raw_url.to_string()),
+            (&proxy_client, raw_url.to_string()),
+        ]
+    } else {
+        vec![
+            (&direct_client, raw_url.to_string()),
+            (&proxy_client, raw_url.to_string()),
+        ]
+    };
 
     let mut last_err = String::new();
-    for prefix in DL_MIRRORS {
+    for (client, target) in &targets {
         if cancel.as_ref().map(|c| c.load(Ordering::SeqCst)).unwrap_or(false) {
             return Err("Download cancelled".to_string());
         }
-        let target = format!("{prefix}{raw_url}");
         let mut have = fs::metadata(&part).map(|m| m.len()).unwrap_or(0);
-        let mut req = client.get(&target);
+        let mut req = client.get(target);
         if have > 0 {
             req = req.header("Range", format!("bytes={have}-"));
         }
@@ -446,12 +468,514 @@ pub async fn download_and_install_engine(
         let installed = dest_c.to_string_lossy().to_string();
         let _ = app_c.emit(
             "engine-download-progress",
-            json!({ "done": total_uncomp.max(1), "total": total_uncomp.max(1), "speed": 0, "stage": "done", "state": "done", "path": installed }),
+            json!({ "done": total_uncomp.max(1), "total": total_uncomp.max(1), "speed": 0, "stage": "unzip", "state": "unzipping", "path": installed }),
         );
         Ok(installed)
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+// ---------------------------------------------------------------- Engine Auto-Repair (.venv via uv + CUDA 13 cuBLAS)
+
+fn has_engine_venv(dir: &Path) -> bool {
+    dir.join(".venv/Scripts/python.exe").is_file() || dir.join(".venv/bin/python").is_file()
+}
+
+fn run_quiet_cmd(program: &str, args: &[&str], cwd: Option<&Path>, envs: &[(&str, &str)]) -> Result<(bool, String), String> {
+    let mut cmd = Command::new(program);
+    cmd.args(args);
+    if let Some(d) = cwd {
+        cmd.current_dir(d);
+    }
+    for (k, v) in envs {
+        cmd.env(k, v);
+    }
+    #[cfg(windows)]
+    cmd.creation_flags(CREATE_NO_WINDOW);
+
+    let out = cmd.output().map_err(|e| e.to_string())?;
+    let mut txt = String::from_utf8_lossy(&out.stdout).to_string();
+    let err = String::from_utf8_lossy(&out.stderr);
+    if !err.is_empty() {
+        if !txt.is_empty() {
+            txt.push('\n');
+        }
+        txt.push_str(&err);
+    }
+    Ok((out.status.success(), txt.trim().to_string()))
+}
+
+fn private_uv_home() -> PathBuf {
+    data_dir().join("uv")
+}
+
+fn find_private_uv_exe() -> Option<PathBuf> {
+    let home = private_uv_home();
+    #[cfg(windows)]
+    let rels = ["bin/uv.exe", "Scripts/uv.exe", "uv.exe"];
+    #[cfg(not(windows))]
+    let rels = ["bin/uv", "uv"];
+    for r in rels {
+        let p = home.join(r);
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    None
+}
+
+fn find_usable_uv_cmd() -> Option<Vec<String>> {
+    // 1. uv on PATH
+    if let Ok((true, _)) = run_quiet_cmd("uv", &["--version"], None, &[]) {
+        return Some(vec!["uv".to_string()]);
+    }
+    // 2. Private uv inside basalt-launcher-data/uv
+    if let Some(exe) = find_private_uv_exe() {
+        let s = exe.to_string_lossy().to_string();
+        if let Ok((true, _)) = run_quiet_cmd(&s, &["--version"], None, &[]) {
+            return Some(vec![s]);
+        }
+    }
+    // 3. python -m uv / py -m uv
+    for py in ["python", "py", "python3"] {
+        if let Ok((true, _)) = run_quiet_cmd(py, &["-m", "uv", "--version"], None, &[]) {
+            return Some(vec![py.to_string(), "-m".to_string(), "uv".to_string()]);
+        }
+    }
+    None
+}
+
+async fn download_standalone_uv(app: &AppHandle) -> Option<PathBuf> {
+    #[cfg(windows)]
+    let asset = "uv-x86_64-pc-windows-msvc.zip";
+    #[cfg(not(windows))]
+    let asset = "";
+    if asset.is_empty() {
+        return None;
+    }
+    let home = private_uv_home();
+    let bin_dir = home.join("bin");
+    let _ = fs::create_dir_all(&bin_dir);
+    let zip_path = home.join(asset);
+    let url = format!("https://github.com/astral-sh/uv/releases/latest/download/{asset}");
+    if download_with_mirrors(app, "engine-repair-dl", &url, &zip_path, 0, None).await.is_err() {
+        let _ = fs::remove_file(&zip_path);
+        return None;
+    }
+    let extracted = tokio::task::spawn_blocking(move || -> Option<PathBuf> {
+        let f = File::open(&zip_path).ok()?;
+        let mut archive = zip::ZipArchive::new(f).ok()?;
+        for i in 0..archive.len() {
+            let Ok(mut entry) = archive.by_index(i) else { continue };
+            let nm = entry.name().replace('\\', "/");
+            if nm.ends_with("/uv.exe") || nm == "uv.exe" {
+                let dst = bin_dir.join("uv.exe");
+                if let Ok(mut out) = File::create(&dst) {
+                    if std::io::copy(&mut entry, &mut out).is_ok() {
+                        let _ = fs::remove_file(&zip_path);
+                        return Some(dst);
+                    }
+                }
+            }
+        }
+        let _ = fs::remove_file(&zip_path);
+        None
+    })
+    .await
+    .ok()
+    .flatten();
+    extracted
+}
+
+async fn ensure_uv_cmd(app: &AppHandle, sibling_dirs: &[PathBuf]) -> Result<Vec<String>, String> {
+    if let Some(found) = tokio::task::spawn_blocking(find_usable_uv_cmd).await.ok().flatten() {
+        return Ok(found);
+    }
+
+    // Fast path on Windows: download standalone uv.exe (zero system Python needed!)
+    if let Some(exe) = download_standalone_uv(app).await {
+        let s = exe.to_string_lossy().to_string();
+        let s_chk = s.clone();
+        if let Ok(Ok((true, _))) = tokio::task::spawn_blocking(move || run_quiet_cmd(&s_chk, &["--version"], None, &[])).await {
+            return Ok(vec![s]);
+        }
+    }
+
+    // Fallback: pip install uv into private basalt-launcher-data/uv using system or sibling Python
+    let sibs = sibling_dirs.to_vec();
+    tokio::task::spawn_blocking(move || -> Result<Vec<String>, String> {
+        let mut py_cands: Vec<String> = vec!["python".into(), "py".into(), "python3".into()];
+        for s in &sibs {
+            for rel in [".venv/Scripts/python.exe", ".venv/bin/python"] {
+                let p = s.join(rel);
+                if p.is_file() {
+                    py_cands.push(p.to_string_lossy().to_string());
+                }
+            }
+        }
+        let home = private_uv_home();
+        let _ = fs::create_dir_all(&home);
+        let home_str = home.to_string_lossy().to_string();
+        let mut last_err = String::from("No usable Python or standalone uv found");
+
+        for py in py_cands {
+            if !matches!(run_quiet_cmd(&py, &["--version"], None, &[]), Ok((true, _))) {
+                continue;
+            }
+            for idx in UV_INDEXES {
+                let mut args = vec![
+                    "-m",
+                    "pip",
+                    "install",
+                    "--prefix",
+                    &home_str,
+                    "--disable-pip-version-check",
+                    "--no-warn-script-location",
+                    "uv",
+                ];
+                if let Some(u) = idx {
+                    args.push("-i");
+                    args.push(u);
+                }
+                match run_quiet_cmd(&py, &args, None, &[]) {
+                    Ok((true, _)) => {
+                        if let Some(exe) = find_private_uv_exe() {
+                            return Ok(vec![exe.to_string_lossy().to_string()]);
+                        }
+                    }
+                    Ok((false, out)) => last_err = out,
+                    Err(e) => last_err = e,
+                }
+            }
+        }
+        Err(format!("Failed to install uv: {}", last_err.chars().take(260).collect::<String>()))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+fn emit_repair(app: &AppHandle, target: &str, step: &str, status: &str, detail: &str, log: &str, also_dl: bool) {
+    let _ = app.emit(
+        "engine-repair-progress",
+        json!({
+            "path": target,
+            "step": step,
+            "status": status,
+            "detail": detail,
+            "log": log,
+        }),
+    );
+    if also_dl {
+        let _ = app.emit(
+            "engine-download-progress",
+            json!({
+                "done": 1,
+                "total": 1,
+                "speed": 0,
+                "stage": format!("repair_{step}"),
+                "state": if status == "error" { "error" } else if status == "done" { "done" } else { "repairing" },
+                "detail": detail,
+                "path": target,
+            }),
+        );
+    }
+}
+
+#[cfg(windows)]
+async fn repair_cublas_windows(app: &AppHandle, target_dir: &Path, sibling_dirs: &[PathBuf]) -> Result<String, String> {
+    let bin_dir = target_dir.join("bin");
+    let _ = fs::create_dir_all(&bin_dir);
+    let mut need: Vec<&str> = ["cublas64_13.dll", "cublasLt64_13.dll"]
+        .into_iter()
+        .filter(|n| !bin_dir.join(n).is_file())
+        .collect();
+    if need.is_empty() || check_cublas(target_dir) {
+        return Ok("CUDA 13 cuBLAS already available".to_string());
+    }
+
+    // 1. Copy instantaneously from any sibling Basalt engine directory
+    let target_key = normalize_path_key(&target_dir.to_string_lossy());
+    let mut copied_from = String::new();
+    for sib in sibling_dirs {
+        if normalize_path_key(&sib.to_string_lossy()) == target_key {
+            continue;
+        }
+        let sbin = sib.join("bin");
+        let mut remaining = Vec::new();
+        for dll in need {
+            let src = sbin.join(dll);
+            if src.is_file() && fs::copy(&src, bin_dir.join(dll)).is_ok() {
+                copied_from = sib
+                    .file_name()
+                    .map(|s| s.to_string_lossy().to_string())
+                    .unwrap_or_default();
+            } else {
+                remaining.push(dll);
+            }
+        }
+        need = remaining;
+        if need.is_empty() {
+            return Ok(format!("Copied CUDA 13 cuBLAS DLLs from {copied_from}"));
+        }
+    }
+
+    // 2. Fetch official NVIDIA CUDA 13 libcublas redist zip and extract only the 2 DLLs
+    let arch = if target_dir.to_string_lossy().to_ascii_lowercase().contains("arm64") {
+        "windows-arm64"
+    } else {
+        "windows-x86_64"
+    };
+    let index_url = format!("https://developer.download.nvidia.com/compute/cuda/redist/libcublas/{arch}/");
+    let mut html = String::new();
+    for use_proxy in [false, true] {
+        let client = gh_client(25, use_proxy);
+        if let Ok(resp) = client.get(&index_url).send().await {
+            if resp.status().is_success() {
+                if let Ok(t) = resp.text().await {
+                    html = t;
+                    break;
+                }
+            }
+        }
+    }
+    if html.is_empty() {
+        return Err(format!("Cannot fetch NVIDIA cuBLAS index: {index_url}"));
+    }
+
+    let prefix = format!("libcublas-{arch}-");
+    let suffix = "-archive.zip";
+    let mut best_ver: (u32, u32, u32, u32) = (0, 0, 0, 0);
+    let mut best_name = String::new();
+    let mut rest = html.as_str();
+    while let Some(pos) = rest.find(&prefix) {
+        rest = &rest[pos + prefix.len()..];
+        if let Some(end) = rest.find(suffix) {
+            let ver_s = &rest[..end];
+            let nums: Vec<u32> = ver_s.split('.').filter_map(|p| p.parse::<u32>().ok()).collect();
+            if nums.len() == 4 {
+                let tup = (nums[0], nums[1], nums[2], nums[3]);
+                if tup > best_ver {
+                    best_ver = tup;
+                    best_name = format!("{prefix}{ver_s}{suffix}");
+                }
+            }
+        }
+    }
+    if best_name.is_empty() {
+        return Err("No NVIDIA libcublas archive found".to_string());
+    }
+
+    let tmp_zip = std::env::temp_dir().join(&best_name);
+    let dl_url = format!("{index_url}{best_name}");
+    download_with_mirrors(app, "engine-repair-dl", &dl_url, &tmp_zip, 0, None).await?;
+
+    let bin_c = bin_dir.clone();
+    let need_owned: Vec<String> = need.into_iter().map(|s| s.to_string()).collect();
+    let tmp_c = tmp_zip.clone();
+    let extracted = tokio::task::spawn_blocking(move || -> Result<Vec<String>, String> {
+        let f = File::open(&tmp_c).map_err(|e| e.to_string())?;
+        let mut archive = zip::ZipArchive::new(f).map_err(|e| e.to_string())?;
+        let mut still_missing = need_owned;
+        for i in 0..archive.len() {
+            let Ok(mut entry) = archive.by_index(i) else { continue };
+            let nm = entry.name().replace('\\', "/");
+            if let Some(pos) = still_missing.iter().position(|dll| nm.ends_with(&format!("/{dll}")) || nm == *dll) {
+                let dll = still_missing.remove(pos);
+                let mut dst = File::create(bin_c.join(&dll)).map_err(|e| e.to_string())?;
+                std::io::copy(&mut entry, &mut dst).map_err(|e| e.to_string())?;
+                if still_missing.is_empty() {
+                    break;
+                }
+            }
+        }
+        let _ = fs::remove_file(&tmp_c);
+        Ok(still_missing)
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+
+    if !extracted.is_empty() {
+        return Err(format!("Downloaded {best_name} but still missing: {}", extracted.join(", ")));
+    }
+    Ok(format!("Downloaded CUDA 13 cuBLAS from {best_name}"))
+}
+
+pub async fn repair_engine_environment(
+    app: &AppHandle,
+    settings: &Settings,
+    target_dir: &Path,
+    sibling_dirs: &[PathBuf],
+    emit_dl_stage: bool,
+) -> Result<Value, String> {
+    let target_str = target_dir.to_string_lossy().to_string();
+    if !target_dir.is_dir() {
+        return Err(format!("Engine directory not found: {target_str}"));
+    }
+
+    let mut logs: Vec<String> = Vec::new();
+    let mut repaired_venv = false;
+    let mut repaired_cublas = false;
+    let mut errors: Vec<String> = Vec::new();
+
+    // 1. Repair .venv via uv sync
+    if !has_engine_venv(target_dir) {
+        emit_repair(app, &target_str, "uv", "running", "正在检查/准备 uv 包管理器…", "", emit_dl_stage);
+        match ensure_uv_cmd(app, sibling_dirs).await {
+            Ok(uv_argv) => {
+                logs.push(format!("[OK] uv ready: {}", uv_argv.join(" ")));
+                emit_repair(
+                    app,
+                    &target_str,
+                    "venv",
+                    "running",
+                    "正在执行 uv sync 创建 .venv Python 运行环境（国内镜像加速）…",
+                    &logs.join("\n"),
+                    emit_dl_stage,
+                );
+
+                let target_c = target_dir.to_path_buf();
+                let sync_res = tokio::task::spawn_blocking(move || -> Result<String, String> {
+                    let mut last_out = String::new();
+                    for idx in UV_INDEXES {
+                        let mut args: Vec<&str> = uv_argv.iter().skip(1).map(|s| s.as_str()).collect();
+                        args.push("sync");
+                        let envs: Vec<(&str, &str)> = match idx {
+                            Some(url) => vec![("UV_INDEX_URL", url), ("UV_DEFAULT_INDEX", url)],
+                            None => vec![],
+                        };
+                        match run_quiet_cmd(&uv_argv[0], &args, Some(&target_c), &envs) {
+                            Ok((true, out)) if has_engine_venv(&target_c) => {
+                                return Ok(out);
+                            }
+                            Ok((_, out)) => {
+                                last_out = out;
+                            }
+                            Err(e) => {
+                                last_out = e;
+                            }
+                        }
+                    }
+                    Err(last_out)
+                })
+                .await
+                .map_err(|e| e.to_string())?;
+
+                match sync_res {
+                    Ok(out) => {
+                        repaired_venv = true;
+                        let tail: String = out.lines().rev().take(6).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("\n");
+                        logs.push(format!("[OK] .venv created via uv sync\n{tail}"));
+                    }
+                    Err(err) => {
+                        let short: String = err.lines().rev().take(8).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("\n");
+                        logs.push(format!("[FAIL] uv sync: {short}"));
+                        errors.push(format!("创建 .venv 失败：{short}"));
+                    }
+                }
+            }
+            Err(e) => {
+                logs.push(format!("[FAIL] uv setup: {e}"));
+                errors.push(format!("准备 uv 失败：{e}"));
+            }
+        }
+    } else {
+        logs.push("[OK] .venv already exists".to_string());
+    }
+
+    // 2. Repair CUDA 13 cuBLAS DLLs on Windows
+    #[cfg(windows)]
+    {
+        if !check_cublas(target_dir) {
+            emit_repair(
+                app,
+                &target_str,
+                "cublas",
+                "running",
+                "正在从旧版引擎复制或下载 CUDA 13 cuBLAS 运行库…",
+                &logs.join("\n"),
+                emit_dl_stage,
+            );
+            match repair_cublas_windows(app, target_dir, sibling_dirs).await {
+                Ok(msg) => {
+                    repaired_cublas = true;
+                    logs.push(format!("[OK] {msg}"));
+                }
+                Err(e) => {
+                    logs.push(format!("[FAIL] cuBLAS: {e}"));
+                    errors.push(format!("补齐 cuBLAS 失败：{e}"));
+                }
+            }
+        } else {
+            logs.push("[OK] CUDA 13 cuBLAS available".to_string());
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = &mut repaired_cublas;
+    }
+
+    // 3. Verify with `basalt doctor --json`
+    emit_repair(
+        app,
+        &target_str,
+        "doctor",
+        "running",
+        "正在运行 basalt doctor 复检验证环境…",
+        &logs.join("\n"),
+        emit_dl_stage,
+    );
+    let cfg_c = settings.clone();
+    let dir_s = target_str.clone();
+    let doctor_res = tokio::task::spawn_blocking(move || run_basalt_doctor(&cfg_c, Some(&dir_s)))
+        .await
+        .map_err(|e| e.to_string())?;
+    let doctor_val = match doctor_res {
+        Ok(v) => v,
+        Err(e) => json!({ "ok": false, "code": -1, "output": e, "checks": [] }),
+    };
+
+    let venv_ok = has_engine_venv(target_dir);
+    let cublas_ok = check_cublas(target_dir);
+    let doc_ok = doctor_val.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
+    let all_ok = errors.is_empty() && venv_ok && cublas_ok && doc_ok;
+
+    if let Some(doc_out) = doctor_val.get("output").and_then(|v| v.as_str()) {
+        if !doc_out.is_empty() {
+            logs.push(format!("--- basalt doctor ---\n{doc_out}"));
+        }
+    }
+
+    let final_log = logs.join("\n");
+    let summary = if all_ok {
+        "环境修复完成并通过 basalt doctor 自检"
+    } else if !errors.is_empty() {
+        errors[0].as_str()
+    } else {
+        "已补齐基础环境，但 basalt doctor 仍有异常项，请查看诊断输出"
+    };
+
+    emit_repair(
+        app,
+        &target_str,
+        if all_ok { "done" } else { "error" },
+        if all_ok { "done" } else { "error" },
+        summary,
+        &final_log,
+        emit_dl_stage,
+    );
+
+    Ok(json!({
+        "ok": all_ok,
+        "path": target_str,
+        "repaired_venv": repaired_venv,
+        "repaired_cublas": repaired_cublas,
+        "has_venv": venv_ok,
+        "has_cublas": cublas_ok,
+        "doctor": doctor_val,
+        "log": final_log,
+        "error": errors.join("; "),
+    }))
 }
 
 pub async fn download_launcher_update(app: &AppHandle, release: &ReleaseInfo) -> Result<String, String> {

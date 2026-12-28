@@ -1,4 +1,5 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useState } from "react";
+import { MarkdownView } from "../components/MarkdownView";
 import { Card, Chip } from "../components/Ui";
 import { useApp } from "../lib/store";
 import { invokeCmd } from "../lib/tauri";
@@ -8,208 +9,6 @@ interface DocHit {
   title?: string;
   snippet?: string;
 }
-
-function renderInline(text: string): React.ReactNode {
-  const parts: React.ReactNode[] = [];
-  const regex = /(`[^`]+`|\*\*[^*]+\*\*|\[[^\]]+\]\([^)]+\))/g;
-  let last = 0;
-  let match: RegExpExecArray | null;
-  let key = 0;
-  while ((match = regex.exec(text)) !== null) {
-    if (match.index > last) {
-      parts.push(text.slice(last, match.index));
-    }
-    const tok = match[0];
-    if (tok.startsWith("`") && tok.endsWith("`")) {
-      parts.push(
-        <code key={key++} className="md-inline-code">
-          {tok.slice(1, -1)}
-        </code>
-      );
-    } else if (tok.startsWith("**") && tok.endsWith("**")) {
-      parts.push(<strong key={key++}>{tok.slice(2, -2)}</strong>);
-    } else if (tok.startsWith("[")) {
-      const m = /^\[([^\]]+)\]\(([^)]+)\)$/.exec(tok);
-      if (m) {
-        parts.push(
-          <a key={key++} href={m[2]} target="_blank" rel="noreferrer" className="md-link">
-            {m[1]}
-          </a>
-        );
-      } else {
-        parts.push(tok);
-      }
-    }
-    last = match.index + tok.length;
-  }
-  if (last < text.length) parts.push(text.slice(last));
-  return parts;
-}
-
-const MarkdownView: React.FC<{ text: string }> = ({ text }) => {
-  const blocks = useMemo(() => {
-    const lines = text.replace(/\r\n/g, "\n").split("\n");
-    const out: React.ReactNode[] = [];
-    let i = 0;
-    let key = 0;
-
-    while (i < lines.length) {
-      const line = lines[i];
-
-      // Fenced code block
-      if (line.trim().startsWith("```")) {
-        const codeLines: string[] = [];
-        i++;
-        while (i < lines.length && !lines[i].trim().startsWith("```")) {
-          codeLines.push(lines[i]);
-          i++;
-        }
-        i++; // skip closing ```
-        out.push(
-          <pre key={key++} className="code-block md-code-block">
-            {codeLines.join("\n")}
-          </pre>
-        );
-        continue;
-      }
-
-      // Blank line
-      if (!line.trim()) {
-        i++;
-        continue;
-      }
-
-      // Headings
-      const hm = /^(#{1,4})\s+(.+)$/.exec(line);
-      if (hm) {
-        const lvl = hm[1].length;
-        const content = renderInline(hm[2]);
-        if (lvl === 1) out.push(<h1 key={key++}>{content}</h1>);
-        else if (lvl === 2) out.push(<h2 key={key++}>{content}</h2>);
-        else if (lvl === 3) out.push(<h3 key={key++}>{content}</h3>);
-        else out.push(<h4 key={key++}>{content}</h4>);
-        i++;
-        continue;
-      }
-
-      // Horizontal rule
-      if (/^[-*_]{3,}\s*$/.test(line.trim())) {
-        out.push(<hr key={key++} className="md-hr" />);
-        i++;
-        continue;
-      }
-
-      // Blockquote
-      if (line.trim().startsWith(">")) {
-        const qLines: string[] = [];
-        while (i < lines.length && lines[i].trim().startsWith(">")) {
-          qLines.push(lines[i].trim().replace(/^>\s?/, ""));
-          i++;
-        }
-        out.push(
-          <blockquote key={key++} className="md-quote">
-            {renderInline(qLines.join(" "))}
-          </blockquote>
-        );
-        continue;
-      }
-
-      // Markdown table
-      if (line.includes("|") && i + 1 < lines.length && /^\s*\|?[\s:-]+\|[\s|:-]*$/.test(lines[i + 1])) {
-        const parseCells = (row: string) =>
-          row
-            .trim()
-            .replace(/^\||\|$/g, "")
-            .split("|")
-            .map((c) => c.trim());
-        const headers = parseCells(line);
-        i += 2;
-        const rows: string[][] = [];
-        while (i < lines.length && lines[i].includes("|") && lines[i].trim()) {
-          rows.push(parseCells(lines[i]));
-          i++;
-        }
-        out.push(
-          <div key={key++} className="table-wrap" style={{ margin: "10px 0" }}>
-            <table className="data-table">
-              <thead>
-                <tr>
-                  {headers.map((h, ci) => (
-                    <th key={ci}>{renderInline(h)}</th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody>
-                {rows.map((r, ri) => (
-                  <tr key={ri}>
-                    {headers.map((_, ci) => (
-                      <td key={ci}>{renderInline(r[ci] || "")}</td>
-                    ))}
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        );
-        continue;
-      }
-
-      // Unordered list
-      if (/^\s*[-*+]\s+/.test(line)) {
-        const items: string[] = [];
-        while (i < lines.length && /^\s*[-*+]\s+/.test(lines[i])) {
-          items.push(lines[i].replace(/^\s*[-*+]\s+/, ""));
-          i++;
-        }
-        out.push(
-          <ul key={key++} className="md-list">
-            {items.map((it, idx) => (
-              <li key={idx}>{renderInline(it)}</li>
-            ))}
-          </ul>
-        );
-        continue;
-      }
-
-      // Ordered list
-      if (/^\s*\d+\.\s+/.test(line)) {
-        const items: string[] = [];
-        while (i < lines.length && /^\s*\d+\.\s+/.test(lines[i])) {
-          items.push(lines[i].replace(/^\s*\d+\.\s+/, ""));
-          i++;
-        }
-        out.push(
-          <ol key={key++} className="md-list">
-            {items.map((it, idx) => (
-              <li key={idx}>{renderInline(it)}</li>
-            ))}
-          </ol>
-        );
-        continue;
-      }
-
-      // Paragraph
-      const pLines: string[] = [];
-      while (
-        i < lines.length &&
-        lines[i].trim() &&
-        !lines[i].trim().startsWith("```") &&
-        !/^(#{1,4})\s+/.test(lines[i]) &&
-        !/^\s*[-*+]\s+/.test(lines[i]) &&
-        !/^\s*\d+\.\s+/.test(lines[i]) &&
-        !lines[i].trim().startsWith(">")
-      ) {
-        pLines.push(lines[i]);
-        i++;
-      }
-      out.push(<p key={key++}>{renderInline(pLines.join(" "))}</p>);
-    }
-
-    return out;
-  }, [text]);
-
-  return <div className="md-body selectable">{blocks}</div>;
-};
 
 export const DocsPage: React.FC = () => {
   const { connected, settings, toast, t } = useApp();
@@ -222,35 +21,31 @@ export const DocsPage: React.FC = () => {
   const [content, setContent] = useState("");
   const [loading, setLoading] = useState(false);
 
-  const readDoc = useCallback(
-    async (path: string, mode: "online" | "local") => {
-      setSelected(path);
-      try {
-        if (mode === "online") {
-          const res = await invokeCmd<any>("api_get", {
-            path: `/api/docs/read?path=${encodeURIComponent(path)}`,
-          });
-          setContent(typeof res === "string" ? res : res?.content || res?.text || JSON.stringify(res, null, 2));
-        } else {
-          const txt = await invokeCmd<string>("docs_read_local", { path });
-          setContent(typeof txt === "string" ? txt : String(txt || ""));
-        }
-      } catch (e) {
-        // Fallback to local doc read if online read failed
-        if (mode === "online") {
-          try {
-            const txt = await invokeCmd<string>("docs_read_local", { path });
-            setContent(txt);
-            return;
-          } catch {
-            // ignore fallback failure
-          }
-        }
-        setContent(String(e));
+  const readDoc = useCallback(async (path: string, mode: "online" | "local") => {
+    setSelected(path);
+    try {
+      if (mode === "online") {
+        const res = await invokeCmd<any>("api_get", {
+          path: `/api/docs/read?path=${encodeURIComponent(path)}`,
+        });
+        setContent(typeof res === "string" ? res : res?.content || res?.text || JSON.stringify(res, null, 2));
+      } else {
+        const txt = await invokeCmd<string>("docs_read_local", { path });
+        setContent(typeof txt === "string" ? txt : String(txt || ""));
       }
-    },
-    []
-  );
+    } catch (e) {
+      if (mode === "online") {
+        try {
+          const txt = await invokeCmd<string>("docs_read_local", { path });
+          setContent(txt);
+          return;
+        } catch {
+          // ignore
+        }
+      }
+      setContent(String(e));
+    }
+  }, []);
 
   const loadLocalDocs = useCallback(
     async (q = "") => {
@@ -304,7 +99,6 @@ export const DocsPage: React.FC = () => {
           }
           return;
         }
-        // Fallback to local docs if engine returned empty list on blank query
         await loadLocalDocs(q);
       } catch {
         await loadLocalDocs(q);

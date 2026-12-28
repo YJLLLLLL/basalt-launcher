@@ -613,24 +613,46 @@ pub fn check_cublas(engine_root: &Path) -> bool {
     }
     #[cfg(windows)]
     {
-        let dlls = ["cublas64_13.dll", "cublas64_12.dll", "cublasLt64_13.dll", "cublasLt64_12.dll"];
+        let dlls = ["cublas64_13.dll", "cublasLt64_13.dll"];
+        let has_any = |dir: &Path| dlls.iter().any(|dll| dir.join(dll).is_file());
         let search_dirs = [
             engine_root.join("bin"),
             engine_root.to_path_buf(),
             engine_root.join(".venv/Lib/site-packages/nvidia/cublas/bin"),
         ];
-        for d in &search_dirs {
-            for dll in &dlls {
-                if d.join(dll).is_file() {
-                    return true;
-                }
-            }
+        if search_dirs.iter().any(|d| has_any(d)) {
+            return true;
         }
         if let Ok(path_env) = std::env::var("PATH") {
             for entry in path_env.split(';') {
                 let p = Path::new(entry.trim());
-                for dll in &dlls {
-                    if p.join(dll).is_file() {
+                if !entry.trim().is_empty() && has_any(p) {
+                    return true;
+                }
+            }
+        }
+        let mut cuda_roots: Vec<PathBuf> = vec![
+            PathBuf::from(r"C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA"),
+            PathBuf::from(r"C:\Program Files (x86)\NVIDIA GPU Computing Toolkit\CUDA"),
+        ];
+        for env_key in ["CUDA_PATH", "CUDA_HOME"] {
+            if let Ok(val) = std::env::var(env_key) {
+                if !val.trim().is_empty() {
+                    cuda_roots.push(PathBuf::from(val.trim()));
+                }
+            }
+        }
+        for root in cuda_roots {
+            if !root.is_dir() {
+                continue;
+            }
+            if has_any(&root.join("bin/x64")) || has_any(&root.join("bin")) {
+                return true;
+            }
+            if let Ok(rd) = fs::read_dir(&root) {
+                for ent in rd.flatten() {
+                    let p = ent.path();
+                    if p.is_dir() && (has_any(&p.join("bin/x64")) || has_any(&p.join("bin"))) {
                         return true;
                     }
                 }
@@ -755,6 +777,24 @@ pub fn resolve_engine_argv(settings: &Settings) -> Result<(Vec<String>, Option<P
 
     let venv_win = root.join(".venv/Scripts/python.exe");
     let venv_unix = root.join(".venv/bin/python");
+    let mut missing = Vec::new();
+    if !venv_win.is_file() && !venv_unix.is_file() {
+        missing.push("Python 运行环境 (.venv)");
+    }
+    if !check_cublas(root) {
+        missing.push("CUDA 13 cuBLAS 运行库");
+    }
+    if !missing.is_empty() {
+        let folder = root
+            .file_name()
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_else(|| root.to_string_lossy().to_string());
+        return Err(format!(
+            "引擎 {folder} 缺少 {}，无法直接启动。请前往「引擎管理」点击「一键修复环境」自动补齐后再启动。",
+            missing.join("、")
+        ));
+    }
+
     if venv_win.is_file() {
         argv.push("--python".to_string());
         argv.push(venv_win.to_string_lossy().to_string());
@@ -1510,7 +1550,7 @@ pub fn run_basalt_doctor(settings: &Settings, engine_dir_opt: Option<&str>) -> R
         .ok_or_else(|| format!("basalt executable not found in {}", dir.display()))?;
 
     let mut cmd = Command::new(&exe);
-    cmd.arg("doctor").current_dir(&dir);
+    cmd.args(["doctor", "--json"]).current_dir(&dir);
     let venv_win = dir.join(".venv/Scripts/python.exe");
     let venv_unix = dir.join(".venv/bin/python");
     if venv_win.is_file() {
@@ -1524,10 +1564,64 @@ pub fn run_basalt_doctor(settings: &Settings, engine_dir_opt: Option<&str>) -> R
     let out = cmd.output().map_err(|e| format!("Failed to run doctor: {e}"))?;
     let stdout = String::from_utf8_lossy(&out.stdout).to_string();
     let stderr = String::from_utf8_lossy(&out.stderr).to_string();
+    let combined = format!("{stdout}{stderr}").trim().to_string();
+
+    if let Some(idx) = combined.find('{') {
+        if let Ok(parsed) = serde_json::from_str::<Value>(&combined[idx..]) {
+            let ok = parsed.get("ok").and_then(|v| v.as_bool()).unwrap_or(out.status.success());
+            let checks = parsed.get("checks").cloned().unwrap_or_else(|| json!([]));
+            let python_exe = parsed
+                .pointer("/python/executable")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let mut lines = Vec::new();
+            if let Some(arr) = checks.as_array() {
+                for ck in arr {
+                    let st = ck.get("status").and_then(|v| v.as_str()).unwrap_or("info");
+                    let id = ck.get("id").and_then(|v| v.as_str()).unwrap_or("check");
+                    let msg = ck.get("message").and_then(|v| v.as_str()).unwrap_or("");
+                    let tag = if st == "ok" { "[OK]" } else if st == "warn" { "[WARN]" } else { "[FAIL]" };
+                    lines.push(format!("{tag} {id}: {msg}"));
+                }
+            }
+            let readable = if lines.is_empty() { combined.clone() } else { lines.join("\n") };
+            return Ok(json!({
+                "ok": ok,
+                "code": out.status.code().unwrap_or(-1),
+                "output": readable,
+                "checks": checks,
+                "python": python_exe,
+                "dir": dir.to_string_lossy().to_string(),
+            }));
+        }
+    }
+
+    // Fallback to plain `basalt doctor` if --json wasn't supported
+    let mut cmd2 = Command::new(&exe);
+    cmd2.arg("doctor").current_dir(&dir);
+    if venv_win.is_file() {
+        cmd2.args(["--python", &venv_win.to_string_lossy()]);
+    } else if venv_unix.is_file() {
+        cmd2.args(["--python", &venv_unix.to_string_lossy()]);
+    }
+    #[cfg(windows)]
+    cmd2.creation_flags(CREATE_NO_WINDOW);
+    let out2 = cmd2.output().unwrap_or(out);
+    let txt2 = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out2.stdout),
+        String::from_utf8_lossy(&out2.stderr)
+    )
+    .trim()
+    .to_string();
+
     Ok(json!({
-        "ok": out.status.success(),
-        "code": out.status.code().unwrap_or(-1),
-        "output": format!("{stdout}{stderr}").trim().to_string(),
+        "ok": out2.status.success(),
+        "code": out2.status.code().unwrap_or(-1),
+        "output": txt2,
+        "checks": [],
+        "python": "",
         "dir": dir.to_string_lossy().to_string(),
     }))
 }

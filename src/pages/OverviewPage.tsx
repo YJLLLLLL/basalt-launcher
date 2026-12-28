@@ -337,27 +337,27 @@ export const OverviewPage: React.FC = () => {
             <SegBar
               height={11}
               segments={[
-                { frac: vFrac, color: "var(--green-bright)" },
-                { frac: pFrac, color: "var(--accent)" },
-                { frac: cFrac, color: "var(--orange-bright)" },
-                { frac: sFrac, color: "var(--red-bright)" },
+                { frac: vFrac, color: "#10B981" },
+                { frac: pFrac, color: "#1E88F5" },
+                { frac: cFrac, color: "#E88B14" },
+                { frac: sFrac, color: "#6D83A3" },
               ]}
             />
             <div className="legend-row">
               <span>
-                <span className="legend-dot" style={{ background: "var(--green-bright)" }} />
+                <span className="legend-dot" style={{ background: "#10B981" }} />
                 {t("ov.tier.vram")} {Math.round(vFrac * 100)}%
               </span>
               <span>
-                <span className="legend-dot" style={{ background: "var(--accent)" }} />
+                <span className="legend-dot" style={{ background: "#1E88F5" }} />
                 {t("ov.tier.peer")} {Math.round(pFrac * 100)}%
               </span>
               <span>
-                <span className="legend-dot" style={{ background: "var(--orange-bright)" }} />
+                <span className="legend-dot" style={{ background: "#E88B14" }} />
                 {t("ov.tier.ram")} {Math.round(cFrac * 100)}%
               </span>
               <span>
-                <span className="legend-dot" style={{ background: "var(--red-bright)" }} />
+                <span className="legend-dot" style={{ background: "#6D83A3" }} />
                 {zh ? "固态盘" : "SSD"} {Math.round(sFrac * 100)}%
               </span>
             </div>
@@ -390,19 +390,19 @@ export const OverviewPage: React.FC = () => {
               </div>
               <div className="legend-row" style={{ fontSize: 12 }}>
                 <span>
-                  <span className="legend-dot" style={{ background: "var(--green-bright)" }} />
+                  <span className="legend-dot" style={{ background: "#10B981" }} />
                   {t("ov.tier.vram")}
                 </span>
                 <span>
-                  <span className="legend-dot" style={{ background: "var(--accent)" }} />
+                  <span className="legend-dot" style={{ background: "#1E88F5" }} />
                   {t("ov.tier.peer")}
                 </span>
                 <span>
-                  <span className="legend-dot" style={{ background: "var(--orange-bright)" }} />
+                  <span className="legend-dot" style={{ background: "#E88B14" }} />
                   {t("ov.tier.ram")}
                 </span>
                 <span>
-                  <span className="legend-dot" style={{ background: "var(--red-bright)" }} />
+                  <span className="legend-dot" style={{ background: "#6D83A3" }} />
                   {zh ? "固态盘" : "SSD"}
                 </span>
               </div>

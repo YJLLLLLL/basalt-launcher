@@ -1,6 +1,7 @@
 import React, { useState } from "react";
 import { useApp } from "../lib/store";
 import { invokeCmd } from "../lib/tauri";
+import { MarkdownView } from "./MarkdownView";
 
 export const Card: React.FC<{
   title?: string;
@@ -237,12 +238,18 @@ export const UpdateModal: React.FC = () => {
 
   return (
     <div className="modal-backdrop" onClick={() => setUpdateModalOpen(false)}>
-      <div className="modal-card" onClick={(e) => e.stopPropagation()}>
+      <div role="dialog" aria-modal="true" className="modal-card" style={{ maxWidth: 560 }} onClick={(e) => e.stopPropagation()}>
         <div className="modal-title">
-          {settings.lang === "zh" ? `发现新版本 ${rel.tag}` : `Update Available: ${rel.tag}`}
+          {settings.lang === "zh" ? `发现启动器新版本 ${rel.tag}` : `Launcher Update Available: ${rel.tag}`}
         </div>
-        <div className="code-block" style={{ maxHeight: 240, overflowY: "auto" }}>
-          {rel.body || (settings.lang === "zh" ? "暂无更新说明" : "No release notes provided.")}
+        <div className="modal-notes-box">
+          {rel.body ? (
+            <MarkdownView text={rel.body} />
+          ) : (
+            <div style={{ color: "var(--text-secondary)", fontSize: 13 }}>
+              {settings.lang === "zh" ? "暂无更新说明" : "No release notes provided."}
+            </div>
+          )}
         </div>
         <div className="modal-footer">
           <button type="button" className="btn btn-secondary" onClick={() => setUpdateModalOpen(false)}>

@@ -35,7 +35,7 @@ use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
 use tokio::sync::watch;
 use updater::{
     apply_launcher_update_and_restart, check_engine_update, check_launcher_update,
-    download_and_install_engine, download_launcher_update, ReleaseInfo,
+    download_and_install_engine, download_launcher_update, repair_engine_environment, ReleaseInfo,
 };
 
 struct AppState {
@@ -638,10 +638,26 @@ async fn check_updates(engine_local_ver: Option<String>, state: State<'_, AppSta
 #[tauri::command]
 async fn download_engine_release(
     release: ReleaseInfo,
+    auto_repair: Option<bool>,
     app: AppHandle,
     state: State<'_, AppState>,
-) -> Result<String, String> {
+) -> Result<Value, String> {
     let cfg = state.get_settings();
+    let was_running = cfg.is_local_mode()
+        && (state.engine.is_alive()
+            || *state
+                .telemetry
+                .connected
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()));
+
+    if was_running {
+        let eng = state.engine.clone();
+        let app_stop = app.clone();
+        let cfg_stop = cfg.clone();
+        let _ = tokio::task::spawn_blocking(move || eng.stop(&app_stop, &cfg_stop)).await;
+    }
+
     let parent = resolve_active_engine_dir(&cfg)
         .and_then(|p| p.parent().map(|d| d.to_path_buf()))
         .or_else(|| {
@@ -652,12 +668,40 @@ async fn download_engine_release(
         let mut g = state.engine_dl_cancel.lock().unwrap_or_else(|e| e.into_inner());
         *g = Some(cancel.clone());
     }
-    let installed_dir = download_and_install_engine(&app, &release, parent, cancel).await?;
+    let installed_res = download_and_install_engine(&app, &release, parent, cancel).await;
     {
         let mut g = state.engine_dl_cancel.lock().unwrap_or_else(|e| e.into_inner());
         *g = None;
     }
-    // Automatically point settings.engine_dir to the newly installed engine
+    let installed_dir = installed_res?;
+
+    // Automatically repair .venv (uv sync) and CUDA 13 cuBLAS DLLs so the new version can actually start!
+    let do_repair = auto_repair.unwrap_or(true);
+    let repair_res = if do_repair {
+        let cfg_scan = cfg.clone();
+        let siblings: Vec<PathBuf> = tokio::task::spawn_blocking(move || {
+            scan_engine_versions(&cfg_scan)
+                .into_iter()
+                .map(|v| PathBuf::from(v.path))
+                .collect()
+        })
+        .await
+        .unwrap_or_default();
+
+        repair_engine_environment(&app, &cfg, &PathBuf::from(&installed_dir), &siblings, true)
+            .await
+            .unwrap_or_else(|e| json!({ "ok": false, "error": e }))
+    } else {
+        let _ = app.emit(
+            "engine-download-progress",
+            json!({ "done": 1, "total": 1, "speed": 0, "stage": "done", "state": "done", "path": installed_dir }),
+        );
+        json!({ "ok": true, "skipped": true })
+    };
+
+    let repair_ok = repair_res.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
+
+    // Switch settings.engine_dir to the newly installed engine
     let mut next_cfg = state.get_settings();
     next_cfg.engine_dir = installed_dir.clone();
     let _ = save_settings(&next_cfg);
@@ -665,8 +709,56 @@ async fn download_engine_release(
         let mut g = state.settings.lock().unwrap_or_else(|e| e.into_inner());
         *g = next_cfg.clone();
     }
-    let _ = state.settings_tx.send(next_cfg);
-    Ok(installed_dir)
+    let _ = state.settings_tx.send(next_cfg.clone());
+
+    let mut restarted = false;
+    if was_running && repair_ok {
+        let eng = state.engine.clone();
+        let app_start = app.clone();
+        if let Ok(Ok(_)) = tokio::task::spawn_blocking(move || eng.start(&app_start, &next_cfg)).await {
+            restarted = true;
+        }
+    }
+
+    Ok(json!({
+        "path": installed_dir,
+        "repair": repair_res,
+        "restarted": restarted,
+        "was_running": was_running,
+    }))
+}
+
+#[tauri::command]
+async fn repair_engine_env(
+    path: String,
+    switch_after: Option<bool>,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<Value, String> {
+    let cfg = state.get_settings();
+    let cfg_scan = cfg.clone();
+    let siblings: Vec<PathBuf> = tokio::task::spawn_blocking(move || {
+        scan_engine_versions(&cfg_scan)
+            .into_iter()
+            .map(|v| PathBuf::from(v.path))
+            .collect()
+    })
+    .await
+    .unwrap_or_default();
+
+    let res = repair_engine_environment(&app, &cfg, &PathBuf::from(&path), &siblings, false).await?;
+    let ok = res.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
+    if switch_after.unwrap_or(false) && ok {
+        let mut next_cfg = state.get_settings();
+        next_cfg.engine_dir = path.clone();
+        let _ = save_settings(&next_cfg);
+        {
+            let mut g = state.settings.lock().unwrap_or_else(|e| e.into_inner());
+            *g = next_cfg.clone();
+        }
+        let _ = state.settings_tx.send(next_cfg);
+    }
+    Ok(res)
 }
 
 #[tauri::command]
@@ -870,6 +962,7 @@ pub fn run() {
             cancel_model_download,
             check_updates,
             download_engine_release,
+            repair_engine_env,
             cancel_engine_download,
             download_update_launcher,
             install_update_and_restart,
