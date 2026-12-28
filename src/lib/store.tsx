@@ -1,0 +1,412 @@
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
+import { createTranslator } from "./i18n";
+import { invokeCmd, listenEvent } from "./tauri";
+import type {
+  BootstrapPayload,
+  DownloadProgress,
+  EngineProcessState,
+  EngineSnapshot,
+  HardwarePayload,
+  LogEntry,
+  MonitorRequest,
+  NavKey,
+  SavingsSummary,
+  Settings,
+  TabKey,
+  UpdateCheckResult,
+} from "./types";
+
+export const NAV_TABS: Record<NavKey, TabKey[]> = {
+  ov: ["ov"],
+  slots: ["slots"],
+  hw: ["hw"],
+  eng: ["eng"],
+  models: ["models", "lib"],
+  run: ["bench", "docs", "tools"],
+  chat: ["chat"],
+  svc: ["svc", "req", "logs"],
+  set: ["set"],
+};
+
+const TAB_OWNER: Record<TabKey, NavKey> = {
+  ov: "ov",
+  slots: "slots",
+  hw: "hw",
+  eng: "eng",
+  models: "models",
+  lib: "models",
+  bench: "run",
+  docs: "run",
+  tools: "run",
+  chat: "chat",
+  svc: "svc",
+  req: "svc",
+  logs: "svc",
+  set: "set",
+};
+
+interface ToastItem {
+  id: number;
+  text: string;
+}
+
+interface AppStoreValue {
+  ready: boolean;
+  version: string;
+  dataDir: string;
+  localMode: boolean;
+  lanIp: string;
+  settings: Settings;
+  connected: boolean;
+  engineProc: EngineProcessState;
+  snapshot: EngineSnapshot | null;
+  lastSnapshot: EngineSnapshot | null;
+  status: Record<string, unknown> | null;
+  health: Record<string, unknown> | null;
+  props: Record<string, unknown> | null;
+  monitor: { requests?: MonitorRequest[]; capacity?: number } | null;
+  savings: SavingsSummary;
+  hw: HardwarePayload | null;
+  logs: LogEntry[];
+  downloads: Record<string, DownloadProgress>;
+  launcherUpdate: UpdateCheckResult | null;
+  navKey: NavKey;
+  tab: TabKey;
+  connectModalOpen: boolean;
+  updateModalOpen: boolean;
+  closeModalOpen: boolean;
+  toasts: ToastItem[];
+  t: (key: string) => string;
+  navigate: (target: NavKey | TabKey, sub?: TabKey) => void;
+  patchSettings: (patch: Partial<Settings>) => Promise<void>;
+  toast: (text: string) => void;
+  clearLogs: () => void;
+  setConnectModalOpen: (v: boolean) => void;
+  setUpdateModalOpen: (v: boolean) => void;
+  setCloseModalOpen: (v: boolean) => void;
+  startEngine: () => Promise<void>;
+  stopEngine: () => Promise<void>;
+  checkLauncherUpdate: (manual?: boolean) => Promise<void>;
+}
+
+const DEFAULT_SETTINGS: Settings = {
+  upstream: "http://127.0.0.1:8080",
+  api_key: "",
+  lang: "zh",
+  slots: 3,
+  models: [],
+  bench: null,
+  engine_cmd: "",
+  engine_cwd: "",
+  engine_dir: "",
+  engine_stop_cmd: "",
+  engine_config: "",
+  models_dir: "",
+  watchdog_stop_cmd: "",
+  watchdog_start_cmd: "",
+  close_action: "ask",
+  theme: "light",
+  ui_scale: 1.0,
+  autostart: false,
+  auto_model: "",
+  auto_check_update: true,
+  skip_version: "",
+  pending_update: "",
+  pending_version: "",
+};
+
+const EMPTY_SAVINGS: SavingsSummary = {
+  today_cost: 0,
+  today_reqs: 0,
+  today_in: 0,
+  today_out: 0,
+  today_cache: 0,
+  week_cost: 0,
+  week_reqs: 0,
+  week_tokens: 0,
+  days: [],
+};
+
+const AppStore = createContext<AppStoreValue | null>(null);
+
+export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const [ready, setReady] = useState(false);
+  const [version, setVersion] = useState("2.0.0");
+  const [dataDir, setDataDir] = useState("");
+  const [localMode, setLocalMode] = useState(true);
+  const [lanIp, setLanIp] = useState("127.0.0.1");
+  const [settings, setSettings] = useState<Settings>(DEFAULT_SETTINGS);
+  const [connected, setConnected] = useState(false);
+  const [engineProc, setEngineProc] = useState<EngineProcessState>({
+    state: "idle",
+    pid: null,
+    started_at: null,
+    ready_s: null,
+    last_error: "",
+    last_cmd: "",
+    port_pid: null,
+  });
+  const [snapshot, setSnapshot] = useState<EngineSnapshot | null>(null);
+  const [lastSnapshot, setLastSnapshot] = useState<EngineSnapshot | null>(null);
+  const [status, setStatus] = useState<Record<string, unknown> | null>(null);
+  const [health, setHealth] = useState<Record<string, unknown> | null>(null);
+  const [props, setProps] = useState<Record<string, unknown> | null>(null);
+  const [monitor, setMonitor] = useState<{ requests?: MonitorRequest[]; capacity?: number } | null>(null);
+  const [savings, setSavings] = useState<SavingsSummary>(EMPTY_SAVINGS);
+  const [hw, setHw] = useState<HardwarePayload | null>(null);
+  const [logs, setLogs] = useState<LogEntry[]>([]);
+  const [downloads, setDownloads] = useState<Record<string, DownloadProgress>>({});
+  const [launcherUpdate, setLauncherUpdate] = useState<UpdateCheckResult | null>(null);
+  const [navKey, setNavKey] = useState<NavKey>("ov");
+  const [tab, setTab] = useState<TabKey>("ov");
+  const [connectModalOpen, setConnectModalOpen] = useState(false);
+  const [updateModalOpen, setUpdateModalOpen] = useState(false);
+  const [closeModalOpen, setCloseModalOpen] = useState(false);
+  const [toasts, setToasts] = useState<ToastItem[]>([]);
+
+  const toast = useCallback((text: string) => {
+    const id = Date.now() + Math.random();
+    setToasts((prev) => [...prev.slice(-3), { id, text }]);
+    window.setTimeout(() => {
+      setToasts((prev) => prev.filter((x) => x.id !== id));
+    }, 3200);
+  }, []);
+
+  const t = useMemo(() => createTranslator(settings.lang), [settings.lang]);
+
+  // Apply theme & UI scale cleanly via DOM root attributes (zero re-layout storms!)
+  useEffect(() => {
+    document.documentElement.setAttribute("data-theme", settings.theme);
+    document.documentElement.lang = settings.lang === "zh" ? "zh-CN" : "en";
+    document.documentElement.style.fontSize = `${Math.round(13.5 * (settings.ui_scale || 1.0) * 10) / 10}px`;
+  }, [settings.theme, settings.lang, settings.ui_scale]);
+
+  const checkLauncherUpdate = useCallback(
+    async (manual = false) => {
+      try {
+        const res = await invokeCmd<{ launcher: UpdateCheckResult }>("check_updates", {});
+        if (res?.launcher) {
+          setLauncherUpdate(res.launcher);
+          if (manual) {
+            if (res.launcher.state === "outdated") {
+              setUpdateModalOpen(true);
+            } else if (res.launcher.state === "latest") {
+              toast(settings.lang === "zh" ? `已是最新版本 v${version}` : `Up to date (v${version})`);
+            } else {
+              toast(settings.lang === "zh" ? "暂时无法连接到 GitHub Releases" : "Unable to reach GitHub Releases");
+            }
+          }
+        }
+      } catch (e) {
+        if (manual) toast(String(e));
+      }
+    },
+    [settings.lang, toast, version]
+  );
+
+  // Bootstrap + Tauri async event listeners
+  useEffect(() => {
+    let alive = true;
+    const unsubs: Array<() => void> = [];
+
+    (async () => {
+      try {
+        const boot = await invokeCmd<BootstrapPayload>("get_bootstrap");
+        if (!alive) return;
+        setVersion(boot.version || "2.0.0");
+        setDataDir(boot.data_dir || "");
+        setLocalMode(boot.local_mode);
+        setLanIp(boot.lan_ip || "127.0.0.1");
+        setSettings(boot.settings);
+        setConnected(boot.connected);
+        setEngineProc(boot.engine_proc);
+        setSnapshot(boot.state_snapshot);
+        if (boot.state_snapshot) setLastSnapshot(boot.state_snapshot);
+        setStatus(boot.status);
+        setHealth(boot.health);
+        setProps(boot.props);
+        setMonitor(boot.monitor);
+        if (boot.savings) setSavings(boot.savings);
+        if (boot.hw) setHw(boot.hw);
+        setReady(true);
+
+        if (boot.settings.auto_check_update) {
+          window.setTimeout(() => {
+            invokeCmd<{ launcher: UpdateCheckResult }>("check_updates", {})
+              .then((r) => {
+                if (alive && r?.launcher) setLauncherUpdate(r.launcher);
+              })
+              .catch(() => {});
+          }, 2500);
+        }
+      } catch {
+        if (alive) setReady(true);
+      }
+    })();
+
+    (async () => {
+      unsubs.push(
+        await listenEvent<EngineSnapshot>("engine-state", (s) => {
+          setSnapshot(s);
+          setLastSnapshot(s);
+          setConnected(true);
+        })
+      );
+      unsubs.push(
+        await listenEvent<{ connected: boolean }>("connection-state", (p) => {
+          setConnected(p.connected);
+          if (!p.connected) setSnapshot(null);
+        })
+      );
+      unsubs.push(
+        await listenEvent<EngineProcessState>("engine-proc", (p) => {
+          setEngineProc(p);
+        })
+      );
+      unsubs.push(
+        await listenEvent<{
+          status: Record<string, unknown> | null;
+          health: Record<string, unknown> | null;
+          props: Record<string, unknown> | null;
+          monitor: { requests?: MonitorRequest[]; capacity?: number } | null;
+          savings: SavingsSummary;
+          engine_proc: EngineProcessState;
+        }>("service-poll", (p) => {
+          setStatus(p.status);
+          setHealth(p.health);
+          if (p.props) setProps(p.props);
+          if (p.monitor) setMonitor(p.monitor);
+          if (p.savings) setSavings(p.savings);
+          if (p.engine_proc) setEngineProc(p.engine_proc);
+        })
+      );
+      unsubs.push(
+        await listenEvent<HardwarePayload>("hw-update", (p) => {
+          setHw(p);
+        })
+      );
+      unsubs.push(
+        await listenEvent<{ reset?: boolean; lines?: LogEntry[] }>("engine-logs", (p) => {
+          setLogs((prev) => {
+            const base = p.reset ? [] : prev;
+            const incoming = Array.isArray(p.lines) ? p.lines : [];
+            if (!incoming.length && !p.reset) return prev;
+            const merged = [...base, ...incoming];
+            return merged.length > 2500 ? merged.slice(-1800) : merged;
+          });
+        })
+      );
+      unsubs.push(
+        await listenEvent<DownloadProgress>("download-progress", (p) => {
+          setDownloads((prev) => ({ ...prev, [p.id]: p }));
+        })
+      );
+      unsubs.push(
+        await listenEvent("window-close-requested", () => {
+          setCloseModalOpen(true);
+        })
+      );
+    })();
+
+    return () => {
+      alive = false;
+      unsubs.forEach((u) => u());
+    };
+  }, []);
+
+  const navigate = useCallback((target: NavKey | TabKey, sub?: TabKey) => {
+    if (target in NAV_TABS) {
+      const nk = target as NavKey;
+      const subs = NAV_TABS[nk];
+      const nextSub = sub && subs.includes(sub) ? sub : subs[0];
+      setNavKey(nk);
+      setTab(nextSub);
+    } else {
+      const tk = target as TabKey;
+      const nk = TAB_OWNER[tk] || "ov";
+      setNavKey(nk);
+      setTab(tk);
+    }
+  }, []);
+
+  const patchSettings = useCallback(async (patch: Partial<Settings>) => {
+    const res = await invokeCmd<{ settings: Settings; local_mode: boolean }>("update_settings", {
+      patch,
+    });
+    if (res?.settings) {
+      setSettings(res.settings);
+      setLocalMode(res.local_mode);
+    } else {
+      setSettings((prev) => ({ ...prev, ...patch }));
+    }
+  }, []);
+
+  const startEngine = useCallback(async () => {
+    try {
+      const st = await invokeCmd<EngineProcessState>("engine_start");
+      if (st) setEngineProc(st);
+      toast(settings.lang === "zh" ? "正在启动 Basalt 引擎…" : "Starting Basalt engine…");
+    } catch (e) {
+      toast(String(e));
+    }
+  }, [settings.lang, toast]);
+
+  const stopEngine = useCallback(async () => {
+    try {
+      const st = await invokeCmd<EngineProcessState>("engine_stop");
+      if (st) setEngineProc(st);
+      toast(settings.lang === "zh" ? "引擎已停止" : "Engine stopped");
+    } catch (e) {
+      toast(String(e));
+    }
+  }, [settings.lang, toast]);
+
+  const clearLogs = useCallback(() => setLogs([]), []);
+
+  const value: AppStoreValue = {
+    ready,
+    version,
+    dataDir,
+    localMode,
+    lanIp,
+    settings,
+    connected,
+    engineProc,
+    snapshot,
+    lastSnapshot,
+    status,
+    health,
+    props,
+    monitor,
+    savings,
+    hw,
+    logs,
+    downloads,
+    launcherUpdate,
+    navKey,
+    tab,
+    connectModalOpen,
+    updateModalOpen,
+    closeModalOpen,
+    toasts,
+    t,
+    navigate,
+    patchSettings,
+    toast,
+    clearLogs,
+    setConnectModalOpen,
+    setUpdateModalOpen,
+    setCloseModalOpen,
+    startEngine,
+    stopEngine,
+    checkLauncherUpdate,
+  };
+
+  return <AppStore.Provider value={value}>{children}</AppStore.Provider>;
+};
+
+export function useApp(): AppStoreValue {
+  const ctx = useContext(AppStore);
+  if (!ctx) throw new Error("useApp must be used inside AppProvider");
+  return ctx;
+}

@@ -1,0 +1,557 @@
+use chrono::{Duration, Local, TimeZone};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+pub const APP_VERSION: &str = "2.0.0";
+pub const LAUNCHER_REPO: &str = "YJLLLLLL/basalt-launcher";
+pub const ENGINE_REPO: &str = "jesdga95/basalt";
+pub const SLOTS_MIN: u32 = 1;
+pub const SLOTS_MAX: u32 = 64;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    pub upstream: String,
+    pub api_key: String,
+    pub lang: String,
+    pub slots: u32,
+    pub models: Vec<String>,
+    pub bench: Option<Value>,
+    pub engine_cmd: String,
+    pub engine_cwd: String,
+    pub engine_dir: String,
+    pub engine_stop_cmd: String,
+    pub engine_config: String,
+    pub models_dir: String,
+    pub watchdog_stop_cmd: String,
+    pub watchdog_start_cmd: String,
+    pub close_action: String,
+    pub theme: String,
+    pub ui_scale: f64,
+    pub autostart: bool,
+    pub auto_model: String,
+    pub auto_check_update: bool,
+    pub skip_version: String,
+    pub pending_update: String,
+    pub pending_version: String,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            upstream: "http://127.0.0.1:8080".to_string(),
+            api_key: String::new(),
+            lang: "zh".to_string(),
+            slots: 3,
+            models: Vec::new(),
+            bench: None,
+            engine_cmd: String::new(),
+            engine_cwd: String::new(),
+            engine_dir: String::new(),
+            engine_stop_cmd: String::new(),
+            engine_config: String::new(),
+            models_dir: String::new(),
+            watchdog_stop_cmd: String::new(),
+            watchdog_start_cmd: String::new(),
+            close_action: "ask".to_string(),
+            theme: "light".to_string(),
+            ui_scale: 1.0,
+            autostart: false,
+            auto_model: String::new(),
+            auto_check_update: true,
+            skip_version: String::new(),
+            pending_update: String::new(),
+            pending_version: String::new(),
+        }
+    }
+}
+
+impl Settings {
+    pub fn sanitize(&mut self) {
+        if self.upstream.trim().is_empty() {
+            self.upstream = "http://127.0.0.1:8080".to_string();
+        } else {
+            self.upstream = self.upstream.trim().trim_end_matches('/').to_string();
+        }
+        self.slots = self.slots.clamp(SLOTS_MIN, SLOTS_MAX);
+        if self.lang != "zh" && self.lang != "en" {
+            self.lang = "zh".to_string();
+        }
+        if !matches!(self.close_action.as_str(), "ask" | "exit" | "hide") {
+            self.close_action = "ask".to_string();
+        }
+        if self.theme != "light" && self.theme != "dark" {
+            self.theme = "light".to_string();
+        }
+        if !self.ui_scale.is_finite() || self.ui_scale < 0.75 || self.ui_scale > 2.5 {
+            self.ui_scale = 1.0;
+        }
+    }
+
+    pub fn is_local_mode(&self) -> bool {
+        if !self.engine_cmd.trim().is_empty()
+            || !self.engine_config.trim().is_empty()
+            || !self.engine_dir.trim().is_empty()
+        {
+            return true;
+        }
+        is_loopback_url(&self.upstream)
+    }
+}
+
+pub fn is_loopback_url(url: &str) -> bool {
+    let stripped = url
+        .trim()
+        .strip_prefix("http://")
+        .or_else(|| url.trim().strip_prefix("https://"))
+        .unwrap_or(url.trim());
+    let host_port = stripped.split('/').next().unwrap_or("");
+    let host = if host_port.starts_with('[') {
+        host_port
+            .split(']')
+            .next()
+            .unwrap_or("")
+            .trim_start_matches('[')
+    } else {
+        host_port.split(':').next().unwrap_or("")
+    };
+    let h = host.to_ascii_lowercase();
+    h == "127.0.0.1" || h == "localhost" || h == "::1" || h == "0.0.0.0" || h.is_empty()
+}
+
+pub fn app_home_dir() -> PathBuf {
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            return dir.to_path_buf();
+        }
+    }
+    std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
+}
+
+fn dir_writable(dir: &Path) -> bool {
+    if fs::create_dir_all(dir).is_err() {
+        return false;
+    }
+    let probe = dir.join(".basalt_write_test");
+    if fs::write(&probe, b"ok").is_ok() {
+        let _ = fs::remove_file(&probe);
+        true
+    } else {
+        false
+    }
+}
+
+pub fn data_dir() -> PathBuf {
+    let beside = app_home_dir().join("basalt-launcher-data");
+    if dir_writable(&beside) {
+        return beside;
+    }
+    if let Some(local) = dirs::data_local_dir() {
+        let fallback = local.join("basalt-launcher-data");
+        if dir_writable(&fallback) {
+            return fallback;
+        }
+    }
+    let home = dirs::home_dir()
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join(".basalt-launcher-data");
+    let _ = fs::create_dir_all(&home);
+    home
+}
+
+pub fn config_file_path() -> PathBuf {
+    data_dir().join("basalt-launcher.json")
+}
+
+pub fn prices_file_path() -> PathBuf {
+    data_dir().join("basalt-prices.json")
+}
+
+pub fn usage_daily_path() -> PathBuf {
+    data_dir().join("basalt-usage-daily.json")
+}
+
+pub fn atomic_write_json<T: Serialize>(path: &Path, val: &T) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    let tmp = path.with_extension("json.tmp");
+    let data = serde_json::to_string_pretty(val).map_err(|e| e.to_string())?;
+    fs::write(&tmp, data).map_err(|e| e.to_string())?;
+    fs::rename(&tmp, path).or_else(|_| {
+        let _ = fs::copy(&tmp, path);
+        let _ = fs::remove_file(&tmp);
+        Ok::<(), std::io::Error>(())
+    }).map_err(|e| e.to_string())
+}
+
+pub fn migrate_legacy_data() {
+    let dd = data_dir();
+    let Some(home) = dirs::home_dir() else {
+        return;
+    };
+    let pairs = [
+        (home.join(".basalt-launcher.json"), dd.join("basalt-launcher.json")),
+        (app_home_dir().join("basalt-launcher.json"), dd.join("basalt-launcher.json")),
+        (home.join(".basalt-prices.json"), dd.join("basalt-prices.json")),
+        (home.join(".basalt-usage-daily.json"), dd.join("basalt-usage-daily.json")),
+    ];
+    for (src, dst) in pairs {
+        if src != dst && src.is_file() && !dst.is_file() {
+            if let Ok(raw) = fs::read(&src) {
+                let _ = fs::write(&dst, raw);
+            }
+        }
+    }
+}
+
+pub fn cleanup_old_exe() {
+    if let Ok(exe) = std::env::current_exe() {
+        let old = PathBuf::from(format!("{}.old", exe.display()));
+        if old.is_file() {
+            let _ = fs::remove_file(old);
+        }
+    }
+}
+
+pub fn load_settings() -> Settings {
+    migrate_legacy_data();
+    let mut best: Option<(usize, Settings)> = None;
+    let mut candidates = vec![config_file_path(), app_home_dir().join("basalt-launcher.json")];
+    if let Some(home) = dirs::home_dir() {
+        candidates.push(home.join(".basalt-launcher.json"));
+    }
+
+    for path in candidates {
+        if !path.is_file() {
+            continue;
+        }
+        if let Ok(raw) = fs::read_to_string(&path) {
+            if let Ok(parsed) = serde_json::from_str::<Settings>(&raw) {
+                let score = [
+                    !parsed.upstream.is_empty(),
+                    !parsed.api_key.is_empty(),
+                    !parsed.engine_cwd.is_empty(),
+                    !parsed.engine_config.is_empty(),
+                ]
+                .iter()
+                .filter(|&&b| b)
+                .count();
+                if best.as_ref().map(|(s, _)| score > *s).unwrap_or(true) {
+                    best = Some((score, parsed));
+                }
+            }
+        }
+    }
+
+    let mut settings = best.map(|(_, s)| s).unwrap_or_default();
+
+    // Environment overrides
+    if let Ok(v) = std::env::var("BASALT_UPSTREAM") {
+        if !v.trim().is_empty() {
+            settings.upstream = v;
+        }
+    }
+    if let Ok(v) = std::env::var("BASALT_API_KEY") {
+        if !v.trim().is_empty() {
+            settings.api_key = v;
+        }
+    }
+    if let Ok(v) = std::env::var("BASALT_LANG") {
+        if !v.trim().is_empty() {
+            settings.lang = v;
+        }
+    }
+    if let Ok(v) = std::env::var("BASALT_SLOTS") {
+        if let Ok(n) = v.trim().parse::<u32>() {
+            settings.slots = n;
+        }
+    }
+    if let Ok(v) = std::env::var("BASALT_ENGINE_CONFIG") {
+        if !v.trim().is_empty() {
+            settings.engine_config = v;
+        }
+    }
+    if let Ok(v) = std::env::var("BASALT_MODELS_DIR") {
+        if !v.trim().is_empty() {
+            settings.models_dir = v;
+        }
+    }
+
+    settings.sanitize();
+    settings
+}
+
+pub fn save_settings(settings: &Settings) -> Result<(), String> {
+    atomic_write_json(&config_file_path(), settings)
+}
+
+// ---------------------------------------------------------------- Pricing & Savings Ledger
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PriceRate {
+    #[serde(rename = "in")]
+    pub input: f64,
+    pub out: f64,
+    pub cache_hit: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PricesDoc {
+    #[serde(rename = "_note", default)]
+    pub note: String,
+    pub default: PriceRate,
+    pub models: HashMap<String, PriceRate>,
+}
+
+impl Default for PricesDoc {
+    fn default() -> Self {
+        let mut models = HashMap::new();
+        models.insert("deepseek-flash".into(), PriceRate { input: 1.0, out: 4.0, cache_hit: 0.02 });
+        models.insert("deepseek-v4-pro".into(), PriceRate { input: 4.5, out: 13.5, cache_hit: 0.15 });
+        models.insert("deepseek-v4-flash".into(), PriceRate { input: 0.22, out: 0.66, cache_hit: 0.007 });
+        models.insert("claude-sonnet".into(), PriceRate { input: 21.0, out: 105.0, cache_hit: 2.1 });
+        models.insert("claude-opus".into(), PriceRate { input: 105.0, out: 525.0, cache_hit: 10.5 });
+        models.insert("gpt-5".into(), PriceRate { input: 9.0, out: 72.0, cache_hit: 0.9 });
+        models.insert("glm-5".into(), PriceRate { input: 0.5, out: 2.0, cache_hit: 0.1 });
+        models.insert("kimi-k2".into(), PriceRate { input: 1.0, out: 4.0, cache_hit: 0.1 });
+        models.insert("minimax".into(), PriceRate { input: 1.0, out: 4.0, cache_hit: 0.1 });
+        Self {
+            note: "元/百万 token，官方定价快照；可在服务页省钱统计里修改".into(),
+            default: PriceRate { input: 1.0, out: 4.0, cache_hit: 0.02 },
+            models,
+        }
+    }
+}
+
+pub fn load_prices() -> PricesDoc {
+    let p = prices_file_path();
+    if let Ok(raw) = fs::read_to_string(&p) {
+        if let Ok(doc) = serde_json::from_str::<PricesDoc>(&raw) {
+            return doc;
+        }
+    }
+    PricesDoc::default()
+}
+
+pub fn save_prices(doc: &PricesDoc) -> Result<(), String> {
+    atomic_write_json(&prices_file_path(), doc)
+}
+
+pub fn price_for<'a>(doc: &'a PricesDoc, model: &str) -> &'a PriceRate {
+    let low = model.trim().to_ascii_lowercase();
+    if let Some(r) = doc.models.get(&low) {
+        return r;
+    }
+    for (k, r) in &doc.models {
+        let kl = k.to_ascii_lowercase();
+        if !kl.is_empty() && (low.contains(&kl) || kl.contains(&low)) {
+            return r;
+        }
+    }
+    &doc.default
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct DailyEntry {
+    pub in_tok: u64,
+    pub out_tok: u64,
+    pub cache_tok: u64,
+    pub reqs: u64,
+    pub cost_yuan: f64,
+    #[serde(default)]
+    pub seen_ids: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct UsageLedger {
+    pub days: HashMap<String, DailyEntry>,
+}
+
+pub fn load_usage_ledger() -> UsageLedger {
+    let p = usage_daily_path();
+    if let Ok(raw) = fs::read_to_string(&p) {
+        if let Ok(ledger) = serde_json::from_str::<UsageLedger>(&raw) {
+            return ledger;
+        }
+    }
+    UsageLedger::default()
+}
+
+pub fn merge_monitor_requests(requests: &[Value]) -> Value {
+    let prices = load_prices();
+    let mut ledger = load_usage_ledger();
+    let mut dirty = false;
+
+    for r in requests {
+        let id = r
+            .get("id")
+            .and_then(|v| v.as_str().map(|s| s.to_string()).or_else(|| v.as_i64().map(|n| n.to_string())))
+            .unwrap_or_default();
+        if id.is_empty() {
+            continue;
+        }
+        let state = r.get("state").and_then(|v| v.as_str()).unwrap_or("");
+        if state == "running" || state == "queued" {
+            continue;
+        }
+        let ts = r
+            .get("started_at")
+            .or_else(|| r.get("finished_at"))
+            .and_then(|v| v.as_f64())
+            .unwrap_or(0.0);
+        let day = if ts > 1_000_000_000.0 {
+            Local
+                .timestamp_opt(ts as i64, 0)
+                .single()
+                .map(|dt| dt.format("%Y-%m-%d").to_string())
+                .unwrap_or_else(|| Local::now().format("%Y-%m-%d").to_string())
+        } else {
+            Local::now().format("%Y-%m-%d").to_string()
+        };
+
+        let entry = ledger.days.entry(day).or_default();
+        if entry.seen_ids.contains(&id) {
+            continue;
+        }
+
+        let u = r.get("usage");
+        let t = r.get("timings");
+        let prompt = u
+            .and_then(|x| x.get("prompt_tokens").or_else(|| x.get("input_tokens")))
+            .or_else(|| t.and_then(|x| x.get("prompt_n")))
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0);
+        let cached = t
+            .and_then(|x| x.get("cache_n"))
+            .or_else(|| u.and_then(|x| x.get("prompt_tokens_details")).and_then(|x| x.get("cached_tokens")))
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0)
+            .min(prompt);
+        let out_tok = u
+            .and_then(|x| x.get("completion_tokens").or_else(|| x.get("output_tokens")))
+            .or_else(|| t.and_then(|x| x.get("predicted_n")))
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0);
+
+        if prompt == 0 && out_tok == 0 {
+            continue;
+        }
+
+        let model = r.get("model").and_then(|v| v.as_str()).unwrap_or("");
+        let rate = price_for(&prices, model);
+        let uncached = prompt.saturating_sub(cached);
+        let cost = (uncached as f64 * rate.input
+            + cached as f64 * rate.cache_hit
+            + out_tok as f64 * rate.out)
+            / 1_000_000.0;
+
+        entry.in_tok += prompt;
+        entry.out_tok += out_tok;
+        entry.cache_tok += cached;
+        entry.reqs += 1;
+        entry.cost_yuan += cost;
+        entry.seen_ids.push(id);
+        if entry.seen_ids.len() > 2000 {
+            let drain = entry.seen_ids.len() - 1000;
+            entry.seen_ids.drain(0..drain);
+        }
+        dirty = true;
+    }
+
+    if dirty {
+        let _ = atomic_write_json(&usage_daily_path(), &ledger);
+    }
+
+    build_savings_summary(&ledger)
+}
+
+pub fn build_savings_summary(ledger: &UsageLedger) -> Value {
+    let today = Local::now().date_naive();
+    let mut series = Vec::with_capacity(7);
+    let mut week_cost = 0.0;
+    let mut week_reqs = 0u64;
+    let mut week_tokens = 0u64;
+
+    for offset in (0..7).rev() {
+        let d = today - Duration::days(offset);
+        let key = d.format("%Y-%m-%d").to_string();
+        let label = d.format("%m-%d").to_string();
+        let ent = ledger.days.get(&key);
+        let cost = ent.map(|e| e.cost_yuan).unwrap_or(0.0);
+        let reqs = ent.map(|e| e.reqs).unwrap_or(0);
+        let in_t = ent.map(|e| e.in_tok).unwrap_or(0);
+        let out_t = ent.map(|e| e.out_tok).unwrap_or(0);
+        week_cost += cost;
+        week_reqs += reqs;
+        week_tokens += in_t + out_t;
+        series.push(json!({
+            "date": key,
+            "label": label,
+            "cost": (cost * 1000.0).round() / 1000.0,
+            "reqs": reqs,
+            "in_tok": in_t,
+            "out_tok": out_t,
+        }));
+    }
+
+    let today_key = today.format("%Y-%m-%d").to_string();
+    let today_ent = ledger.days.get(&today_key);
+    json!({
+        "today_cost": today_ent.map(|e| (e.cost_yuan * 1000.0).round() / 1000.0).unwrap_or(0.0),
+        "today_reqs": today_ent.map(|e| e.reqs).unwrap_or(0),
+        "today_in": today_ent.map(|e| e.in_tok).unwrap_or(0),
+        "today_out": today_ent.map(|e| e.out_tok).unwrap_or(0),
+        "today_cache": today_ent.map(|e| e.cache_tok).unwrap_or(0),
+        "week_cost": (week_cost * 1000.0).round() / 1000.0,
+        "week_reqs": week_reqs,
+        "week_tokens": week_tokens,
+        "days": series,
+    })
+}
+
+// ---------------------------------------------------------------- Windows Autostart
+
+#[cfg(windows)]
+pub fn set_autostart(on: bool) -> Result<(), String> {
+    use winreg::enums::*;
+    use winreg::RegKey;
+    let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+    let (key, _) = hkcu
+        .create_subkey(r"Software\Microsoft\Windows\CurrentVersion\Run")
+        .map_err(|e| e.to_string())?;
+    if on {
+        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+        let val = format!("\"{}\"", exe.display());
+        key.set_value("BasaltLauncher", &val)
+            .map_err(|e| e.to_string())?;
+    } else {
+        let _ = key.delete_value("BasaltLauncher");
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+pub fn set_autostart(_on: bool) -> Result<(), String> {
+    Ok(())
+}
+
+#[cfg(windows)]
+pub fn get_autostart() -> bool {
+    use winreg::enums::*;
+    use winreg::RegKey;
+    let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+    if let Ok(key) = hkcu.open_subkey(r"Software\Microsoft\Windows\CurrentVersion\Run") {
+        let val: Result<String, _> = key.get_value("BasaltLauncher");
+        return val.map(|s| !s.is_empty()).unwrap_or(false);
+    }
+    false
+}
+
+#[cfg(not(windows))]
+pub fn get_autostart() -> bool {
+    false
+}

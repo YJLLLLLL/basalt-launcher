@@ -1,22 +1,11 @@
 name: build
 
-# 推送 tag 时自动在 Windows 上打包 exe 并挂到 Release；
-# 平时推到 main 只产出 artifact，方便确认能打包成功。
-#
-# 版本号的唯一来源是 gui.py 的 APP_VERSION：
-#   · basalt-gui.spec 读它写进 exe 的 Windows 版本资源（右键 → 属性 → 详细信息）
-#   · 本文件读它用于 artifact 名、Release 标题，并在打包后校验 exe 里真的是这个号
-# 改版本只改 gui.py 那一处，不要在这里或 spec 里另写一个字符串。
 on:
   push:
-    branches: [main]
+    branches: [main, "feat/**"]
     tags: ["v*"]
   workflow_dispatch:
 
-# 必须显式给 contents: write。从 2023 年起公共仓库新建的 workflow 默认是只读权限，
-# 不写这一段的话 softprops/action-gh-release 会报
-#   "Resource not accessible by integration" (403)，
-# 表现是打包成功、artifact 也传上去了，只有挂 Release 那一步失败。
 permissions:
   contents: write
 
@@ -26,72 +15,57 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-node@v4
         with:
-          python-version: "3.11"
+          node-version: 22
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: "./src-tauri -> target"
 
       - name: Read version
         id: ver
-        shell: bash
-        # 从 gui.py 里扫一行 APP_VERSION，不 import（导入会连带初始化 tkinter 环境）
-        run: |
-          V=$(grep -oP '^APP_VERSION\s*=\s*[\x22\x27]\K[^\x22\x27]+' gui.py | head -1)
-          if [ -z "$V" ]; then
-            echo "::error file=gui.py::找不到 APP_VERSION"
-            exit 1
-          fi
-          echo "version=$V" >> "$GITHUB_OUTPUT"
-          echo "读到版本号: $V"
-
-      - name: Install deps
-        run: |
-          python -m pip install --upgrade pip
-          pip install pillow pyinstaller
-
-      - name: Build
-        # BASALT_CONDA 留空时 spec 会用 sys.prefix；官方 runner 的 Python 不带
-        # Library/bin 下的 tcl86t.dll / ffi.dll，spec 里已做存在性判断，缺失就跳过。
-        run: python -m PyInstaller basalt-gui.spec --noconfirm --clean
-
-      - name: Verify version embedded
         shell: pwsh
-        # 打包成功不等于版本写进去了：版本资源文件生成失败时 PyInstaller 会静默跳过，
-        # 出来的 exe 属性一片空白。这里读出来跟源码比，不一致就让 job 失败。
         run: |
-          $v = (Get-Item dist/basalt-launcher.exe).VersionInfo
-          Write-Host "FileVersion    = $($v.FileVersion)"
-          Write-Host "ProductVersion = $($v.ProductVersion)"
-          Write-Host "FileDescription= $($v.FileDescription)"
-          $want = "${{ steps.ver.outputs.version }}"
-          if ($v.FileVersion -ne $want) {
-            throw "exe 的 FileVersion ($($v.FileVersion)) 与 gui.py 的 APP_VERSION ($want) 不一致"
-          }
-          if ($v.ProductVersion -ne $want) {
-            throw "exe 的 ProductVersion ($($v.ProductVersion)) 与 gui.py 的 APP_VERSION ($want) 不一致"
-          }
+          $conf = Get-Content -Raw "src-tauri/tauri.conf.json" | ConvertFrom-Json
+          $v = $conf.version
+          if (-not $v) { throw "Cannot read version from src-tauri/tauri.conf.json" }
+          "version=$v" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          Write-Host "Version: $v"
 
-      - name: Package folder zip
+      - name: Install frontend deps
+        run: npm ci --ignore-scripts=false
+
+      - name: Build Tauri v2 standalone binary
+        run: npx tauri build --no-bundle
+
+      - name: Verify executable
         shell: pwsh
-        # 发布物是 basalt-launcher.zip：解压得到一个 basalt-launcher\ 文件夹，
-        # 里面是 basalt-launcher.exe 和一个空的 basalt-launcher-data\ 数据目录。
-        # 用户看到的始终是「exe + 数据目录」并排装在一个文件夹里，不会再满地散落。
         run: |
-          $root = Join-Path "dist" "pkg"
-          $app  = Join-Path $root  "basalt-launcher"
-          $data = Join-Path $app   "basalt-launcher-data"
-          if (Test-Path $root) { Remove-Item -Recurse -Force $root }
-          New-Item -ItemType Directory -Force -Path $data | Out-Null
-          Copy-Item -Force "dist/basalt-launcher.exe" (Join-Path $app "basalt-launcher.exe")
-          # 显式写目录条目：空目录不会随文件树进 zip，这样解压后 basalt-launcher-data\ 一定在
+          $exe = "src-tauri/target/release/basalt-launcher.exe"
+          if (-not (Test-Path $exe)) { throw "Missing built exe: $exe" }
+          $item = Get-Item $exe
+          Write-Host "Built: $($item.FullName) ($([math]::Round($item.Length / 1MB, 2)) MB)"
+          Write-Host "FileVersion = $($item.VersionInfo.FileVersion)"
+          Write-Host "ProductName = $($item.VersionInfo.ProductName)"
+
+      - name: Package portable folder zip
+        shell: pwsh
+        run: |
+          $exe = Resolve-Path "src-tauri/target/release/basalt-launcher.exe"
+          New-Item -ItemType Directory -Force -Path "dist" | Out-Null
+          $zipPath = "dist/basalt-launcher.zip"
+          if (Test-Path $zipPath) { Remove-Item -Force $zipPath }
           Add-Type -AssemblyName System.IO.Compression.FileSystem
-          $zip = [System.IO.Compression.ZipFile]::Open("dist/basalt-launcher.zip", "Create")
+          $zip = [System.IO.Compression.ZipFile]::Open($zipPath, "Create")
           $zip.CreateEntry("basalt-launcher/") | Out-Null
           $zip.CreateEntry("basalt-launcher/basalt-launcher-data/") | Out-Null
-          [System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip, (Resolve-Path "dist/basalt-launcher.exe"), "basalt-launcher/basalt-launcher.exe") | Out-Null
+          [System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip, $exe, "basalt-launcher/basalt-launcher.exe") | Out-Null
           $zip.Dispose()
-          # 用 python 确认 zip 里既有 exe 也有数据目录条目
-          python -c "import zipfile; z=zipfile.ZipFile('dist/basalt-launcher.zip'); names=z.namelist(); print(names); assert any(n.endswith('basalt-launcher.exe') for n in names), 'zip missing exe'; assert any(n.rstrip('/') == 'basalt-launcher/basalt-launcher-data' for n in names), 'zip missing data dir'"
-          Get-Item "dist/basalt-launcher.zip" | Format-List Name, Length
+          Get-Item $zipPath | Format-List Name, Length
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
@@ -103,9 +77,6 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          # 标题与说明一律英文：仓库对外发布，使用者不限语种
-          # 只挂 zip 主包：解压得到 basalt-launcher\ 文件夹（exe + basalt-launcher-data\）。
-          # 不再挂裸 exe，避免页面上出现「两个下载」让人不知道点哪个。
           name: Basalt Launcher v${{ steps.ver.outputs.version }}
           files: dist/basalt-launcher.zip
           generate_release_notes: true

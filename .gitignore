@@ -1,44 +1,22 @@
-# 构建产物
-# 仓库只放源码，exe 挂 Release（推 tag 时由 .github/workflows 自动打包）
-build/
+# Dependencies & builds
+node_modules/
 dist/
+src-tauri/target/
+src-tauri/gen/
+
+# Python cache (for standalone basalt_gateway.py)
 __pycache__/
-*.exe
-*.zip
-*.bak
-*.bak_*
 *.pyc
 *.pyo
 
-# 由 basalt-gui.spec 在打包时自动生成（版本资源），不入库
-_version_info.txt
-
-# 本地配置与诊断输出（**含密钥，切勿提交**）
+# Runtime / user local config & data
 basalt-launcher.json
-config.json
-basalt-diagnostics.txt
-*.tmp
-# 启动器数据目录（程序旁）：配置、价格表、按日用量、uv、诊断——全含本机状态
 basalt-launcher-data/
-
-# 网关的 key 账本与用量记录：里面有明文 key，绝对不能入库
+basalt-launcher*.zip
+basalt-launcher*.exe
+*.part
+*.log
 keys.json
 usage.json
-keys.json.tmp
-
-# 开发期临时脚本、日志、截图、探针输出
-_dev/
-_probe/
-_shots/
-_*.py
-_*.log
-_*.txt
-_*.bmp
-_*.png
-probe_out.txt
-
-# 编辑器与系统
-.idea/
-.vscode/
 .DS_Store
 Thumbs.db
