@@ -1203,14 +1203,18 @@ mod tests {
         fs::write(&valid_path, &buf).unwrap();
         assert!(is_valid_windows_exe(&valid_path));
 
+        let (maj, min, _patch) = version_tuple(APP_VERSION);
+        let newer_tag = format!("v{maj}.{}.0", min + 1);
+        let same_tag = format!("v{APP_VERSION}");
+
         // Newer version + valid file -> kept
         s.pending_update = valid_path.to_string_lossy().to_string();
-        s.pending_version = "v2.1.0".into();
+        s.pending_version = newer_tag;
         assert!(!sanitize_pending_update(&mut s));
         assert!(!s.pending_update.is_empty());
 
-        // Same version (already upgraded to v2.0.0) -> cleared & file removed
-        s.pending_version = "v2.0.0".into();
+        // Same version (already upgraded to current APP_VERSION) -> cleared & file removed
+        s.pending_version = same_tag;
         assert!(sanitize_pending_update(&mut s));
         assert!(s.pending_update.is_empty());
         assert!(s.pending_version.is_empty());
