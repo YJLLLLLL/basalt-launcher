@@ -238,12 +238,12 @@ impl EngineManager {
             let _ = run_shell_quiet(&settings.engine_stop_cmd);
         }
 
-        // Kill owned child process tree
+        // Kill owned child process tree directly (NEVER climb up to parent basalt-launcher.exe)
         let owned_pid = {
             let mut guard = self.child.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(mut ch) = guard.take() {
                 let pid = ch.id();
-                kill_pid_tree(pid);
+                kill_pid_tree_exact(pid);
                 let _ = ch.kill();
                 let _ = ch.wait();
                 Some(pid)
@@ -252,10 +252,11 @@ impl EngineManager {
             }
         };
 
-        // Also check if another basalt process is listening on the upstream port
+        // Also check if another externally-started basalt process is listening on the upstream port
         let port = extract_port(&settings.upstream).unwrap_or(8080);
+        let self_pid = std::process::id();
         if let Some(info) = probe_port_pid(port) {
-            if info.is_engine && Some(info.pid) != owned_pid {
+            if info.is_engine && info.pid != self_pid && Some(info.pid) != owned_pid {
                 kill_pid_tree(info.pid);
             }
         }
@@ -315,15 +316,50 @@ pub fn run_shell_quiet(cmd_line: &str) -> Result<String, String> {
     ))
 }
 
+/// Returns true only for actual Basalt engine executables (NEVER basalt-launcher.exe).
+#[allow(dead_code)]
+pub fn is_basalt_engine_exe_name(name: &str) -> bool {
+    let low = name.trim().to_ascii_lowercase();
+    if low.is_empty() || low.contains("launcher") {
+        return false;
+    }
+    low == "basalt.exe" || low == "basalt"
+}
+
+/// Kills the exact target PID and its descendants, without climbing up to parent processes.
+pub fn kill_pid_tree_exact(pid: u32) {
+    let self_pid = std::process::id();
+    if pid == 0 || pid == self_pid {
+        return;
+    }
+    #[cfg(windows)]
+    {
+        let mut c = Command::new("taskkill");
+        c.args(["/PID", &pid.to_string(), "/F", "/T"]);
+        c.creation_flags(CREATE_NO_WINDOW);
+        let _ = c.output();
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = Command::new("kill").args(["-TERM", &pid.to_string()]).output();
+    }
+}
+
 pub fn kill_pid_tree(pid: u32) {
+    let self_pid = std::process::id();
+    if pid == 0 || pid == self_pid {
+        return;
+    }
     #[cfg(windows)]
     {
         let root = find_basalt_root_pid(pid);
-        let mut c = Command::new("taskkill");
-        c.args(["/PID", &root.to_string(), "/F", "/T"]);
-        c.creation_flags(CREATE_NO_WINDOW);
-        let _ = c.output();
-        if root != pid {
+        if root > 0 && root != self_pid {
+            let mut c = Command::new("taskkill");
+            c.args(["/PID", &root.to_string(), "/F", "/T"]);
+            c.creation_flags(CREATE_NO_WINDOW);
+            let _ = c.output();
+        }
+        if root != pid && pid != self_pid {
             let mut c2 = Command::new("taskkill");
             c2.args(["/PID", &pid.to_string(), "/F", "/T"]);
             c2.creation_flags(CREATE_NO_WINDOW);
@@ -336,25 +372,32 @@ pub fn kill_pid_tree(pid: u32) {
     }
 }
 
-#[cfg(windows)]
-fn find_basalt_root_pid(pid: u32) -> u32 {
-    let ps = format!(
+#[allow(dead_code)]
+pub fn build_find_basalt_root_ps(pid: u32, self_pid: u32) -> String {
+    format!(
         "$m=@{{}}; Get-CimInstance Win32_Process | ForEach-Object {{ $m[[int]$_.ProcessId]=@($_.ParentProcessId,$_.Name) }}; \
-         $cur={pid}; $root=$cur; \
+         $cur={pid}; $root=$cur; $self={self_pid}; \
          for($i=0;$i -lt 6;$i++){{ \
            if(-not $m.ContainsKey($cur)){{break}}; \
            $pp=[int]$m[$cur][0]; \
-           if($pp -le 0 -or -not $m.ContainsKey($pp)){{break}}; \
+           if($pp -le 0 -or $pp -eq $self -or -not $m.ContainsKey($pp)){{break}}; \
            $nm=(''+$m[$pp][1]).ToLower(); \
-           if($nm.StartsWith('basalt') -or $nm.StartsWith('python')){{ $root=$pp; $cur=$pp }} else {{ break }} \
+           if($nm.Contains('launcher')){{ break }}; \
+           if($nm -eq 'basalt.exe' -or $nm -eq 'basalt' -or $nm.StartsWith('python')){{ $root=$pp; $cur=$pp }} else {{ break }} \
          }}; Write-Output $root"
-    );
+    )
+}
+
+#[cfg(windows)]
+fn find_basalt_root_pid(pid: u32) -> u32 {
+    let self_pid = std::process::id();
+    let ps = build_find_basalt_root_ps(pid, self_pid);
     let mut c = Command::new("powershell");
     c.args(["-NoProfile", "-Command", &ps]);
     c.creation_flags(CREATE_NO_WINDOW);
     if let Ok(out) = c.output() {
         if let Ok(p) = String::from_utf8_lossy(&out.stdout).trim().parse::<u32>() {
-            if p > 0 {
+            if p > 0 && p != self_pid {
                 return p;
             }
         }
@@ -1160,8 +1203,14 @@ fn process_name_for_pid(pid: u32) -> String {
 
 #[cfg(windows)]
 fn is_basalt_engine_pid(pid: u32, name: &str) -> bool {
+    if pid == 0 || pid == std::process::id() {
+        return false;
+    }
     let low = name.to_ascii_lowercase();
-    if low.contains("basalt") {
+    if low.contains("launcher") {
+        return false;
+    }
+    if is_basalt_engine_exe_name(&low) {
         return true;
     }
     if low.starts_with("python") {
@@ -1174,7 +1223,9 @@ fn is_basalt_engine_pid(pid: u32, name: &str) -> bool {
         c.creation_flags(CREATE_NO_WINDOW);
         if let Ok(out) = c.output() {
             let cmdline = String::from_utf8_lossy(&out.stdout).to_ascii_lowercase();
-            if cmdline.contains("basalt") || cmdline.contains("serve.server") {
+            if !cmdline.contains("basalt-launcher")
+                && (cmdline.contains("basalt") || cmdline.contains("serve.server"))
+            {
                 return true;
             }
         }
@@ -1700,3 +1751,28 @@ pub fn read_local_doc(settings: &Settings, rel_path: &str) -> Result<String, Str
     Err(format!("Local document not found: {clean}"))
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn engine_exe_matcher_never_matches_launcher() {
+        assert!(is_basalt_engine_exe_name("basalt.exe"));
+        assert!(is_basalt_engine_exe_name("BASALT.EXE"));
+        assert!(is_basalt_engine_exe_name("basalt"));
+        assert!(!is_basalt_engine_exe_name("basalt-launcher.exe"));
+        assert!(!is_basalt_engine_exe_name("Basalt-Launcher.exe"));
+        assert!(!is_basalt_engine_exe_name("basalt_launcher.exe"));
+        assert!(!is_basalt_engine_exe_name(""));
+    }
+
+    #[test]
+    fn root_pid_script_excludes_self_and_launcher() {
+        let ps = build_find_basalt_root_ps(2222, 1111);
+        assert!(ps.contains("$self=1111;"));
+        assert!(ps.contains("$pp -eq $self"));
+        assert!(ps.contains("$nm.Contains('launcher')"));
+        assert!(ps.contains("$nm -eq 'basalt.exe'"));
+        assert!(!ps.contains("StartsWith('basalt')"));
+    }
+}

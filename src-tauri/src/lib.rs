@@ -739,6 +739,12 @@ async fn cancel_model_download(id: String, state: State<'_, AppState>) -> Result
 // ---------------------------------------------------------------- Updates & Diagnostics
 
 #[tauri::command]
+async fn check_launcher_only() -> Result<Value, String> {
+    let launcher = check_launcher_update().await;
+    Ok(serde_json::to_value(launcher).unwrap_or(Value::Null))
+}
+
+#[tauri::command]
 async fn check_updates(engine_local_ver: Option<String>, state: State<'_, AppState>) -> Result<Value, String> {
     let cfg = state.get_settings();
     let status_ver = state
@@ -930,8 +936,16 @@ async fn download_update_launcher(
 }
 
 #[tauri::command]
-fn install_update_and_restart(new_exe_path: String, app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
-    if !is_valid_windows_exe(Path::new(&new_exe_path)) {
+async fn install_update_and_restart(
+    new_exe_path: String,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    let check_path = new_exe_path.clone();
+    let valid = tokio::task::spawn_blocking(move || is_valid_windows_exe(Path::new(&check_path)))
+        .await
+        .unwrap_or(false);
+    if !valid {
         let mut cfg = state.get_settings();
         if !cfg.pending_update.is_empty() || !cfg.pending_version.is_empty() {
             cfg.pending_update.clear();
@@ -944,12 +958,31 @@ fn install_update_and_restart(new_exe_path: String, app: AppHandle, state: State
         }
         return Err("更新文件不存在或已损坏，请重新下载".to_string());
     }
-    let settings = state.get_settings();
+
+    // Stop owned engine process cleanly (if running) without ever touching basalt-launcher.exe
     if state.engine.is_alive() {
-        let _ = state.engine.stop(&app, &settings);
+        let eng = state.engine.clone();
+        let cfg = state.get_settings();
+        let app_stop = app.clone();
+        let _ = tokio::task::spawn_blocking(move || eng.stop(&app_stop, &cfg)).await;
     }
-    apply_launcher_update_and_restart(&new_exe_path)?;
-    app.exit(0);
+
+    let apply_path = new_exe_path.clone();
+    tokio::task::spawn_blocking(move || apply_launcher_update_and_restart(&apply_path))
+        .await
+        .map_err(|e| e.to_string())??;
+
+    // Immediate visual feedback: hide window, return Ok(()) to IPC, then guarantee process exits
+    if let Some(win) = app.get_webview_window("main") {
+        let _ = win.hide();
+    }
+    let app_exit = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(160));
+        app_exit.exit(0);
+        std::thread::sleep(std::time::Duration::from_millis(1500));
+        std::process::exit(0);
+    });
     Ok(())
 }
 
@@ -1447,6 +1480,7 @@ pub fn run() {
             probe_download_sources,
             start_model_download,
             cancel_model_download,
+            check_launcher_only,
             check_updates,
             download_engine_release,
             repair_engine_env,

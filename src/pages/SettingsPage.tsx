@@ -31,6 +31,7 @@ export const SettingsPage: React.FC = () => {
   const [wdStop, setWdStop] = useState(settings.watchdog_stop_cmd);
   const [wdStart, setWdStart] = useState(settings.watchdog_start_cmd);
   const [rec, setRec] = useState<RecParams | null>(null);
+  const [checkingUpd, setCheckingUpd] = useState(false);
 
   useEffect(() => {
     invokeCmd<{ recommend?: RecParams }>("engine_check_env")
@@ -314,8 +315,26 @@ export const SettingsPage: React.FC = () => {
               checked={settings.auto_check_update}
               onChange={(auto_check_update) => patchSettings({ auto_check_update })}
             />
-            <button type="button" className="btn btn-sm btn-secondary" onClick={() => checkLauncherUpdate(true)}>
-              {settings.lang === "zh" ? "检查更新" : "Check Now"}
+            <button
+              type="button"
+              className="btn btn-sm btn-secondary"
+              disabled={checkingUpd}
+              onClick={async () => {
+                setCheckingUpd(true);
+                try {
+                  await checkLauncherUpdate(true);
+                } finally {
+                  setCheckingUpd(false);
+                }
+              }}
+            >
+              {checkingUpd
+                ? settings.lang === "zh"
+                  ? "检查中…"
+                  : "Checking…"
+                : settings.lang === "zh"
+                ? "检查更新"
+                : "Check Now"}
             </button>
             {launcherUpdate?.state === "outdated" && (
               <button type="button" className="btn btn-sm btn-primary" onClick={() => setUpdateModalOpen(true)}>

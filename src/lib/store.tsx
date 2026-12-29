@@ -142,7 +142,7 @@ const AppStore = createContext<AppStoreValue | null>(null);
 
 export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [ready, setReady] = useState(false);
-  const [version, setVersion] = useState("2.1.0");
+  const [version, setVersion] = useState("2.1.1");
   const [dataDir, setDataDir] = useState("");
   const [localMode, setLocalMode] = useState(true);
   const [lanIp, setLanIp] = useState("127.0.0.1");
@@ -204,21 +204,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const checkLauncherUpdate = useCallback(
     async (manual = false) => {
       try {
-        const res = await invokeCmd<{ launcher: UpdateCheckResult; engine: UpdateCheckResult | null }>("check_updates", {});
-        if (res?.launcher) {
-          setLauncherUpdate(res.launcher);
+        const res = await invokeCmd<UpdateCheckResult>("check_launcher_only", {});
+        if (res && res.state) {
+          setLauncherUpdate(res);
           if (manual) {
-            if (res.launcher.state === "outdated") {
+            if (res.state === "outdated") {
               setUpdateModalOpen(true);
-            } else if (res.launcher.state === "latest") {
+            } else if (res.state === "latest") {
               toast(settings.lang === "zh" ? `启动器已是最新版本 v${version}` : `Launcher is up to date (v${version})`);
             } else {
               toast(settings.lang === "zh" ? "暂时无法连接到 GitHub Releases" : "Unable to reach GitHub Releases");
             }
           }
-        }
-        if (res?.engine) {
-          setEngineUpdate(res.engine);
         }
       } catch (e) {
         if (manual) toast(String(e));
@@ -273,7 +270,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       try {
         const boot = await invokeCmd<BootstrapPayload>("get_bootstrap");
         if (!alive) return;
-        setVersion(boot.version || "2.1.0");
+        setVersion(boot.version || "2.1.1");
         setDataDir(boot.data_dir || "");
         setLocalMode(boot.local_mode);
         setLanIp(boot.lan_ip || "127.0.0.1");
@@ -290,13 +287,21 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         if (boot.hw) setHw(boot.hw);
         setReady(true);
 
-        // Automatically check BOTH launcher and engine updates in background after boot
+        // Check launcher updates fast & independently of engine state; check engine updates separately
         if (boot.settings.auto_check_update) {
+          window.setTimeout(() => {
+            invokeCmd<UpdateCheckResult>("check_launcher_only", {})
+              .then((r) => {
+                if (!alive) return;
+                if (r?.state) setLauncherUpdate(r);
+              })
+              .catch(() => {});
+          }, 400);
           window.setTimeout(() => {
             invokeCmd<{ launcher: UpdateCheckResult; engine: UpdateCheckResult | null }>("check_updates", {})
               .then((r) => {
                 if (!alive) return;
-                if (r?.launcher) setLauncherUpdate(r.launcher);
+                if (r?.launcher && r.launcher.state !== "unknown") setLauncherUpdate(r.launcher);
                 if (r?.engine) setEngineUpdate(r.engine);
               })
               .catch(() => {});

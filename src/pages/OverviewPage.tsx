@@ -15,7 +15,9 @@ export const OverviewPage: React.FC = () => {
     monitor,
     savings,
     settings,
+    launcherUpdate,
     engineUpdate,
+    setUpdateModalOpen,
     navigate,
     startEngine,
     t,
@@ -223,6 +225,31 @@ export const OverviewPage: React.FC = () => {
           {loadedModel && <Chip tone="blue">{modelDisplay(loadedModel)}</Chip>}
         </div>
       </div>
+
+      {launcherUpdate?.state === "outdated" &&
+        (Boolean(settings.pending_update && settings.pending_version === launcherUpdate.latest) ||
+          settings.skip_version !== launcherUpdate.latest) && (
+          <div className="update-banner">
+            <div className="row-gap" style={{ gap: 10 }}>
+              <Chip tone="blue">{zh ? "启动器更新" : "Launcher Update"}</Chip>
+              <span style={{ fontSize: 13, fontWeight: 600, color: "var(--text-primary)" }}>
+                {zh
+                  ? `发现 Basalt 启动器新版本 ${launcherUpdate.latest}（无需启动引擎即可直接更新）`
+                  : `Basalt Launcher ${launcherUpdate.latest} is available (no need to start engine)`}
+              </span>
+            </div>
+            <button type="button" className="btn btn-sm btn-primary" onClick={() => setUpdateModalOpen(true)}>
+              <Icon name="download" size={13} />
+              {settings.pending_update && settings.pending_version === launcherUpdate.latest
+                ? zh
+                  ? `立即重启并更新 ${launcherUpdate.latest}`
+                  : `Restart & Install ${launcherUpdate.latest}`
+                : zh
+                ? `查看并更新 ${launcherUpdate.latest}`
+                : `View & Update ${launcherUpdate.latest}`}
+            </button>
+          </div>
+        )}
 
       {engineUpdate?.state === "outdated" && (
         <div className="update-banner">

@@ -221,6 +221,7 @@ export const UpdateModal: React.FC = () => {
     t,
   } = useApp();
   const [busy, setBusy] = useState(false);
+  const [installing, setInstalling] = useState(false);
   const [sessionDownloaded, setSessionDownloaded] = useState<{ tag: string; path: string } | null>(null);
 
   if (!updateModalOpen || !launcherUpdate?.release) return null;
@@ -265,9 +266,17 @@ export const UpdateModal: React.FC = () => {
   };
 
   const handleInstall = async () => {
+    if (installing) return;
+    setInstalling(true);
+    toast(
+      settings.lang === "zh"
+        ? "正在退出并自动替换重启，请稍候 2 秒…"
+        : "Applying update and restarting…"
+    );
     try {
       await invokeCmd("install_update_and_restart", { newExePath: readyPath });
     } catch (e) {
+      setInstalling(false);
       setSessionDownloaded(null);
       await patchSettings({ pending_update: "", pending_version: "" }).catch(() => {});
       toast(String(e));
@@ -285,7 +294,7 @@ export const UpdateModal: React.FC = () => {
   };
 
   return (
-    <div className="modal-backdrop" onClick={() => !isDownloading && setUpdateModalOpen(false)}>
+    <div className="modal-backdrop" onClick={() => !isDownloading && !installing && setUpdateModalOpen(false)}>
       <div
         role="dialog"
         aria-modal="true"
@@ -354,14 +363,20 @@ export const UpdateModal: React.FC = () => {
             <button
               type="button"
               className="btn btn-secondary"
-              disabled={isDownloading}
+              disabled={isDownloading || installing}
               onClick={() => setUpdateModalOpen(false)}
             >
               {t("common.close")}
             </button>
             {readyPath ? (
-              <button type="button" className="btn btn-primary" onClick={handleInstall}>
-                {settings.lang === "zh" ? "立即重启并更新" : "Restart & Install"}
+              <button type="button" className="btn btn-primary" disabled={installing} onClick={handleInstall}>
+                {installing
+                  ? settings.lang === "zh"
+                    ? "正在重启并更新…"
+                    : "Restarting…"
+                  : settings.lang === "zh"
+                  ? "立即重启并更新"
+                  : "Restart & Install"}
               </button>
             ) : (
               <button type="button" className="btn btn-primary" disabled={isDownloading} onClick={handleDownload}>

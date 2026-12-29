@@ -2,8 +2,6 @@ use crate::config::{app_home_dir, data_dir, Settings, APP_VERSION, ENGINE_REPO, 
 use crate::engine::{check_cublas, run_basalt_doctor, version_tuple};
 #[cfg(windows)]
 use crate::engine::normalize_path_key;
-#[cfg(windows)]
-use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
 use futures_util::StreamExt;
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
@@ -12,6 +10,8 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+#[cfg(windows)]
+use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -22,6 +22,8 @@ use std::os::windows::process::CommandExt;
 
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+#[cfg(windows)]
+const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
 
 const UV_INDEXES: &[Option<&str>] = &[
     Some("https://pypi.tuna.tsinghua.edu.cn/simple"),
@@ -57,7 +59,7 @@ pub struct UpdateCheckResult {
 
 fn gh_client(timeout_secs: u64, use_system_proxy: bool) -> Client {
     let mut b = Client::builder()
-        .connect_timeout(Duration::from_secs(7))
+        .connect_timeout(Duration::from_secs(5))
         .timeout(Duration::from_secs(timeout_secs))
         .user_agent(format!("basalt-launcher/{APP_VERSION}"));
     if !use_system_proxy {
@@ -66,95 +68,143 @@ fn gh_client(timeout_secs: u64, use_system_proxy: bool) -> Client {
     b.build().unwrap_or_else(|_| Client::new())
 }
 
+async fn fetch_release_json_once(client: Client, url: String, page_url: String) -> Option<ReleaseInfo> {
+    let resp = client
+        .get(&url)
+        .header("Accept", "application/vnd.github+json")
+        .send()
+        .await
+        .ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let d = resp.json::<Value>().await.ok()?;
+    let tag = d.get("tag_name").and_then(|v| v.as_str())?;
+    let assets = d
+        .get("assets")
+        .and_then(|a| a.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|x| {
+                    let name = x.get("name")?.as_str()?.to_string();
+                    let url = x.get("browser_download_url")?.as_str()?.to_string();
+                    let size = x.get("size").and_then(|s| s.as_u64()).unwrap_or(0);
+                    Some(ReleaseAsset { name, url, size })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    Some(ReleaseInfo {
+        tag: tag.trim().to_string(),
+        published: d
+            .get("published_at")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string()),
+        body: d
+            .get("body")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string(),
+        url: d
+            .get("html_url")
+            .and_then(|v| v.as_str())
+            .unwrap_or(&page_url)
+            .to_string(),
+        assets,
+    })
+}
+
 pub async fn fetch_latest_release(repo: &str) -> Option<ReleaseInfo> {
-    let direct_client = gh_client(10, false);
-    let proxy_client = gh_client(10, true);
+    let direct_client = gh_client(6, false);
+    let proxy_client = gh_client(6, true);
     let api_url = format!("https://api.github.com/repos/{repo}/releases/latest");
     let page_url = format!("https://github.com/{repo}/releases/latest");
 
-    let attempts: [(&Client, String); 3] = [
-        (&direct_client, format!("https://gh-proxy.com/{api_url}")),
-        (&direct_client, api_url.clone()),
-        (&proxy_client, api_url.clone()),
+    // Race all API routes concurrently so the fastest reachable path (proxy, direct, or mirror) wins in <1s
+    let attempts = vec![
+        (proxy_client.clone(), api_url.clone()),
+        (direct_client.clone(), api_url.clone()),
+        (direct_client.clone(), format!("https://gh-proxy.com/{api_url}")),
     ];
 
-    for (client, u) in &attempts {
-        if let Ok(resp) = client
-            .get(u)
-            .header("Accept", "application/vnd.github+json")
-            .send()
-            .await
-        {
-            if resp.status().is_success() {
-                if let Ok(d) = resp.json::<Value>().await {
-                    if let Some(tag) = d.get("tag_name").and_then(|v| v.as_str()) {
-                        let assets = d
-                            .get("assets")
-                            .and_then(|a| a.as_array())
-                            .map(|arr| {
-                                arr.iter()
-                                    .filter_map(|x| {
-                                        let name = x.get("name")?.as_str()?.to_string();
-                                        let url = x.get("browser_download_url")?.as_str()?.to_string();
-                                        let size = x.get("size").and_then(|s| s.as_u64()).unwrap_or(0);
-                                        Some(ReleaseAsset { name, url, size })
-                                    })
-                                    .collect()
-                            })
-                            .unwrap_or_default();
-                        return Some(ReleaseInfo {
-                            tag: tag.trim().to_string(),
-                            published: d.get("published_at").and_then(|v| v.as_str()).map(|s| s.to_string()),
-                            body: d.get("body").and_then(|v| v.as_str()).unwrap_or("").to_string(),
-                            url: d
-                                .get("html_url")
-                                .and_then(|v| v.as_str())
-                                .unwrap_or(&page_url)
-                                .to_string(),
-                            assets,
-                        });
-                    }
-                }
+    let (tx, mut rx) = tokio::sync::mpsc::channel::<Option<ReleaseInfo>>(attempts.len());
+    let mut handles = Vec::with_capacity(attempts.len());
+    for (client, u) in attempts {
+        let tx_c = tx.clone();
+        let page_c = page_url.clone();
+        handles.push(tokio::spawn(async move {
+            let res = fetch_release_json_once(client, u, page_c).await;
+            let _ = tx_c.send(res).await;
+        }));
+    }
+    drop(tx);
+
+    while let Some(res) = rx.recv().await {
+        if let Some(info) = res {
+            for h in handles {
+                h.abort();
             }
+            return Some(info);
         }
     }
 
-    // Fallback: 302 redirect from /releases/latest (doesn't consume GitHub API rate limit)
-    for use_proxy in [false, true] {
-        let mut b = Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .timeout(Duration::from_secs(9))
-            .user_agent(format!("basalt-launcher/{APP_VERSION}"));
-        if !use_proxy {
-            b = b.no_proxy();
-        }
-        let Ok(no_redir) = b.build() else { continue };
-        let urls = if use_proxy {
-            vec![page_url.clone()]
-        } else {
-            vec![format!("https://gh-proxy.com/{page_url}"), page_url.clone()]
-        };
-        for u in urls {
-            if let Ok(resp) = no_redir.head(&u).send().await {
-                if let Some(loc) = resp.headers().get("location").and_then(|v| v.to_str().ok()) {
-                    if let Some(pos) = loc.find("/releases/tag/") {
-                        let tag = loc[pos + 14..]
-                            .split(['?', '#', '/'])
-                            .next()
-                            .unwrap_or("")
-                            .trim();
-                        if !tag.is_empty() {
-                            return Some(ReleaseInfo {
+    // Fallback: race 302 redirect from /releases/latest (doesn't consume GitHub API rate limit)
+    let redir_attempts: Vec<(bool, String)> = vec![
+        (true, page_url.clone()),
+        (false, page_url.clone()),
+        (false, format!("https://gh-proxy.com/{page_url}")),
+    ];
+    let (rtx, mut rrx) = tokio::sync::mpsc::channel::<Option<ReleaseInfo>>(redir_attempts.len());
+    let mut rhandles = Vec::with_capacity(redir_attempts.len());
+    for (use_proxy, u) in redir_attempts {
+        let tx_c = rtx.clone();
+        let page_c = page_url.clone();
+        rhandles.push(tokio::spawn(async move {
+            let mut b = Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .connect_timeout(Duration::from_secs(5))
+                .timeout(Duration::from_secs(6))
+                .user_agent(format!("basalt-launcher/{APP_VERSION}"));
+            if !use_proxy {
+                b = b.no_proxy();
+            }
+            let out = if let Ok(no_redir) = b.build() {
+                if let Ok(resp) = no_redir.head(&u).send().await {
+                    resp.headers()
+                        .get("location")
+                        .and_then(|v| v.to_str().ok())
+                        .and_then(|loc| {
+                            let pos = loc.find("/releases/tag/")?;
+                            let tag = loc[pos + 14..]
+                                .split(['?', '#', '/'])
+                                .next()
+                                .unwrap_or("")
+                                .trim();
+                            (!tag.is_empty()).then(|| ReleaseInfo {
                                 tag: tag.to_string(),
                                 published: None,
                                 body: String::new(),
-                                url: page_url,
+                                url: page_c,
                                 assets: Vec::new(),
-                            });
-                        }
-                    }
+                            })
+                        })
+                } else {
+                    None
                 }
+            } else {
+                None
+            };
+            let _ = tx_c.send(out).await;
+        }));
+    }
+    drop(rtx);
+
+    while let Some(res) = rrx.recv().await {
+        if let Some(info) = res {
+            for h in rhandles {
+                h.abort();
             }
+            return Some(info);
         }
     }
 
@@ -1053,23 +1103,97 @@ pub fn sanitize_pending_update(settings: &mut Settings) -> bool {
 }
 
 #[allow(dead_code)]
-pub fn build_windows_self_update_ps(src_exe: &str, target_exe: &str, pid: u32) -> String {
-    let src = src_exe.replace('\'', "''");
-    let dst = target_exe.replace('\'', "''");
+pub fn strip_windows_verbatim_prefix(path: &str) -> String {
+    if let Some(rest) = path.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{rest}")
+    } else if let Some(rest) = path.strip_prefix(r"\\?\") {
+        rest.to_string()
+    } else {
+        path.to_string()
+    }
+}
+
+#[allow(dead_code)]
+pub fn build_windows_self_update_ps(src_exe: &str, target_exe: &str, pid: u32, log_path: &str) -> String {
+    let src = strip_windows_verbatim_prefix(src_exe).replace('\'', "''");
+    let dst = strip_windows_verbatim_prefix(target_exe).replace('\'', "''");
+    let log = strip_windows_verbatim_prefix(log_path).replace('\'', "''");
     format!(
-        "$ErrorActionPreference='SilentlyContinue';\
-         $p={pid};\
-         $s='{src}';\
-         $t='{dst}';\
-         if(-not(Test-Path -LiteralPath $s)){{exit 1}};\
-         for($i=0;$i -lt 120;$i++){{if(-not(Get-Process -Id $p -ErrorAction SilentlyContinue)){{break}};Start-Sleep -Milliseconds 500}};\
-         Start-Sleep -Milliseconds 500;\
-         $bak=$t+'.old';\
-         if(Test-Path -LiteralPath $bak){{Remove-Item -LiteralPath $bak -Force}};\
-         for($r=0;$r -lt 10;$r++){{if(-not(Test-Path -LiteralPath $t)){{break}};Move-Item -LiteralPath $t -Destination $bak -Force;if(-not(Test-Path -LiteralPath $t)){{break}};Start-Sleep -Milliseconds 300}};\
-         Move-Item -LiteralPath $s -Destination $t -Force;\
-         if(-not(Test-Path -LiteralPath $t) -and (Test-Path -LiteralPath $bak)){{Move-Item -LiteralPath $bak -Destination $t -Force}};\
-         if(Test-Path -LiteralPath $t){{Start-Process -FilePath $t}}"
+        r#"$ErrorActionPreference = 'Continue'
+$p = {pid}
+$s = '{src}'
+$t = '{dst}'
+$log = '{log}'
+$wd = Split-Path -Parent $t
+function Write-Log([string]$msg) {{
+  try {{
+    $ts = (Get-Date).ToString('yyyy-MM-dd HH:mm:ss.fff')
+    Add-Content -LiteralPath $log -Value "[$ts] $msg" -Encoding UTF8 -ErrorAction SilentlyContinue
+  }} catch {{}}
+}}
+Write-Log "Self-update started: pid=$p src=$s target=$t"
+if (-not (Test-Path -LiteralPath $s)) {{
+  Write-Log "ERROR: staged exe missing"
+  exit 1
+}}
+for ($i = 0; $i -lt 60; $i++) {{
+  if (-not (Get-Process -Id $p -ErrorAction SilentlyContinue)) {{ break }}
+  Start-Sleep -Milliseconds 500
+}}
+Start-Sleep -Milliseconds 900
+$bak = $t + '.old'
+if (Test-Path -LiteralPath $bak) {{
+  Remove-Item -LiteralPath $bak -Force -ErrorAction SilentlyContinue
+}}
+$movedOld = $false
+for ($r = 0; $r -lt 25; $r++) {{
+  if (-not (Test-Path -LiteralPath $t)) {{ $movedOld = $true; break }}
+  try {{
+    Move-Item -LiteralPath $t -Destination $bak -Force -ErrorAction Stop
+    if (-not (Test-Path -LiteralPath $t)) {{ $movedOld = $true; break }}
+  }} catch {{
+    Start-Sleep -Milliseconds 300
+  }}
+}}
+Write-Log "Old exe moved to backup: $movedOld"
+$copiedNew = $false
+for ($r = 0; $r -lt 15; $r++) {{
+  try {{
+    Copy-Item -LiteralPath $s -Destination $t -Force -ErrorAction Stop
+    $info = Get-Item -LiteralPath $t -ErrorAction SilentlyContinue
+    if ($info -and $info.Length -ge 204800) {{
+      $copiedNew = $true
+      break
+    }}
+  }} catch {{
+    Start-Sleep -Milliseconds 300
+  }}
+}}
+if ($copiedNew) {{
+  Write-Log "Copied new exe successfully"
+  Remove-Item -LiteralPath $s -Force -ErrorAction SilentlyContinue
+}} else {{
+  Write-Log "ERROR: failed to copy new exe, rolling back"
+  if (-not (Test-Path -LiteralPath $t) -and (Test-Path -LiteralPath $bak)) {{
+    Move-Item -LiteralPath $bak -Destination $t -Force -ErrorAction SilentlyContinue
+  }}
+}}
+if (Test-Path -LiteralPath $t) {{
+  Write-Log "Relaunching $t (wd=$wd)"
+  $launched = $false
+  try {{
+    Start-Process -FilePath $t -WorkingDirectory $wd -ErrorAction Stop
+    $launched = $true
+  }} catch {{
+    Write-Log "Start-Process failed: $($_.Exception.Message)"
+  }}
+  if (-not $launched) {{
+    try {{
+      Start-Process -FilePath 'cmd.exe' -ArgumentList @('/c', 'start', '""', '/D', $wd, $t) -WindowStyle Hidden -ErrorAction SilentlyContinue
+    }} catch {{}}
+  }}
+}}
+"#
     )
 }
 
@@ -1145,22 +1269,50 @@ pub fn apply_launcher_update_and_restart(new_exe_path: &str) -> Result<(), Strin
     {
         let current = std::env::current_exe().map_err(|e| e.to_string())?;
         let pid = std::process::id();
-        let ps = build_windows_self_update_ps(new_exe_path, &current.to_string_lossy(), pid);
-        let utf16: Vec<u8> = ps.encode_utf16().flat_map(|u| u.to_le_bytes()).collect();
-        let enc = B64.encode(&utf16);
-        let mut cmd = Command::new("powershell");
-        cmd.args([
-            "-NoProfile",
-            "-ExecutionPolicy",
-            "Bypass",
-            "-WindowStyle",
-            "Hidden",
-            "-EncodedCommand",
-            &enc,
-        ]);
-        cmd.creation_flags(CREATE_NO_WINDOW);
-        cmd.spawn().map_err(|e| e.to_string())?;
-        Ok(())
+        let upd_dir = data_dir().join("updates");
+        fs::create_dir_all(&upd_dir).map_err(|e| e.to_string())?;
+        let script_path = upd_dir.join("apply-update.ps1");
+        let log_path = upd_dir.join("self-update.log");
+        let ps = build_windows_self_update_ps(
+            new_exe_path,
+            &current.to_string_lossy(),
+            pid,
+            &log_path.to_string_lossy(),
+        );
+        // Write UTF-8 with BOM so Windows PowerShell 5.1 reads non-ASCII paths cleanly
+        let mut bytes = Vec::with_capacity(ps.len() + 3);
+        bytes.extend_from_slice(&[0xEF, 0xBB, 0xBF]);
+        bytes.extend_from_slice(ps.as_bytes());
+        fs::write(&script_path, &bytes).map_err(|e| format!("无法写入更新脚本：{e}"))?;
+
+        let script_str = strip_windows_verbatim_prefix(&script_path.to_string_lossy());
+        let ps_candidates = [
+            r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe",
+            "powershell.exe",
+            "powershell",
+        ];
+        let mut last_err = String::new();
+        for ps_bin in ps_candidates {
+            let mut cmd = Command::new(ps_bin);
+            cmd.args([
+                "-NoProfile",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-WindowStyle",
+                "Hidden",
+                "-File",
+                &script_str,
+            ]);
+            cmd.stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null());
+            cmd.creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP);
+            match cmd.spawn() {
+                Ok(_) => return Ok(()),
+                Err(e) => last_err = e.to_string(),
+            }
+        }
+        Err(format!("无法启动 PowerShell 自更新脚本：{last_err}"))
     }
     #[cfg(not(windows))]
     {
@@ -1173,17 +1325,36 @@ mod tests {
     use super::*;
 
     #[test]
-    fn windows_self_update_ps_has_semicolons_and_rollback() {
-        let ps = build_windows_self_update_ps(
-            r"D:\User's Apps\basalt-launcher-data\updates\basalt-launcher.exe.new",
-            r"D:\User's Apps\basalt-launcher.exe",
-            4242,
+    fn strips_windows_verbatim_prefixes() {
+        assert_eq!(
+            strip_windows_verbatim_prefix(r"\\?\D:\Workspace\Basalt\basalt-launcher.exe"),
+            r"D:\Workspace\Basalt\basalt-launcher.exe"
         );
-        assert!(ps.contains("$ErrorActionPreference='SilentlyContinue';$p=4242;"));
+        assert_eq!(
+            strip_windows_verbatim_prefix(r"\\?\UNC\server\share\basalt-launcher.exe"),
+            r"\\server\share\basalt-launcher.exe"
+        );
+        assert_eq!(
+            strip_windows_verbatim_prefix(r"D:\Basalt\basalt-launcher.exe"),
+            r"D:\Basalt\basalt-launcher.exe"
+        );
+    }
+
+    #[test]
+    fn windows_self_update_ps_has_copy_rollback_workdir_and_logging() {
+        let ps = build_windows_self_update_ps(
+            r"\\?\D:\User's Apps\basalt-launcher-data\updates\basalt-launcher.exe.new",
+            r"\\?\D:\User's Apps\basalt-launcher.exe",
+            4242,
+            r"D:\User's Apps\basalt-launcher-data\updates\self-update.log",
+        );
+        assert!(ps.contains("$p = 4242"));
         assert!(ps.contains("D:\\User''s Apps\\basalt-launcher.exe"));
-        assert!(ps.contains("if(-not(Test-Path -LiteralPath $s)){exit 1};"));
-        assert!(ps.contains("if(-not(Test-Path -LiteralPath $t) -and (Test-Path -LiteralPath $bak)){Move-Item -LiteralPath $bak -Destination $t -Force};"));
-        assert!(ps.contains("Start-Process -FilePath $t"));
+        assert!(!ps.contains(r"\\?\"));
+        assert!(ps.contains("Copy-Item -LiteralPath $s -Destination $t -Force"));
+        assert!(ps.contains("Move-Item -LiteralPath $bak -Destination $t -Force"));
+        assert!(ps.contains("Start-Process -FilePath $t -WorkingDirectory $wd"));
+        assert!(ps.contains("cmd.exe"));
     }
 
     #[test]
