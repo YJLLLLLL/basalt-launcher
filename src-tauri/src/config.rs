@@ -37,6 +37,7 @@ pub struct Settings {
     pub skip_version: String,
     pub pending_update: String,
     pub pending_version: String,
+    pub hub_source: String,
 }
 
 impl Default for Settings {
@@ -65,6 +66,7 @@ impl Default for Settings {
             skip_version: String::new(),
             pending_update: String::new(),
             pending_version: String::new(),
+            hub_source: "auto".to_string(),
         }
     }
 }
@@ -88,6 +90,12 @@ impl Settings {
         }
         if !self.ui_scale.is_finite() || self.ui_scale < 0.75 || self.ui_scale > 2.5 {
             self.ui_scale = 1.0;
+        }
+        if !matches!(
+            self.hub_source.as_str(),
+            "auto" | "msapi" | "ms" | "hf-mirror" | "hf"
+        ) {
+            self.hub_source = "auto".to_string();
         }
     }
 

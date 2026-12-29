@@ -22,16 +22,19 @@ use http_proxy::{
     build_direct_client, build_stream_client, run_chat_stream, upstream_get_text,
     upstream_request_json, ChatAborts,
 };
-use hub::{download_model_file, hub_repo_files, hub_search, probe_sources, DownloadManager};
+use hub::{
+    delete_partial_download as hub_delete_partial, download_model_file, get_hub_storage_info,
+    hub_repo_files, hub_search, probe_sources, DownloadManager,
+};
 use reqwest::Method;
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use stream::{spawn_background_workers, SharedTelemetry};
-use tauri::menu::{Menu, MenuItem};
+use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
+use tauri::{AppHandle, Emitter, Manager, State, Theme, WindowEvent};
 use tokio::sync::watch;
 use updater::{
     apply_launcher_update_and_restart, check_engine_update, check_launcher_update,
@@ -49,6 +52,7 @@ struct AppState {
     chat_aborts: ChatAborts,
     downloads: DownloadManager,
     engine_dl_cancel: Mutex<Option<Arc<AtomicBool>>>,
+    last_maximized: AtomicBool,
 }
 
 impl AppState {
@@ -141,10 +145,62 @@ fn apply_window_zoom(app: &AppHandle, scale: f64) {
     }
 }
 
+fn apply_window_theme(app: &AppHandle, theme: &str) {
+    let target = if theme == "dark" {
+        Theme::Dark
+    } else {
+        Theme::Light
+    };
+    if let Some(win) = app.get_webview_window("main") {
+        let _ = win.set_theme(Some(target));
+    }
+}
+
+#[tauri::command]
+fn win_minimize(app: AppHandle) -> Result<(), String> {
+    if let Some(win) = app.get_webview_window("main") {
+        win.minimize().map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn win_toggle_maximize(app: AppHandle, state: State<'_, AppState>) -> Result<bool, String> {
+    if let Some(win) = app.get_webview_window("main") {
+        let is_max = win.is_maximized().unwrap_or(false);
+        if is_max {
+            win.unmaximize().map_err(|e| e.to_string())?;
+        } else {
+            win.maximize().map_err(|e| e.to_string())?;
+        }
+        let next = !is_max;
+        state.last_maximized.store(next, Ordering::SeqCst);
+        let _ = app.emit("window-maximized", json!({ "maximized": next }));
+        return Ok(next);
+    }
+    Ok(false)
+}
+
+#[tauri::command]
+fn win_is_maximized(app: AppHandle) -> bool {
+    app.get_webview_window("main")
+        .and_then(|w| w.is_maximized().ok())
+        .unwrap_or(false)
+}
+
+#[tauri::command]
+fn win_close(app: AppHandle) -> Result<(), String> {
+    if let Some(win) = app.get_webview_window("main") {
+        win.close().map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
 #[tauri::command]
 fn update_settings(patch: Value, app: AppHandle, state: State<'_, AppState>) -> Result<Value, String> {
     let mut cur = state.get_settings();
     let prev_scale = cur.ui_scale;
+    let prev_theme = cur.theme.clone();
     let mut cur_val = serde_json::to_value(&cur).map_err(|e| e.to_string())?;
     if let (Some(dst), Some(src)) = (cur_val.as_object_mut(), patch.as_object()) {
         for (k, v) in src {
@@ -162,6 +218,10 @@ fn update_settings(patch: Value, app: AppHandle, state: State<'_, AppState>) -> 
     if (cur.ui_scale - prev_scale).abs() > 0.001 || patch.get("ui_scale").is_some() {
         apply_window_zoom(&app, cur.ui_scale);
     }
+    if cur.theme != prev_theme || patch.get("theme").is_some() {
+        apply_window_theme(&app, &cur.theme);
+    }
+    sync_tray_state(&app);
     Ok(json!({
         "settings": cur,
         "local_mode": cur.is_local_mode(),
@@ -273,9 +333,11 @@ async fn chat_stream_abort(request_id: String, state: State<'_, AppState>) -> Re
 async fn engine_start(app: AppHandle, state: State<'_, AppState>) -> Result<Value, String> {
     let cfg = state.get_settings();
     let eng = state.engine.clone();
-    let st = tokio::task::spawn_blocking(move || eng.start(&app, &cfg))
+    let app_c = app.clone();
+    let st = tokio::task::spawn_blocking(move || eng.start(&app_c, &cfg))
         .await
         .map_err(|e| e.to_string())??;
+    sync_tray_state(&app);
     Ok(serde_json::to_value(st).unwrap_or(Value::Null))
 }
 
@@ -283,15 +345,19 @@ async fn engine_start(app: AppHandle, state: State<'_, AppState>) -> Result<Valu
 async fn engine_stop(app: AppHandle, state: State<'_, AppState>) -> Result<Value, String> {
     let cfg = state.get_settings();
     let eng = state.engine.clone();
-    let st = tokio::task::spawn_blocking(move || eng.stop(&app, &cfg))
+    let app_c = app.clone();
+    let st = tokio::task::spawn_blocking(move || eng.stop(&app_c, &cfg))
         .await
         .map_err(|e| e.to_string())??;
+    sync_tray_state(&app);
     Ok(serde_json::to_value(st).unwrap_or(Value::Null))
 }
 
-#[tauri::command]
-async fn model_switch(model_id: String, app: AppHandle, state: State<'_, AppState>) -> Result<Value, String> {
+async fn perform_model_switch(app: AppHandle, model_id: String) -> Result<Value, String> {
+    let state = app.state::<AppState>();
     let cfg = state.get_settings();
+    let http_client = state.http_client.clone();
+    let eng = state.engine.clone();
     let mid_check = model_id.clone();
     let cfg_check = cfg.clone();
 
@@ -302,7 +368,7 @@ async fn model_switch(model_id: String, app: AppHandle, state: State<'_, AppStat
 
     // 2. Try native hot-swap via /v1/load first
     let load_res = upstream_request_json(
-        &state.http_client,
+        &http_client,
         &cfg.upstream,
         &cfg.api_key,
         Method::POST,
@@ -312,7 +378,10 @@ async fn model_switch(model_id: String, app: AppHandle, state: State<'_, AppStat
     .await;
 
     match load_res {
-        Ok(v) => Ok(json!({ "ok": true, "mode": "api", "response": v })),
+        Ok(v) => {
+            sync_tray_state(&app);
+            Ok(json!({ "ok": true, "mode": "api", "response": v }))
+        }
         Err(err) => {
             let low = err.to_ascii_lowercase();
             // Do NOT restart engine if engine explicitly reported out of VRAM / max-context too large
@@ -332,7 +401,6 @@ async fn model_switch(model_id: String, app: AppHandle, state: State<'_, AppStat
                 return Err(err);
             }
 
-            let eng = state.engine.clone();
             let app_c = app.clone();
             let cfg_r = cfg.clone();
             tokio::task::spawn_blocking(move || {
@@ -343,9 +411,15 @@ async fn model_switch(model_id: String, app: AppHandle, state: State<'_, AppStat
             .await
             .map_err(|e| e.to_string())??;
 
+            sync_tray_state(&app);
             Ok(json!({ "ok": true, "mode": "restart", "note": err }))
         }
     }
+}
+
+#[tauri::command]
+async fn model_switch(model_id: String, app: AppHandle) -> Result<Value, String> {
+    perform_model_switch(app, model_id).await
 }
 
 #[tauri::command]
@@ -551,15 +625,50 @@ fn set_prices(doc: PricesDoc) -> Result<Value, String> {
 
 // ---------------------------------------------------------------- Model Hub & Downloads
 
+fn resolve_models_dir(cfg: &Settings) -> PathBuf {
+    if !cfg.models_dir.trim().is_empty() {
+        return PathBuf::from(&cfg.models_dir);
+    }
+    let disc = auto_discover_engine();
+    if !disc.models_dir.is_empty() {
+        PathBuf::from(&disc.models_dir)
+    } else {
+        data_dir().join("models")
+    }
+}
+
+#[tauri::command]
+async fn hub_storage_info(state: State<'_, AppState>) -> Result<Value, String> {
+    let cfg = state.get_settings();
+    tokio::task::spawn_blocking(move || {
+        let dir = resolve_models_dir(&cfg);
+        let info = get_hub_storage_info(&dir);
+        serde_json::to_value(info).unwrap_or_else(|_| json!({}))
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn delete_partial_download(filename: String, state: State<'_, AppState>) -> Result<(), String> {
+    let cfg = state.get_settings();
+    tokio::task::spawn_blocking(move || {
+        let dir = resolve_models_dir(&cfg);
+        hub_delete_partial(&dir, &filename)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 #[tauri::command]
 async fn search_hub_models(query: String, limit: Option<usize>) -> Result<Value, String> {
-    let items = hub_search(&query, limit.unwrap_or(24)).await?;
+    let items = hub_search(&query, limit.unwrap_or(30)).await?;
     Ok(serde_json::to_value(items).unwrap_or_else(|_| json!([])))
 }
 
 #[tauri::command]
-async fn list_hub_repo_files(repo: String) -> Result<Value, String> {
-    let files = hub_repo_files(&repo).await?;
+async fn list_hub_repo_files(repo: String, repo_source: Option<String>) -> Result<Value, String> {
+    let files = hub_repo_files(&repo, repo_source.as_deref()).await?;
     Ok(serde_json::to_value(files).unwrap_or_else(|_| json!([])))
 }
 
@@ -574,29 +683,37 @@ async fn start_model_download(
     repo: String,
     filename: String,
     preferred_source: Option<String>,
+    repo_source: Option<String>,
     size_hint: Option<u64>,
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<(), String> {
     let cfg = state.get_settings();
-    let disc = auto_discover_engine();
-    let dest_dir = if !cfg.models_dir.trim().is_empty() {
-        PathBuf::from(&cfg.models_dir)
-    } else if !disc.models_dir.is_empty() {
-        PathBuf::from(&disc.models_dir)
-    } else {
-        data_dir().join("models")
-    };
+    let cfg_dir = cfg.clone();
+    let dest_dir = tokio::task::spawn_blocking(move || resolve_models_dir(&cfg_dir))
+        .await
+        .map_err(|e| e.to_string())?;
 
     let cancel = state.downloads.register(&id).await;
     let id_c = id.clone();
-    let pref = preferred_source.unwrap_or_default();
+    let pref = preferred_source.unwrap_or_else(|| cfg.hub_source.clone());
+    let rsrc = repo_source.unwrap_or_default();
     let hint = size_hint.unwrap_or(0);
     let cfg_c = cfg.clone();
 
     tauri::async_runtime::spawn(async move {
-        if let Ok(saved_path) =
-            download_model_file(app.clone(), id_c.clone(), repo, filename.clone(), dest_dir, pref, hint, cancel).await
+        if let Ok(saved_path) = download_model_file(
+            app.clone(),
+            id_c.clone(),
+            repo,
+            filename.clone(),
+            dest_dir,
+            pref,
+            rsrc,
+            hint,
+            cancel,
+        )
+        .await
         {
             let added = tokio::task::spawn_blocking(move || {
                 auto_add_model_to_config(&cfg_c, &PathBuf::from(&saved_path)).unwrap_or(false)
@@ -847,6 +964,272 @@ fn export_diagnostics(state: State<'_, AppState>) -> Result<String, String> {
     Ok(out_path.to_string_lossy().to_string())
 }
 
+// ---------------------------------------------------------------- Dynamic System Tray
+
+fn short_model_label(raw: &str) -> String {
+    let cleaned = raw
+        .trim()
+        .replace('\\', "/");
+    let leaf = cleaned.rsplit('/').next().unwrap_or(&cleaned);
+    let stem = leaf
+        .strip_suffix(".basalt")
+        .or_else(|| leaf.strip_suffix(".BASALT"))
+        .unwrap_or(leaf);
+    let chars: Vec<char> = stem.chars().collect();
+    if chars.len() > 42 {
+        format!("{}…", chars[..41].iter().collect::<String>())
+    } else {
+        stem.to_string()
+    }
+}
+
+pub fn sync_tray_state(app: &AppHandle) {
+    let Some(tray) = app.tray_by_id("basalt-tray") else {
+        return;
+    };
+    let st = app.state::<AppState>();
+    let cfg = st.get_settings();
+    let zh = cfg.lang == "zh";
+    let local_mode = cfg.is_local_mode();
+    let connected = *st
+        .telemetry
+        .connected
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let proc_snap = st.engine.snapshot();
+    let snap = st
+        .telemetry
+        .state_snapshot
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+
+    let mut models_list: Vec<(String, bool)> = Vec::new();
+    let mut loaded_model = String::new();
+    let mut live_state = String::new();
+    let mut tok_s: f64 = 0.0;
+
+    if let Some(ref s) = snap {
+        if let Some(arr) = s.get("models").and_then(|v| v.as_array()) {
+            for item in arr.iter().take(10) {
+                if let Some(id) = item.get("id").and_then(|v| v.as_str()) {
+                    let is_loaded = item
+                        .pointer("/status/value")
+                        .and_then(|v| v.as_str())
+                        == Some("loaded");
+                    if is_loaded && loaded_model.is_empty() {
+                        loaded_model = id.to_string();
+                    }
+                    models_list.push((id.to_string(), is_loaded));
+                }
+            }
+        }
+        if loaded_model.is_empty() {
+            if let Some(m) = s.pointer("/engine/model").and_then(|v| v.as_str()) {
+                loaded_model = m.to_string();
+            }
+        }
+        if let Some(ls) = s.pointer("/live/state").and_then(|v| v.as_str()) {
+            live_state = ls.to_string();
+        }
+        tok_s = s
+            .pointer("/live/tok_s")
+            .and_then(|v| v.as_f64())
+            .unwrap_or(0.0);
+    }
+
+    let engine_running = matches!(proc_snap.state.as_str(), "starting" | "running" | "ready") || connected;
+
+    // 1. Live tooltip (updates with model & tok/s, deduped to avoid redundant OS calls)
+    let tooltip = if connected && !loaded_model.is_empty() {
+        let m_label = short_model_label(&loaded_model);
+        if (live_state == "generating" || live_state == "reading") && tok_s > 0.1 {
+            format!("Basalt Launcher v{APP_VERSION}\n{m_label} · {tok_s:.1} tok/s")
+        } else {
+            let ready_txt = if zh { "就绪" } else { "Ready" };
+            format!("Basalt Launcher v{APP_VERSION}\n{m_label} · {ready_txt}")
+        }
+    } else if matches!(proc_snap.state.as_str(), "starting" | "running") {
+        let s_txt = if zh { "引擎启动中…" } else { "Starting engine…" };
+        format!("Basalt Launcher v{APP_VERSION}\n{s_txt}")
+    } else if proc_snap.state == "stopping" {
+        let s_txt = if zh { "正在停止引擎…" } else { "Stopping engine…" };
+        format!("Basalt Launcher v{APP_VERSION}\n{s_txt}")
+    } else {
+        let s_txt = if zh { "引擎未运行" } else { "Engine offline" };
+        format!("Basalt Launcher v{APP_VERSION}\n{s_txt}")
+    };
+
+    let tooltip_changed = {
+        let mut g = st
+            .telemetry
+            .last_tray_tooltip
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if *g != tooltip {
+            *g = tooltip.clone();
+            true
+        } else {
+            false
+        }
+    };
+    if tooltip_changed {
+        let _ = tray.set_tooltip(Some(&tooltip));
+    }
+
+    // 2. Dynamic context menu (rebuilt ONLY on structural/state transitions — never on tok/s ticks)
+    let models_sig: String = models_list
+        .iter()
+        .map(|(id, on)| format!("{id}:{}", if *on { "1" } else { "0" }))
+        .collect::<Vec<_>>()
+        .join("|");
+    let menu_sig = format!(
+        "{}|{}|{}|{}|{}|{}|{}",
+        cfg.lang, local_mode, engine_running, proc_snap.state, connected, loaded_model, models_sig
+    );
+
+    let menu_changed = {
+        let mut g = st
+            .telemetry
+            .last_tray_menu_sig
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if *g != menu_sig {
+            *g = menu_sig;
+            true
+        } else {
+            false
+        }
+    };
+    if !menu_changed {
+        return;
+    }
+
+    let Ok(menu) = Menu::new(app) else {
+        return;
+    };
+
+    let status_text = if connected && !loaded_model.is_empty() {
+        let m_label = short_model_label(&loaded_model);
+        if zh {
+            format!("● 就绪 · {m_label}")
+        } else {
+            format!("● Ready · {m_label}")
+        }
+    } else if matches!(proc_snap.state.as_str(), "starting" | "running") {
+        if zh {
+            "◐ 引擎启动中…".to_string()
+        } else {
+            "◐ Starting Engine…".to_string()
+        }
+    } else if proc_snap.state == "stopping" {
+        if zh {
+            "◐ 正在停止引擎…".to_string()
+        } else {
+            "◐ Stopping Engine…".to_string()
+        }
+    } else if connected {
+        if zh {
+            "● 已连接 · 未加载模型".to_string()
+        } else {
+            "● Connected · No Model".to_string()
+        }
+    } else if zh {
+        "○ 引擎未运行".to_string()
+    } else {
+        "○ Engine Offline".to_string()
+    };
+
+    if let Ok(item) = MenuItem::with_id(app, "status_hdr", status_text, false, None::<&str>) {
+        let _ = menu.append(&item);
+    }
+    if let Ok(item) = MenuItem::with_id(
+        app,
+        "show",
+        if zh { "打开主窗口" } else { "Show Basalt Launcher" },
+        true,
+        None::<&str>,
+    ) {
+        let _ = menu.append(&item);
+    }
+
+    if local_mode || !models_list.is_empty() {
+        if let Ok(sep) = PredefinedMenuItem::separator(app) {
+            let _ = menu.append(&sep);
+        }
+    }
+
+    if local_mode {
+        if engine_running {
+            if let Ok(item) = MenuItem::with_id(
+                app,
+                "engine_stop",
+                if zh { "停止引擎" } else { "Stop Engine" },
+                true,
+                None::<&str>,
+            ) {
+                let _ = menu.append(&item);
+            }
+            if let Ok(item) = MenuItem::with_id(
+                app,
+                "engine_restart",
+                if zh { "重启引擎" } else { "Restart Engine" },
+                true,
+                None::<&str>,
+            ) {
+                let _ = menu.append(&item);
+            }
+        } else if let Ok(item) = MenuItem::with_id(
+            app,
+            "engine_start",
+            if zh { "启动引擎" } else { "Start Engine" },
+            true,
+            None::<&str>,
+        ) {
+            let _ = menu.append(&item);
+        }
+    }
+
+    if !models_list.is_empty() {
+        if let Ok(sub) = Submenu::with_id(
+            app,
+            "models_sub",
+            if zh { "切换模型" } else { "Switch Model" },
+            true,
+        ) {
+            for (mid, is_loaded) in &models_list {
+                let label = short_model_label(mid);
+                if let Ok(mi) = CheckMenuItem::with_id(
+                    app,
+                    format!("switch::{mid}"),
+                    label,
+                    true,
+                    *is_loaded,
+                    None::<&str>,
+                ) {
+                    let _ = sub.append(&mi);
+                }
+            }
+            let _ = menu.append(&sub);
+        }
+    }
+
+    if let Ok(sep) = PredefinedMenuItem::separator(app) {
+        let _ = menu.append(&sep);
+    }
+    if let Ok(item) = MenuItem::with_id(
+        app,
+        "quit",
+        if zh { "退出启动器" } else { "Quit Basalt Launcher" },
+        true,
+        None::<&str>,
+    ) {
+        let _ = menu.append(&item);
+    }
+
+    let _ = tray.set_menu(Some(menu));
+}
+
 // ---------------------------------------------------------------- Tauri Entry Point
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -870,6 +1253,7 @@ pub fn run() {
         chat_aborts: ChatAborts::default(),
         downloads: DownloadManager::default(),
         engine_dl_cancel: Mutex::new(None),
+        last_maximized: AtomicBool::new(false),
     };
 
     let mut builder = tauri::Builder::default()
@@ -896,16 +1280,58 @@ pub fn run() {
 
             let mut tray = TrayIconBuilder::with_id("basalt-tray")
                 .menu(&menu)
-                .tooltip(format!("Basalt Launcher {APP_VERSION}"))
-                .on_menu_event(|app, event| match event.id.as_ref() {
-                    "show" => {
+                .tooltip(format!("Basalt Launcher v{APP_VERSION}"))
+                .on_menu_event(|app, event| {
+                    let id = event.id.as_ref();
+                    if id == "show" {
                         if let Some(win) = app.get_webview_window("main") {
                             let _ = win.show();
                             let _ = win.unminimize();
                             let _ = win.set_focus();
                         }
-                    }
-                    "quit" => {
+                    } else if id == "engine_start" {
+                        let app_c = app.clone();
+                        tauri::async_runtime::spawn(async move {
+                            let st = app_c.state::<AppState>();
+                            let cfg = st.get_settings();
+                            let eng = st.engine.clone();
+                            let app_run = app_c.clone();
+                            let _ = tokio::task::spawn_blocking(move || eng.start(&app_run, &cfg)).await;
+                            sync_tray_state(&app_c);
+                        });
+                    } else if id == "engine_stop" {
+                        let app_c = app.clone();
+                        tauri::async_runtime::spawn(async move {
+                            let st = app_c.state::<AppState>();
+                            let cfg = st.get_settings();
+                            let eng = st.engine.clone();
+                            let app_run = app_c.clone();
+                            let _ = tokio::task::spawn_blocking(move || eng.stop(&app_run, &cfg)).await;
+                            sync_tray_state(&app_c);
+                        });
+                    } else if id == "engine_restart" {
+                        let app_c = app.clone();
+                        tauri::async_runtime::spawn(async move {
+                            let st = app_c.state::<AppState>();
+                            let cfg = st.get_settings();
+                            let eng = st.engine.clone();
+                            let app_run = app_c.clone();
+                            let _ = tokio::task::spawn_blocking(move || {
+                                let _ = eng.stop(&app_run, &cfg);
+                                std::thread::sleep(std::time::Duration::from_millis(650));
+                                let _ = eng.start(&app_run, &cfg);
+                            })
+                            .await;
+                            sync_tray_state(&app_c);
+                        });
+                    } else if let Some(mid) = id.strip_prefix("switch::") {
+                        let app_c = app.clone();
+                        let model_id = mid.to_string();
+                        tauri::async_runtime::spawn(async move {
+                            let _ = perform_model_switch(app_c.clone(), model_id).await;
+                            sync_tray_state(&app_c);
+                        });
+                    } else if id == "quit" {
                         let st = app.state::<AppState>();
                         let cfg = st.get_settings();
                         if st.engine.is_alive() {
@@ -913,7 +1339,6 @@ pub fn run() {
                         }
                         app.exit(0);
                     }
-                    _ => {}
                 })
                 .on_tray_icon_event(|tray, event| {
                     if let TrayIconEvent::Click {
@@ -936,16 +1361,28 @@ pub fn run() {
             }
             let _ = tray.build(app);
 
-            let init_scale = app.state::<AppState>().get_settings().ui_scale;
-            if (init_scale - 1.0).abs() > 0.001 {
-                apply_window_zoom(app.handle(), init_scale);
+            let init_cfg = app.state::<AppState>().get_settings();
+            apply_window_theme(app.handle(), &init_cfg.theme);
+            if (init_cfg.ui_scale - 1.0).abs() > 0.001 {
+                apply_window_zoom(app.handle(), init_cfg.ui_scale);
             }
+            sync_tray_state(app.handle());
 
             spawn_background_workers(app.handle().clone(), settings_rx, telemetry, engine_mgr);
             Ok(())
         })
-        .on_window_event(|window, event| {
-            if let WindowEvent::CloseRequested { api, .. } = event {
+        .on_window_event(|window, event| match event {
+            WindowEvent::Resized(_) => {
+                if let Ok(is_max) = window.is_maximized() {
+                    let app = window.app_handle();
+                    let st = app.state::<AppState>();
+                    let prev = st.last_maximized.swap(is_max, Ordering::SeqCst);
+                    if prev != is_max {
+                        let _ = app.emit("window-maximized", json!({ "maximized": is_max }));
+                    }
+                }
+            }
+            WindowEvent::CloseRequested { api, .. } => {
                 let app = window.app_handle();
                 let st = app.state::<AppState>();
                 let cfg = st.get_settings();
@@ -966,11 +1403,16 @@ pub fn run() {
                     }
                 }
             }
+            _ => {}
         })
         .invoke_handler(tauri::generate_handler![
             get_bootstrap,
             update_settings,
             set_ui_zoom,
+            win_minimize,
+            win_toggle_maximize,
+            win_is_maximized,
+            win_close,
             toggle_autostart,
             perform_window_close,
             api_get,
@@ -998,6 +1440,8 @@ pub fn run() {
             docs_read_local,
             get_prices,
             set_prices,
+            hub_storage_info,
+            delete_partial_download,
             search_hub_models,
             list_hub_repo_files,
             probe_download_sources,

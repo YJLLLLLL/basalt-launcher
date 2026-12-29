@@ -1,10 +1,24 @@
 import { invoke as tauriInvoke } from "@tauri-apps/api/core";
 import { listen as tauriListen, type UnlistenFn } from "@tauri-apps/api/event";
 import { open as tauriOpenDialog } from "@tauri-apps/plugin-dialog";
+import { openUrl as tauriOpenUrl } from "@tauri-apps/plugin-opener";
 import type { BootstrapPayload, Settings } from "./types";
 
 export const isTauriEnv = (): boolean =>
   typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+
+export async function openExternalUrl(url: string): Promise<void> {
+  if (!url) return;
+  if (isTauriEnv()) {
+    try {
+      await tauriOpenUrl(url);
+      return;
+    } catch {
+      // fallback below
+    }
+  }
+  window.open(url, "_blank", "noopener,noreferrer");
+}
 
 export async function pickPathDialog(opts: {
   directory?: boolean;
@@ -58,6 +72,7 @@ const MOCK_SETTINGS: Settings = {
   skip_version: "",
   pending_update: "",
   pending_version: "",
+  hub_source: "auto",
 };
 
 // Realistic 576-cell (48x12) organic scattered Basalt MoE expert distribution (~77% VRAM, ~3% RAM, ~20% SSD)
@@ -278,6 +293,8 @@ const MOCK_BOOTSTRAP: BootstrapPayload = {
   },
 };
 
+let mockMaximized = false;
+
 export async function invokeCmd<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
   if (isTauriEnv()) {
     return tauriInvoke<T>(cmd, args);
@@ -486,6 +503,207 @@ export async function invokeCmd<T>(cmd: string, args?: Record<string, unknown>):
   }
   if (cmd === "model_set_boot") {
     return String(args?.modelId || "qwen3-235b") as unknown as T;
+  }
+  if (cmd === "win_is_maximized") {
+    return mockMaximized as unknown as T;
+  }
+  if (cmd === "win_toggle_maximize") {
+    mockMaximized = !mockMaximized;
+    return mockMaximized as unknown as T;
+  }
+  if (cmd === "win_minimize" || cmd === "win_close") {
+    return null as unknown as T;
+  }
+  if (cmd === "hub_storage_info") {
+    return {
+      models_dir: MOCK_SETTINGS.models_dir || "D:\\Workspace\\Basalt\\models",
+      disk_free: 1140 * 1_073_741_824,
+      disk_total: 2000 * 1_073_741_824,
+      local_files: [
+        "Qwen3-235B-A22B-NVFP4.basalt",
+        "Qwen4-35B-A3B-NVFP4.basalt",
+      ],
+      partials: [
+        {
+          filename: "DeepSeek-V3.1-Terminus-NVFP4.basalt",
+          bytes: 42.6 * 1_073_741_824,
+          path: "D:\\Workspace\\Basalt\\models\\DeepSeek-V3.1-Terminus-NVFP4.basalt.part",
+        },
+      ],
+    } as unknown as T;
+  }
+  if (cmd === "delete_partial_download") {
+    return null as unknown as T;
+  }
+  if (cmd === "search_hub_models") {
+    const q = String(args?.query || "basalt").trim().toLowerCase();
+    const allRepos = [
+      {
+        id: "jesdga/Qwen3-235B-A22B-NVFP4-Basalt",
+        name: "Qwen3-235B-A22B-NVFP4-Basalt",
+        author: "jesdga",
+        downloads: 18420,
+        likes: 342,
+        source: "msapi",
+        sources: ["hf", "msapi"],
+        tags: ["basalt", "qwen3", "nvfp4", "moe"],
+        is_official: true,
+        url: "https://huggingface.co/jesdga/Qwen3-235B-A22B-NVFP4-Basalt",
+      },
+      {
+        id: "jesdga/Qwen3-30B-A3B-STQ-Basalt",
+        name: "Qwen3-30B-A3B-STQ-Basalt",
+        author: "jesdga",
+        downloads: 12910,
+        likes: 215,
+        source: "msapi",
+        sources: ["hf", "msapi"],
+        tags: ["basalt", "qwen3", "stq", "moe"],
+        is_official: true,
+        url: "https://huggingface.co/jesdga/Qwen3-30B-A3B-STQ-Basalt",
+      },
+      {
+        id: "SC117/DeepSeek-V3.1-Terminus-Basalt",
+        name: "DeepSeek-V3.1-Terminus-Basalt",
+        author: "SC117",
+        downloads: 9410,
+        likes: 189,
+        source: "hf-mirror",
+        sources: ["hf"],
+        tags: ["basalt", "deepseek", "nvfp4"],
+        is_official: false,
+        url: "https://huggingface.co/SC117/DeepSeek-V3.1-Terminus-Basalt",
+      },
+      {
+        id: "nokeepai/GLM-4.5-Air-Basalt",
+        name: "GLM-4.5-Air-Basalt",
+        author: "nokeepai",
+        downloads: 6180,
+        likes: 112,
+        source: "hf-mirror",
+        sources: ["hf", "msapi"],
+        tags: ["basalt", "glm", "q4"],
+        is_official: false,
+        url: "https://huggingface.co/nokeepai/GLM-4.5-Air-Basalt",
+      },
+      {
+        id: "florian862-art/Mistral-Small-3.2-24B-Basalt",
+        name: "Mistral-Small-3.2-24B-Basalt",
+        author: "florian862-art",
+        downloads: 4320,
+        likes: 76,
+        source: "hf-mirror",
+        sources: ["hf"],
+        tags: ["basalt", "mistral", "fp8"],
+        is_official: false,
+        url: "https://huggingface.co/florian862-art/Mistral-Small-3.2-24B-Basalt",
+      },
+      {
+        id: "jesdga/Kimi-K2-Instruct-Basalt",
+        name: "Kimi-K2-Instruct-Basalt",
+        author: "jesdga",
+        downloads: 8740,
+        likes: 264,
+        source: "msapi",
+        sources: ["hf", "msapi"],
+        tags: ["basalt", "kimi", "nvfp4"],
+        is_official: true,
+        url: "https://modelscope.cn/models/jesdga/Kimi-K2-Instruct-Basalt",
+      },
+    ];
+    if (q.includes("/") && !q.includes(" ")) {
+      const clean = q.replace(/^https?:\/\/[^/]+\/(models\/)?/i, "").split("/").slice(0, 2).join("/");
+      const [author = "", name = clean] = clean.split("/");
+      return [
+        {
+          id: clean,
+          name,
+          author,
+          downloads: 0,
+          likes: 0,
+          source: q.includes("modelscope") ? "msapi" : "hf-mirror",
+          sources: ["hf", "msapi"],
+          tags: ["direct"],
+          is_official: author === "jesdga" || author === "jesdga95",
+          url: `https://huggingface.co/${clean}`,
+        },
+      ] as unknown as T;
+    }
+    const filtered =
+      !q || q === "basalt"
+        ? allRepos
+        : allRepos.filter((r) => `${r.id} ${r.tags.join(" ")}`.toLowerCase().includes(q));
+    return filtered as unknown as T;
+  }
+  if (cmd === "list_hub_repo_files") {
+    const repo = String(args?.repo || "");
+    if (repo.toLowerCase().includes("deepseek")) {
+      return [
+        {
+          name: "DeepSeek-V3.1-Terminus-NVFP4.basalt",
+          size: 342 * 1_073_741_824,
+          url: "https://hf-mirror.com/SC117/DeepSeek-V3.1-Terminus-Basalt/resolve/main/DeepSeek-V3.1-Terminus-NVFP4.basalt",
+          source_key: "hf-mirror",
+          source_label: "HF 镜像",
+        },
+        {
+          name: "DeepSeek-V3.1-Terminus-STQ4.basalt",
+          size: 268 * 1_073_741_824,
+          url: "https://hf-mirror.com/SC117/DeepSeek-V3.1-Terminus-Basalt/resolve/main/DeepSeek-V3.1-Terminus-STQ4.basalt",
+          source_key: "hf-mirror",
+          source_label: "HF 镜像",
+        },
+      ] as unknown as T;
+    }
+    if (repo.toLowerCase().includes("30b")) {
+      return [
+        {
+          name: "Qwen3-30B-A3B-NVFP4.basalt",
+          size: 16.4 * 1_073_741_824,
+          url: "https://www.modelscope.cn/api/v1/models/jesdga/Qwen3-30B-A3B-STQ-Basalt/repo?FilePath=Qwen3-30B-A3B-NVFP4.basalt",
+          source_key: "msapi",
+          source_label: "ModelScope 直链",
+        },
+        {
+          name: "Qwen3-30B-A3B-Q8_0.basalt",
+          size: 31.2 * 1_073_741_824,
+          url: "https://www.modelscope.cn/api/v1/models/jesdga/Qwen3-30B-A3B-STQ-Basalt/repo?FilePath=Qwen3-30B-A3B-Q8_0.basalt",
+          source_key: "msapi",
+          source_label: "ModelScope 直链",
+        },
+      ] as unknown as T;
+    }
+    return [
+      {
+        name: "Qwen3-235B-A22B-NVFP4.basalt",
+        size: 118.0 * 1_073_741_824,
+        url: "https://www.modelscope.cn/api/v1/models/jesdga/Qwen3-235B-A22B-NVFP4-Basalt/repo?FilePath=Qwen3-235B-A22B-NVFP4.basalt",
+        source_key: "msapi",
+        source_label: "ModelScope 直链",
+      },
+      {
+        name: "Qwen3-235B-A22B-STQ4.basalt",
+        size: 94.6 * 1_073_741_824,
+        url: "https://www.modelscope.cn/api/v1/models/jesdga/Qwen3-235B-A22B-NVFP4-Basalt/repo?FilePath=Qwen3-235B-A22B-STQ4.basalt",
+        source_key: "msapi",
+        source_label: "ModelScope 直链",
+      },
+      {
+        name: "Qwen3-235B-A22B-FP8.basalt",
+        size: 224.0 * 1_073_741_824,
+        url: "https://www.modelscope.cn/api/v1/models/jesdga/Qwen3-235B-A22B-NVFP4-Basalt/repo?FilePath=Qwen3-235B-A22B-FP8.basalt",
+        source_key: "msapi",
+        source_label: "ModelScope 直链",
+      },
+    ] as unknown as T;
+  }
+  if (cmd === "probe_download_sources") {
+    return [
+      { key: "msapi", label: "ModelScope 直链", label_en: "ModelScope Direct", ok: true, ms: 46, error: "" },
+      { key: "ms", label: "ModelScope 镜像", label_en: "ModelScope Mirror", ok: true, ms: 72, error: "" },
+      { key: "hf-mirror", label: "HF 镜像", label_en: "HF Mirror", ok: true, ms: 118, error: "" },
+      { key: "hf", label: "Hugging Face", label_en: "Hugging Face", ok: true, ms: 265, error: "" },
+    ] as unknown as T;
   }
   return {} as T;
 }

@@ -1,6 +1,7 @@
-import React from "react";
+import React, { useEffect, useState } from "react";
 import { modelDisplay } from "../lib/format";
 import { useApp } from "../lib/store";
+import { invokeCmd, listenEvent } from "../lib/tauri";
 import { Icon } from "./Icons";
 
 export const Topbar: React.FC = () => {
@@ -20,6 +21,46 @@ export const Topbar: React.FC = () => {
     startEngine,
     stopEngine,
   } = useApp();
+
+  const [isMaximized, setIsMaximized] = useState(false);
+
+  useEffect(() => {
+    let alive = true;
+    let unlisten: (() => void) | null = null;
+    invokeCmd<boolean>("win_is_maximized")
+      .then((v) => {
+        if (alive && typeof v === "boolean") setIsMaximized(v);
+      })
+      .catch(() => {});
+    listenEvent<{ maximized: boolean }>("window-maximized", (p) => {
+      if (alive) setIsMaximized(Boolean(p?.maximized));
+    })
+      .then((fn) => {
+        if (alive) unlisten = fn;
+        else fn();
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+      if (unlisten) unlisten();
+    };
+  }, []);
+
+  const handleMinimize = () => {
+    invokeCmd("win_minimize").catch(() => {});
+  };
+
+  const handleToggleMaximize = () => {
+    invokeCmd<boolean>("win_toggle_maximize")
+      .then((v) => {
+        if (typeof v === "boolean") setIsMaximized(v);
+      })
+      .catch(() => {});
+  };
+
+  const handleClose = () => {
+    invokeCmd("win_close").catch(() => {});
+  };
 
   const models = snapshot?.models || [];
   const loaded = models.find((m) => m.status?.value === "loaded");
@@ -82,25 +123,36 @@ export const Topbar: React.FC = () => {
   const hasLauncherUpdate =
     launcherUpdate?.state === "outdated" && (launcherPendingReady || settings.skip_version !== launcherLatest);
   const hasEngineUpdate = engineUpdate?.state === "outdated";
+  const zh = settings.lang === "zh";
 
   return (
-    <header className="topbar">
-      <div className="topbar-left">
-        <div className="brand">
-          <div className="brand-logo">
+    <header className="topbar" data-tauri-drag-region>
+      <div className="topbar-left" data-tauri-drag-region>
+        <div className="brand" data-tauri-drag-region>
+          <div className="brand-logo" data-tauri-drag-region>
             <Icon name="logo" size={16} />
           </div>
-          <span className="brand-name">{t("app.title")}</span>
-          <span className="brand-ver">v{version}</span>
+          <span className="brand-name" data-tauri-drag-region>
+            {t("app.title")}
+          </span>
+          <span className="brand-ver" data-tauri-drag-region>
+            v{version}
+          </span>
         </div>
 
-        <div className="topbar-divider" />
+        <div className="topbar-divider" data-tauri-drag-region />
 
-        <div className="status-banner" title={statusLine}>
-          <span className={`status-dot ${dotTone}`} />
-          <span className="status-text">{statusLine}</span>
-          <span className="status-url">{settings.upstream}</span>
+        <div className="status-banner" title={statusLine} data-tauri-drag-region>
+          <span className={`status-dot ${dotTone}`} data-tauri-drag-region />
+          <span className="status-text" data-tauri-drag-region>
+            {statusLine}
+          </span>
+          <span className="status-url" data-tauri-drag-region>
+            {settings.upstream}
+          </span>
         </div>
+
+        <div className="topbar-drag-spacer" data-tauri-drag-region />
       </div>
 
       <div className="topbar-actions">
@@ -111,13 +163,13 @@ export const Topbar: React.FC = () => {
             className="btn btn-sm btn-secondary"
             onClick={() => navigate("eng")}
             title={
-              settings.lang === "zh"
+              zh
                 ? `发现 Basalt 引擎新版本 ${engineUpdate?.latest}`
                 : `Basalt Engine ${engineUpdate?.latest} available`
             }
           >
             <Icon name="download" size={14} />
-            {settings.lang === "zh" ? `引擎 ${engineUpdate?.latest}` : `Engine ${engineUpdate?.latest}`}
+            {zh ? `引擎 ${engineUpdate?.latest}` : `Engine ${engineUpdate?.latest}`}
           </button>
         )}
 
@@ -130,7 +182,7 @@ export const Topbar: React.FC = () => {
           >
             <Icon name="download" size={14} />
             {launcherPendingReady
-              ? settings.lang === "zh"
+              ? zh
                 ? `重启更新 ${launcherLatest}`
                 : `Restart ${launcherLatest}`
               : `${t("top.update")} ${launcherLatest}`}
@@ -159,6 +211,54 @@ export const Topbar: React.FC = () => {
           <Icon name="plug" size={14} />
           {t("top.connect")}
         </button>
+
+        <div className="win-controls-divider" />
+
+        <div className="win-controls" aria-label={zh ? "窗口控制" : "Window Controls"}>
+          <button
+            type="button"
+            id="btn-win-min"
+            className="win-btn"
+            title={zh ? "最小化" : "Minimize"}
+            aria-label={zh ? "最小化" : "Minimize"}
+            onClick={handleMinimize}
+          >
+            <svg width="11" height="11" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.35">
+              <path d="M1.5 6h9" strokeLinecap="round" />
+            </svg>
+          </button>
+          <button
+            type="button"
+            id="btn-win-max"
+            className="win-btn"
+            title={isMaximized ? (zh ? "还原窗口" : "Restore") : zh ? "最大化" : "Maximize"}
+            aria-label={isMaximized ? (zh ? "还原窗口" : "Restore") : zh ? "最大化" : "Maximize"}
+            onClick={handleToggleMaximize}
+          >
+            {isMaximized ? (
+              <svg width="11" height="11" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.2">
+                <rect x="1.8" y="3.6" width="6.6" height="6.6" rx="1" />
+                <path d="M3.8 3.6V2.6a1 1 0 0 1 1-1h4.6a1 1 0 0 1 1 1v4.6a1 1 0 0 1-1 1H8.4" />
+              </svg>
+            ) : (
+              <svg width="11" height="11" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.25">
+                <rect x="2" y="2" width="8" height="8" rx="1.2" />
+              </svg>
+            )}
+          </button>
+          <button
+            type="button"
+            id="btn-win-close"
+            className="win-btn win-btn-close"
+            title={zh ? "关闭" : "Close"}
+            aria-label={zh ? "关闭" : "Close"}
+            onClick={handleClose}
+          >
+            <svg width="11" height="11" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.35">
+              <path d="M2.2 2.2l7.6 7.6M9.8 2.2l-7.6 7.6" strokeLinecap="round" />
+            </svg>
+          </button>
+        </div>
       </div>
     </header>
   );

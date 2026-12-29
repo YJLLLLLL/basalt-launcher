@@ -123,6 +123,7 @@ const DEFAULT_SETTINGS: Settings = {
   skip_version: "",
   pending_update: "",
   pending_version: "",
+  hub_source: "auto",
 };
 
 const EMPTY_SAVINGS: SavingsSummary = {

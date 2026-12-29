@@ -42,6 +42,7 @@ export interface Settings {
   skip_version: string;
   pending_update: string;
   pending_version: string;
+  hub_source: "auto" | "msapi" | "ms" | "hf-mirror" | "hf";
 }
 
 export interface GpuInfo {
@@ -295,13 +296,29 @@ export interface DownloadProgress {
   state: "downloading" | "paused" | "done" | "error";
   filename: string;
   repo?: string;
+  repo_source?: string;
   source?: string;
   source_key?: string;
   done?: number;
   total?: number;
   speed?: number;
+  eta_s?: number | null;
   path?: string;
   error?: string;
+}
+
+export interface PartialDownload {
+  filename: string;
+  bytes: number;
+  path: string;
+}
+
+export interface HubStorageInfo {
+  models_dir: string;
+  disk_free: number;
+  disk_total: number;
+  local_files: string[];
+  partials: PartialDownload[];
 }
 
 export interface EngineDownloadProgress {

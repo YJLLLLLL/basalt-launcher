@@ -19,6 +19,8 @@ pub struct SharedTelemetry {
     pub monitor_data: Mutex<Option<Value>>,
     pub savings_data: Mutex<Value>,
     pub hw_payload: Mutex<Option<HardwarePayload>>,
+    pub last_tray_menu_sig: Mutex<String>,
+    pub last_tray_tooltip: Mutex<String>,
 }
 
 impl SharedTelemetry {
@@ -33,6 +35,8 @@ impl SharedTelemetry {
             monitor_data: Mutex::new(None),
             savings_data: Mutex::new(crate::config::build_savings_summary(&ledger)),
             hw_payload: Mutex::new(None),
+            last_tray_menu_sig: Mutex::new(String::new()),
+            last_tray_tooltip: Mutex::new(String::new()),
         }
     }
 }
@@ -367,6 +371,8 @@ pub fn spawn_background_workers(
                     let _ = app_c.emit("engine-proc", eng.snapshot());
                 }
 
+                crate::sync_tray_state(&app_c);
+
                 tokio::select! {
                     _ = tokio::time::sleep(Duration::from_millis(2500)) => {}
                     _ = rx.changed() => {
@@ -394,6 +400,7 @@ fn emit_state(app: &AppHandle, tel: &SharedTelemetry, val: Value) {
         *g = Some(val.clone());
     }
     let _ = app.emit("engine-state", &val);
+    crate::sync_tray_state(app);
 }
 
 fn set_connected(app: &AppHandle, tel: &SharedTelemetry, on: bool) {
@@ -409,5 +416,6 @@ fn set_connected(app: &AppHandle, tel: &SharedTelemetry, on: bool) {
             *st = None;
         }
         let _ = app.emit("connection-state", json!({ "connected": on }));
+        crate::sync_tray_state(app);
     }
 }
