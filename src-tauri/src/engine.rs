@@ -443,6 +443,143 @@ pub fn version_tuple(v: &str) -> (u32, u32, u32) {
     )
 }
 
+/// Extracts the engine root directory from either `.../bin/basalt(.exe)` or `.../.venv/Scripts/python(.exe)`.
+pub fn infer_engine_dir_from_exe_path(exe: &Path) -> Option<PathBuf> {
+    let parent = exe.parent()?;
+    let pname = parent
+        .file_name()
+        .map(|s| s.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default();
+    // Check `.venv/Scripts/python.exe` or `.venv/bin/python` first
+    if pname == "scripts" || pname == "bin" {
+        if let Some(venv) = parent.parent() {
+            let vname = venv
+                .file_name()
+                .map(|s| s.to_string_lossy().to_ascii_lowercase())
+                .unwrap_or_default();
+            if vname == ".venv" || vname == "venv" {
+                if let Some(root) = venv.parent() {
+                    return Some(root.to_path_buf());
+                }
+            }
+        }
+    }
+    if pname == "bin" {
+        if let Some(root) = parent.parent() {
+            return Some(root.to_path_buf());
+        }
+    }
+    Some(parent.to_path_buf())
+}
+
+/// Parses `--config <path>` or `--config=<path>` from an engine command line.
+#[allow(dead_code)]
+pub fn parse_config_arg_from_cmdline(cmdline: &str) -> Option<String> {
+    let tokens = split_cmdline(cmdline);
+    for (idx, tok) in tokens.iter().enumerate() {
+        if tok == "--config" || tok == "-c" {
+            if let Some(next) = tokens.get(idx + 1) {
+                let clean = next.trim().trim_matches('"').trim_matches('\'');
+                if !clean.is_empty() {
+                    return Some(clean.to_string());
+                }
+            }
+        } else if let Some(rest) = tok.strip_prefix("--config=") {
+            let clean = rest.trim().trim_matches('"').trim_matches('\'');
+            if !clean.is_empty() {
+                return Some(clean.to_string());
+            }
+        }
+    }
+    None
+}
+
+fn discover_from_path_env() -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let Some(path_os) = std::env::var_os("PATH") else {
+        return out;
+    };
+    #[cfg(windows)]
+    let exe_names = ["basalt.exe"];
+    #[cfg(not(windows))]
+    let exe_names = ["basalt", "basalt.exe"];
+
+    for dir in std::env::split_paths(&path_os) {
+        if dir.as_os_str().is_empty() {
+            continue;
+        }
+        for nm in exe_names {
+            let cand = dir.join(nm);
+            if cand.is_file() {
+                if let Some(root) = infer_engine_dir_from_exe_path(&cand) {
+                    out.push(root);
+                }
+            }
+        }
+    }
+    out
+}
+
+fn discover_from_running_process() -> (Option<PathBuf>, Option<PathBuf>) {
+    #[cfg(windows)]
+    {
+        let ps = "$procs = @(Get-CimInstance Win32_Process | Where-Object { \
+            $n = ('' + $_.Name).ToLower(); \
+            (-not $n.Contains('launcher')) -and \
+            ($n -eq 'basalt.exe' -or ($n.StartsWith('python') -and ('' + $_.CommandLine).ToLower().Contains('basalt'))) \
+        } | Select-Object -First 4 ExecutablePath, CommandLine); \
+        if ($procs.Count -gt 0) { $procs | ConvertTo-Json -Compress }";
+        let mut c = Command::new("powershell");
+        c.args(["-NoProfile", "-Command", ps]);
+        c.creation_flags(CREATE_NO_WINDOW);
+        let Ok(out) = c.output() else {
+            return (None, None);
+        };
+        let txt = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if txt.is_empty() {
+            return (None, None);
+        }
+        let Ok(val) = serde_json::from_str::<Value>(&txt) else {
+            return (None, None);
+        };
+        let list: Vec<&Value> = match &val {
+            Value::Array(arr) => arr.iter().collect(),
+            Value::Object(_) => vec![&val],
+            _ => Vec::new(),
+        };
+        let mut eng_dir: Option<PathBuf> = None;
+        let mut cfg_path: Option<PathBuf> = None;
+        for item in list {
+            if eng_dir.is_none() {
+                if let Some(exe_s) = item.get("ExecutablePath").and_then(|v| v.as_str()) {
+                    if !exe_s.trim().is_empty() {
+                        if let Some(root) = infer_engine_dir_from_exe_path(Path::new(exe_s.trim())) {
+                            if find_exe_in_dir(&root).is_some() {
+                                eng_dir = Some(root);
+                            }
+                        }
+                    }
+                }
+            }
+            if cfg_path.is_none() {
+                if let Some(cmd_s) = item.get("CommandLine").and_then(|v| v.as_str()) {
+                    if let Some(cp) = parse_config_arg_from_cmdline(cmd_s) {
+                        let p = PathBuf::from(&cp);
+                        if p.is_file() {
+                            cfg_path = Some(p);
+                        }
+                    }
+                }
+            }
+        }
+        (eng_dir, cfg_path)
+    }
+    #[cfg(not(windows))]
+    {
+        (None, None)
+    }
+}
+
 fn discover_roots() -> Vec<PathBuf> {
     let mut roots = Vec::new();
     let here = app_home_dir();
@@ -475,12 +612,32 @@ fn discover_roots() -> Vec<PathBuf> {
     let mut uniq = Vec::new();
     let mut seen = HashSet::new();
     for r in roots {
-        let key = r.to_string_lossy().to_ascii_lowercase();
+        let key = normalize_path_key(&r.to_string_lossy());
         if seen.insert(key) {
             uniq.push(r);
         }
     }
     uniq
+}
+
+/// Expands a list of base roots to also include `root/engine` and `root/engines` subdirectories.
+fn expand_engine_containers(roots: &[PathBuf]) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    let mut push_uniq = |p: PathBuf| {
+        if p.is_dir() {
+            let key = normalize_path_key(&p.to_string_lossy());
+            if seen.insert(key) {
+                out.push(p);
+            }
+        }
+    };
+    for r in roots {
+        push_uniq(r.clone());
+        push_uniq(r.join("engine"));
+        push_uniq(r.join("engines"));
+    }
+    out
 }
 
 fn find_exe_in_dir(dir: &Path) -> Option<PathBuf> {
@@ -497,106 +654,210 @@ fn find_exe_in_dir(dir: &Path) -> Option<PathBuf> {
     None
 }
 
-pub fn auto_discover_engine() -> DiscoveredEngine {
-    for parent in discover_roots() {
-        let mut cfg: Option<PathBuf> = None;
-        for nm in ["basalt_config.json", "config.json"] {
-            let c = parent.join(nm);
-            if c.is_file() {
-                cfg = Some(c);
+fn find_config_in_dir(dir: &Path) -> Option<PathBuf> {
+    for nm in ["basalt_config.json", "config.json"] {
+        let c = dir.join(nm);
+        if c.is_file() {
+            return Some(c);
+        }
+    }
+    None
+}
+
+fn discover_in_roots(
+    roots: &[PathBuf],
+    running_eng: Option<PathBuf>,
+    running_cfg: Option<PathBuf>,
+    path_engines: &[PathBuf],
+) -> DiscoveredEngine {
+    // 1. Collect all valid engine directories from running process, roots (+ engine/engines subdirs), and PATH
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    let mut seen = HashSet::new();
+    let mut push_cand = |p: PathBuf| {
+        if p.is_dir() && find_exe_in_dir(&p).is_some() {
+            let key = normalize_path_key(&p.to_string_lossy());
+            if seen.insert(key) {
+                candidates.push(p);
+            }
+        }
+    };
+
+    if let Some(ref re) = running_eng {
+        push_cand(re.clone());
+    }
+    for container in expand_engine_containers(roots) {
+        push_cand(container.clone());
+        if let Ok(rd) = fs::read_dir(&container) {
+            for ent in rd.flatten() {
+                let p = ent.path();
+                let nm = ent.file_name().to_string_lossy().to_ascii_lowercase();
+                if p.is_dir() && nm.starts_with("basalt") && !nm.contains("launcher") {
+                    push_cand(p);
+                }
+            }
+        }
+    }
+    for pe in path_engines {
+        push_cand(pe.clone());
+    }
+
+    // Choose running engine if present, else highest version (preferring healthy .venv + cuBLAS on tie)
+    let eng_dir: Option<PathBuf> = if let Some(re) = running_eng.filter(|p| find_exe_in_dir(p).is_some()) {
+        Some(re)
+    } else {
+        candidates.into_iter().max_by(|a, b| {
+            let va = version_tuple(&extract_engine_version(
+                a,
+                &a.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default(),
+            ));
+            let vb = version_tuple(&extract_engine_version(
+                b,
+                &b.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default(),
+            ));
+            let ha = (a.join(".venv/Scripts/python.exe").is_file() || a.join(".venv/bin/python").is_file())
+                && check_cublas(a);
+            let hb = (b.join(".venv/Scripts/python.exe").is_file() || b.join(".venv/bin/python").is_file())
+                && check_cublas(b);
+            va.cmp(&vb).then_with(|| ha.cmp(&hb))
+        })
+    };
+
+    // 2. Find best basalt_config.json (running process -> ancestors of engine_dir -> roots)
+    let mut cfg: Option<PathBuf> = running_cfg.filter(|p| p.is_file());
+    if cfg.is_none() {
+        if let Some(ref ed) = eng_dir {
+            let mut cur: Option<&Path> = Some(ed.as_path());
+            for _ in 0..4 {
+                if let Some(d) = cur {
+                    if let Some(found) = find_config_in_dir(d) {
+                        cfg = Some(found);
+                        break;
+                    }
+                    cur = d.parent();
+                } else {
+                    break;
+                }
+            }
+        }
+    }
+    if cfg.is_none() {
+        for r in roots {
+            if let Some(found) = find_config_in_dir(r) {
+                cfg = Some(found);
                 break;
             }
         }
+    }
 
-        // Check basalt-v* subdirs
-        let mut best_ver = (0u32, 0u32, 0u32);
-        let mut eng_dir: Option<PathBuf> = None;
-        if let Ok(rd) = fs::read_dir(&parent) {
-            for ent in rd.flatten() {
-                let p = ent.path();
-                let nm = ent.file_name().to_string_lossy().to_string();
-                if p.is_dir() && nm.to_ascii_lowercase().starts_with("basalt") {
-                    if find_exe_in_dir(&p).is_some() {
-                        let vt = version_tuple(&nm);
-                        if eng_dir.is_none() || vt > best_ver {
-                            best_ver = vt;
-                            eng_dir = Some(p);
-                        }
-                    }
-                }
-            }
-        }
+    if eng_dir.is_none() && cfg.is_none() {
+        return DiscoveredEngine::default();
+    }
 
-        if cfg.is_none() {
-            if let Some(ed) = &eng_dir {
-                for nm in ["basalt_config.json", "config.json"] {
-                    let c = ed.join(nm);
-                    if c.is_file() {
-                        cfg = Some(c);
-                        break;
-                    }
-                }
-            }
-        }
+    let cwd_path = cfg
+        .as_deref()
+        .and_then(|p| p.parent())
+        .map(|p| p.to_path_buf())
+        .or_else(|| eng_dir.as_deref().and_then(|p| p.parent()).map(|p| p.to_path_buf()))
+        .or_else(|| roots.first().cloned())
+        .unwrap_or_default();
 
-        if eng_dir.is_none() && cfg.is_some() && find_exe_in_dir(&parent).is_some() {
-            eng_dir = Some(parent.clone());
-        }
+    let exe = eng_dir
+        .as_deref()
+        .and_then(find_exe_in_dir)
+        .map(|p| p.to_string_lossy().to_string())
+        .unwrap_or_default();
 
-        if eng_dir.is_none() && cfg.is_none() {
-            continue;
-        }
-
-        let exe = eng_dir
-            .as_deref()
-            .and_then(find_exe_in_dir)
-            .or_else(|| find_exe_in_dir(&parent))
-            .map(|p| p.to_string_lossy().to_string())
-            .unwrap_or_default();
-
-        let mut models_dir = String::new();
-        if let Some(cpath) = &cfg {
-            if let Ok(val) = read_json_with_comments(cpath) {
-                if let Some(arr) = val.get("models").and_then(|m| m.as_array()) {
-                    for m in arr {
-                        if let Some(mp) = m.get("model").or_else(|| m.get("path")).and_then(|v| v.as_str()) {
-                            let full = if Path::new(mp).is_absolute() {
-                                PathBuf::from(mp)
-                            } else {
-                                cpath.parent().unwrap_or(&parent).join(mp)
-                            };
-                            if let Some(dir) = full.parent() {
-                                if dir.is_dir() {
-                                    models_dir = dir.to_string_lossy().to_string();
-                                    break;
-                                }
+    // 3. Resolve models_dir (config entries -> sibling models/ -> root models/)
+    let mut models_dir = String::new();
+    if let Some(cpath) = &cfg {
+        if let Ok(val) = read_json_with_comments(cpath) {
+            if let Some(arr) = val.get("models").and_then(|m| m.as_array()) {
+                for m in arr {
+                    if let Some(mp) = m.get("model").or_else(|| m.get("path")).and_then(|v| v.as_str()) {
+                        let full = if Path::new(mp).is_absolute() {
+                            PathBuf::from(mp)
+                        } else {
+                            cpath.parent().unwrap_or(&cwd_path).join(mp)
+                        };
+                        if let Some(dir) = full.parent() {
+                            if dir.is_dir() {
+                                models_dir = dir.to_string_lossy().to_string();
+                                break;
                             }
                         }
                     }
                 }
             }
         }
-        if models_dir.is_empty() {
-            for cand in [
-                parent.join("models"),
-                eng_dir.as_ref().map(|d| d.join("models")).unwrap_or_default(),
-            ] {
-                if !cand.as_os_str().is_empty() && cand.is_dir() {
-                    models_dir = cand.to_string_lossy().to_string();
-                    break;
+    }
+    if models_dir.is_empty() {
+        let mut model_cands = Vec::new();
+        if !cwd_path.as_os_str().is_empty() {
+            model_cands.push(cwd_path.join("models"));
+        }
+        if let Some(ref ed) = eng_dir {
+            model_cands.push(ed.join("models"));
+            if let Some(p) = ed.parent() {
+                model_cands.push(p.join("models"));
+                if let Some(pp) = p.parent() {
+                    model_cands.push(pp.join("models"));
                 }
             }
         }
-
-        return DiscoveredEngine {
-            cwd: parent.to_string_lossy().to_string(),
-            config: cfg.map(|p| p.to_string_lossy().to_string()).unwrap_or_default(),
-            engine_dir: eng_dir.map(|p| p.to_string_lossy().to_string()).unwrap_or_default(),
-            exe,
-            models_dir,
-        };
+        for r in roots {
+            model_cands.push(r.join("models"));
+        }
+        for cand in model_cands {
+            if cand.is_dir() {
+                models_dir = cand.to_string_lossy().to_string();
+                break;
+            }
+        }
     }
-    DiscoveredEngine::default()
+
+    DiscoveredEngine {
+        cwd: cwd_path.to_string_lossy().to_string(),
+        config: cfg.map(|p| p.to_string_lossy().to_string()).unwrap_or_default(),
+        engine_dir: eng_dir.map(|p| p.to_string_lossy().to_string()).unwrap_or_default(),
+        exe,
+        models_dir,
+    }
+}
+
+pub fn auto_discover_engine() -> DiscoveredEngine {
+    let roots = discover_roots();
+    let (running_eng, running_cfg) = discover_from_running_process();
+    let path_engines = discover_from_path_env();
+    discover_in_roots(&roots, running_eng, running_cfg, &path_engines)
+}
+
+/// Fills only empty engine/config/models fields on cold startup without ever overwriting user values.
+/// Returns true if any setting was populated.
+pub fn fill_empty_engine_paths(settings: &mut Settings) -> bool {
+    let need_dir = settings.engine_dir.trim().is_empty();
+    let need_cfg = settings.engine_config.trim().is_empty();
+    let need_models = settings.models_dir.trim().is_empty();
+    if !need_dir && !need_cfg && !need_models {
+        return false;
+    }
+    let disc = auto_discover_engine();
+    let mut changed = false;
+    if need_dir && !disc.engine_dir.is_empty() {
+        settings.engine_dir = disc.engine_dir;
+        changed = true;
+    }
+    if need_cfg && !disc.config.is_empty() {
+        settings.engine_config = disc.config;
+        changed = true;
+    }
+    if need_models && !disc.models_dir.is_empty() {
+        settings.models_dir = disc.models_dir;
+        changed = true;
+    }
+    if settings.engine_cwd.trim().is_empty() && !disc.cwd.is_empty() && changed {
+        settings.engine_cwd = disc.cwd;
+    }
+    changed
 }
 
 pub fn probe_engine_dir(dir: &Path, active_dir: &str) -> EngineVersionInfo {
@@ -707,13 +968,13 @@ pub fn check_cublas(engine_root: &Path) -> bool {
 
 pub fn scan_engine_versions(settings: &Settings) -> Vec<EngineVersionInfo> {
     let mut dirs_to_check = Vec::new();
-    let mut parents = discover_roots();
+    let mut base_parents = discover_roots();
     if !settings.engine_cwd.trim().is_empty() {
-        parents.insert(0, PathBuf::from(&settings.engine_cwd));
+        base_parents.insert(0, PathBuf::from(&settings.engine_cwd));
     }
     if !settings.engine_config.trim().is_empty() {
         if let Some(p) = Path::new(&settings.engine_config).parent() {
-            parents.insert(0, p.to_path_buf());
+            base_parents.insert(0, p.to_path_buf());
         }
     }
     if !settings.engine_dir.trim().is_empty() {
@@ -721,11 +982,22 @@ pub fn scan_engine_versions(settings: &Settings) -> Vec<EngineVersionInfo> {
         if ed.is_dir() {
             dirs_to_check.push(ed.clone());
             if let Some(p) = ed.parent() {
-                parents.insert(0, p.to_path_buf());
+                base_parents.insert(0, p.to_path_buf());
             }
         }
     }
+    let (running_eng, _) = discover_from_running_process();
+    if let Some(re) = running_eng {
+        dirs_to_check.push(re.clone());
+        if let Some(p) = re.parent() {
+            base_parents.push(p.to_path_buf());
+        }
+    }
+    for pe in discover_from_path_env() {
+        dirs_to_check.push(pe);
+    }
 
+    let parents = expand_engine_containers(&base_parents);
     let mut seen = HashSet::new();
     let mut out = Vec::new();
 
@@ -740,7 +1012,7 @@ pub fn scan_engine_versions(settings: &Settings) -> Vec<EngineVersionInfo> {
             for ent in rd.flatten() {
                 let p = ent.path();
                 let nm = ent.file_name().to_string_lossy().to_ascii_lowercase();
-                if p.is_dir() && nm.starts_with("basalt") && find_exe_in_dir(&p).is_some() {
+                if p.is_dir() && nm.starts_with("basalt") && !nm.contains("launcher") && find_exe_in_dir(&p).is_some() {
                     let key = normalize_path_key(&p.to_string_lossy());
                     if seen.insert(key) {
                         out.push(probe_engine_dir(&p, &settings.engine_dir));
@@ -1775,4 +2047,50 @@ mod tests {
         assert!(ps.contains("$nm -eq 'basalt.exe'"));
         assert!(!ps.contains("StartsWith('basalt')"));
     }
+
+    #[test]
+    fn infers_engine_dir_and_config_from_cmdline() {
+        let p1 = Path::new("/opt/Basalt/engine/basalt-v0.12.0/bin/basalt");
+        assert_eq!(
+            infer_engine_dir_from_exe_path(p1),
+            Some(PathBuf::from("/opt/Basalt/engine/basalt-v0.12.0"))
+        );
+        let p2 = Path::new("/opt/Basalt/engine/basalt-v0.12.0/.venv/bin/python");
+        assert_eq!(
+            infer_engine_dir_from_exe_path(p2),
+            Some(PathBuf::from("/opt/Basalt/engine/basalt-v0.12.0"))
+        );
+        assert_eq!(
+            parse_config_arg_from_cmdline(
+                r#"basalt.exe serve --config "D:\My Basalt\basalt_config.json" --api-key abc"#
+            ),
+            Some(r"D:\My Basalt\basalt_config.json".to_string())
+        );
+        assert_eq!(
+            parse_config_arg_from_cmdline("basalt serve --config=/data/basalt_config.json"),
+            Some("/data/basalt_config.json".to_string())
+        );
+    }
+
+    #[test]
+    fn discovers_nested_engine_subdir_and_parent_config() {
+        let root = std::env::temp_dir().join(format!("basalt-disc-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let launcher_dir = root.join("basalt-launcher");
+        let eng_bin = launcher_dir.join("engine/basalt-v0.12.0/bin");
+        let models_dir = root.join("models");
+        fs::create_dir_all(&eng_bin).unwrap();
+        fs::create_dir_all(&models_dir).unwrap();
+        fs::write(eng_bin.join("basalt"), b"fake").unwrap();
+        fs::write(eng_bin.join("basalt.exe"), b"fake").unwrap();
+        fs::write(root.join("basalt_config.json"), r#"{"models": []}"#).unwrap();
+
+        let disc = discover_in_roots(&[launcher_dir.clone(), root.clone()], None, None, &[]);
+        assert!(disc.engine_dir.ends_with("basalt-v0.12.0"), "got {}", disc.engine_dir);
+        assert!(disc.config.ends_with("basalt_config.json"), "got {}", disc.config);
+        assert!(disc.models_dir.ends_with("models"), "got {}", disc.models_dir);
+
+        let _ = fs::remove_dir_all(&root);
+    }
 }
+

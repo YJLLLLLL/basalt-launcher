@@ -295,6 +295,7 @@ export interface DownloadProgress {
   id: string;
   state: "downloading" | "paused" | "done" | "error";
   filename: string;
+  remote_filename?: string;
   repo?: string;
   repo_source?: string;
   source?: string;
@@ -311,6 +312,11 @@ export interface PartialDownload {
   filename: string;
   bytes: number;
   path: string;
+  id?: string;
+  repo?: string;
+  repo_source?: string;
+  remote_filename?: string;
+  total?: number;
 }
 
 export interface HubStorageInfo {

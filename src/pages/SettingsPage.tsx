@@ -132,8 +132,8 @@ export const SettingsPage: React.FC = () => {
             <div className="setting-name">{settings.lang === "zh" ? "关闭窗口时的行为" : "On Window Close"}</div>
             <div className="setting-desc">
               {settings.lang === "zh"
-                ? "仅在本程序拉起引擎时生效：询问 / 最小化到托盘 / 退出并停止引擎"
-                : "When local engine is running: Ask, minimize to tray, or stop engine and exit"}
+                ? "点击右上角关闭按钮时生效：每次询问 / 最小化到系统托盘 / 直接退出（引擎运行中会一并停止）"
+                : "Applies whenever closing the window: Ask every time, minimize to system tray, or quit (stopping local engine if running)"}
             </div>
           </div>
           <Segmented
@@ -143,7 +143,7 @@ export const SettingsPage: React.FC = () => {
             options={[
               { key: "ask", label: settings.lang === "zh" ? "每次询问" : "Ask" },
               { key: "hide", label: settings.lang === "zh" ? "隐藏托盘" : "Tray" },
-              { key: "exit", label: settings.lang === "zh" ? "退出停引擎" : "Exit" },
+              { key: "exit", label: settings.lang === "zh" ? "直接退出" : "Quit" },
             ]}
           />
         </div>

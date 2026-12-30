@@ -85,7 +85,7 @@ const MOCK_TIER_576 = Array.from({ length: 576 }, (_, i) => {
 const MOCK_ROUTED_576 = Array.from({ length: 576 }, (_, i) => i % 23 === 0 || i % 41 === 3);
 
 const MOCK_BOOTSTRAP: BootstrapPayload = {
-  version: "2.1.1",
+  version: "2.1.2",
   data_dir: "D:\\Basalt\\basalt-launcher-data",
   local_mode: true,
   lan_ip: "192.168.1.24",
@@ -295,6 +295,33 @@ const MOCK_BOOTSTRAP: BootstrapPayload = {
 
 let mockMaximized = false;
 
+const mockPartials = [
+  {
+    filename: "DeepSeek-V3.1-Terminus-NVFP4.basalt",
+    bytes: Math.round(42.6 * 1_073_741_824),
+    path: "D:\\Workspace\\Basalt\\models\\DeepSeek-V3.1-Terminus-NVFP4.basalt.part",
+    id: "SC117/DeepSeek-V3.1-Terminus-Basalt/DeepSeek-V3.1-Terminus-NVFP4.basalt",
+    repo: "SC117/DeepSeek-V3.1-Terminus-Basalt",
+    repo_source: "hf-mirror",
+    remote_filename: "DeepSeek-V3.1-Terminus-NVFP4.basalt",
+    total: Math.round(342 * 1_073_741_824),
+  },
+];
+
+const mockListeners = new Map<string, Set<(payload: unknown) => void>>();
+
+function emitMockEvent(event: string, payload: unknown) {
+  const set = mockListeners.get(event);
+  if (!set) return;
+  for (const fn of set) {
+    try {
+      fn(payload);
+    } catch {
+      // ignore
+    }
+  }
+}
+
 export async function invokeCmd<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
   if (isTauriEnv()) {
     return tauriInvoke<T>(cmd, args);
@@ -390,11 +417,11 @@ export async function invokeCmd<T>(cmd: string, args?: Record<string, unknown>):
     } as unknown as T;
   }
   if (cmd === "check_launcher_only") {
-    return { state: "latest", local: "2.1.1", latest: "v2.1.1", release: null } as unknown as T;
+    return { state: "latest", local: "2.1.2", latest: "v2.1.2", release: null } as unknown as T;
   }
   if (cmd === "check_updates") {
     return {
-      launcher: { state: "latest", local: "2.1.1", latest: "v2.1.1", release: null },
+      launcher: { state: "latest", local: "2.1.2", latest: "v2.1.2", release: null },
       engine: {
         state: "outdated",
         local: "0.8.0",
@@ -514,7 +541,14 @@ export async function invokeCmd<T>(cmd: string, args?: Record<string, unknown>):
     mockMaximized = !mockMaximized;
     return mockMaximized as unknown as T;
   }
-  if (cmd === "win_minimize" || cmd === "win_close") {
+  if (cmd === "win_minimize") {
+    return null as unknown as T;
+  }
+  if (cmd === "win_close") {
+    const offline = typeof window !== "undefined" && window.location.search.includes("offline=1");
+    if (MOCK_SETTINGS.close_action === "ask") {
+      emitMockEvent("window-close-requested", { engine_alive: !offline });
+    }
     return null as unknown as T;
   }
   if (cmd === "hub_storage_info") {
@@ -526,16 +560,72 @@ export async function invokeCmd<T>(cmd: string, args?: Record<string, unknown>):
         "Qwen3-235B-A22B-NVFP4.basalt",
         "Qwen4-35B-A3B-NVFP4.basalt",
       ],
-      partials: [
-        {
-          filename: "DeepSeek-V3.1-Terminus-NVFP4.basalt",
-          bytes: 42.6 * 1_073_741_824,
-          path: "D:\\Workspace\\Basalt\\models\\DeepSeek-V3.1-Terminus-NVFP4.basalt.part",
-        },
-      ],
+      partials: mockPartials.map((p) => ({ ...p })),
     } as unknown as T;
   }
-  if (cmd === "delete_partial_download") {
+  if (cmd === "delete_partial_download" || cmd === "delete_model_download") {
+    const fn = String(args?.filename || "").replace(/\.part$/i, "").toLowerCase();
+    const id = args?.id ? String(args.id) : null;
+    for (let i = mockPartials.length - 1; i >= 0; i--) {
+      if (mockPartials[i].filename.toLowerCase() === fn) {
+        mockPartials.splice(i, 1);
+      }
+    }
+    emitMockEvent("download-removed", { id, filename: String(args?.filename || "") });
+    return null as unknown as T;
+  }
+  if (cmd === "start_model_download") {
+    const id = String(args?.id || "");
+    const repo = String(args?.repo || "");
+    const fname = String(args?.filename || "");
+    const pref = String(args?.preferredSource || "auto");
+    const rsrc = String(args?.repoSource || "");
+    const leaf = fname.split("/").pop() || fname;
+    const total = Number(args?.sizeHint || 94.6 * 1_073_741_824);
+    const existing = mockPartials.find((p) => p.filename.toLowerCase() === leaf.toLowerCase());
+    const done = existing ? existing.bytes : Math.round(total * 0.14);
+    const effectiveKey =
+      pref !== "auto" && pref
+        ? pref
+        : rsrc.startsWith("hf")
+        ? "hf-mirror"
+        : "msapi";
+    const labelMap: Record<string, string> = {
+      msapi: "魔搭 ModelScope",
+      ms: "魔搭 ModelScope",
+      "hf-mirror": "HF 国内镜像",
+      hf: "HF 官方",
+    };
+    const speed = effectiveKey === "hf-mirror" ? 64 * 1024 * 1024 : effectiveKey === "hf" ? 82 * 1024 * 1024 : 48 * 1024 * 1024;
+    emitMockEvent("download-progress", {
+      id,
+      state: "downloading",
+      filename: leaf,
+      remote_filename: fname,
+      repo,
+      repo_source: rsrc || "msapi",
+      source: labelMap[effectiveKey] || "魔搭 ModelScope",
+      source_key: effectiveKey,
+      done,
+      total,
+      speed,
+      eta_s: Math.max(10, Math.round((total - done) / speed)),
+    });
+    return null as unknown as T;
+  }
+  if (cmd === "cancel_model_download") {
+    const id = String(args?.id || "");
+    const fname = String(args?.filename || id.split("/").pop() || "");
+    const leaf = fname.split("/").pop() || fname;
+    const existing = mockPartials.find((p) => p.filename.toLowerCase() === leaf.toLowerCase());
+    emitMockEvent("download-progress", {
+      id,
+      state: "paused",
+      filename: leaf,
+      done: existing ? existing.bytes : Math.round(13.2 * 1_073_741_824),
+      speed: 0,
+      eta_s: null,
+    });
     return null as unknown as T;
   }
   if (cmd === "search_hub_models") {
@@ -702,10 +792,9 @@ export async function invokeCmd<T>(cmd: string, args?: Record<string, unknown>):
   }
   if (cmd === "probe_download_sources") {
     return [
-      { key: "msapi", label: "ModelScope 直链", label_en: "ModelScope Direct", ok: true, ms: 46, error: "" },
-      { key: "ms", label: "ModelScope 镜像", label_en: "ModelScope Mirror", ok: true, ms: 72, error: "" },
-      { key: "hf-mirror", label: "HF 镜像", label_en: "HF Mirror", ok: true, ms: 118, error: "" },
-      { key: "hf", label: "Hugging Face", label_en: "Hugging Face", ok: true, ms: 265, error: "" },
+      { key: "hf-mirror", label: "HF 国内镜像", label_en: "HF Mirror", ok: true, ms: 68, error: "" },
+      { key: "hf", label: "HF 官方", label_en: "Hugging Face", ok: true, ms: 142, error: "" },
+      { key: "msapi", label: "魔搭 ModelScope", label_en: "ModelScope", ok: true, ms: 46, error: "" },
     ] as unknown as T;
   }
   return {} as T;
@@ -715,5 +804,14 @@ export async function listenEvent<T>(event: string, handler: (payload: T) => voi
   if (isTauriEnv()) {
     return tauriListen<T>(event, (e) => handler(e.payload));
   }
-  return () => {};
+  const fn = handler as (payload: unknown) => void;
+  let set = mockListeners.get(event);
+  if (!set) {
+    set = new Set();
+    mockListeners.set(event, set);
+  }
+  set.add(fn);
+  return () => {
+    set?.delete(fn);
+  };
 }

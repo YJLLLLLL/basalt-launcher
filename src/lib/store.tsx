@@ -82,6 +82,7 @@ interface AppStoreValue {
   connectModalOpen: boolean;
   updateModalOpen: boolean;
   closeModalOpen: boolean;
+  closeModalEngineAlive: boolean;
   toasts: ToastItem[];
   t: (key: string) => string;
   navigate: (target: NavKey | TabKey, sub?: TabKey) => void;
@@ -90,6 +91,7 @@ interface AppStoreValue {
   clearLogs: () => void;
   clearEngineRepair: () => void;
   clearLauncherDownload: () => void;
+  removeDownloadEntry: (id: string, filename?: string) => void;
   setConnectModalOpen: (v: boolean) => void;
   setUpdateModalOpen: (v: boolean) => void;
   setCloseModalOpen: (v: boolean) => void;
@@ -142,7 +144,7 @@ const AppStore = createContext<AppStoreValue | null>(null);
 
 export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [ready, setReady] = useState(false);
-  const [version, setVersion] = useState("2.1.1");
+  const [version, setVersion] = useState("2.1.2");
   const [dataDir, setDataDir] = useState("");
   const [localMode, setLocalMode] = useState(true);
   const [lanIp, setLanIp] = useState("127.0.0.1");
@@ -177,6 +179,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [connectModalOpen, setConnectModalOpen] = useState(false);
   const [updateModalOpen, setUpdateModalOpen] = useState(false);
   const [closeModalOpen, setCloseModalOpen] = useState(false);
+  const [closeModalEngineAlive, setCloseModalEngineAlive] = useState(false);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
 
   const toast = useCallback((text: string) => {
@@ -270,7 +273,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       try {
         const boot = await invokeCmd<BootstrapPayload>("get_bootstrap");
         if (!alive) return;
-        setVersion(boot.version || "2.1.1");
+        setVersion(boot.version || "2.1.2");
         setDataDir(boot.data_dir || "");
         setLocalMode(boot.local_mode);
         setLanIp(boot.lan_ip || "127.0.0.1");
@@ -366,7 +369,41 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       );
       unsubs.push(
         await listenEvent<DownloadProgress>("download-progress", (p) => {
-          setDownloads((prev) => ({ ...prev, [p.id]: p }));
+          setDownloads((prev) => {
+            const existing = prev[p.id];
+            const merged: DownloadProgress = existing
+              ? {
+                  ...existing,
+                  ...p,
+                  repo: p.repo || existing.repo,
+                  repo_source: p.repo_source || existing.repo_source,
+                  remote_filename: p.remote_filename || existing.remote_filename,
+                  total: p.total && p.total > 0 ? p.total : existing.total,
+                  source: p.source || existing.source,
+                }
+              : p;
+            return { ...prev, [p.id]: merged };
+          });
+        })
+      );
+      unsubs.push(
+        await listenEvent<{ id?: string | null; filename?: string }>("download-removed", (p) => {
+          const targetLeaf = (p.filename || "").split(/[\\/]/).pop()?.replace(/\.part$/i, "").toLowerCase() || "";
+          setDownloads((prev) => {
+            let changed = false;
+            const next: Record<string, DownloadProgress> = {};
+            for (const [k, v] of Object.entries(prev)) {
+              const vLeaf = (v.filename || "").split(/[\\/]/).pop()?.replace(/\.part$/i, "").toLowerCase() || "";
+              const hitId = Boolean(p.id && k === p.id);
+              const hitFile = Boolean(targetLeaf && vLeaf === targetLeaf);
+              if (hitId || hitFile) {
+                changed = true;
+                continue;
+              }
+              next[k] = v;
+            }
+            return changed ? next : prev;
+          });
         })
       );
       unsubs.push(
@@ -394,7 +431,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         })
       );
       unsubs.push(
-        await listenEvent("window-close-requested", () => {
+        await listenEvent<{ engine_alive?: boolean }>("window-close-requested", (p) => {
+          setCloseModalEngineAlive(Boolean(p?.engine_alive));
           setCloseModalOpen(true);
         })
       );
@@ -456,6 +494,22 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const clearLogs = useCallback(() => setLogs([]), []);
   const clearEngineRepair = useCallback(() => setEngineRepair(null), []);
   const clearLauncherDownload = useCallback(() => setLauncherDownload(null), []);
+  const removeDownloadEntry = useCallback((id: string, filename?: string) => {
+    const targetLeaf = (filename || "").split(/[\\/]/).pop()?.replace(/\.part$/i, "").toLowerCase() || "";
+    setDownloads((prev) => {
+      let changed = false;
+      const next: Record<string, DownloadProgress> = {};
+      for (const [k, v] of Object.entries(prev)) {
+        const vLeaf = (v.filename || "").split(/[\\/]/).pop()?.replace(/\.part$/i, "").toLowerCase() || "";
+        if ((id && k === id) || (targetLeaf && vLeaf === targetLeaf)) {
+          changed = true;
+          continue;
+        }
+        next[k] = v;
+      }
+      return changed ? next : prev;
+    });
+  }, []);
 
   const value: AppStoreValue = {
     ready,
@@ -486,6 +540,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     connectModalOpen,
     updateModalOpen,
     closeModalOpen,
+    closeModalEngineAlive,
     toasts,
     t,
     navigate,
@@ -494,6 +549,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     clearLogs,
     clearEngineRepair,
     clearLauncherDownload,
+    removeDownloadEntry,
     setConnectModalOpen,
     setUpdateModalOpen,
     setCloseModalOpen,

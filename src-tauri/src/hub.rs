@@ -6,8 +6,7 @@ use std::collections::HashMap;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 use sysinfo::Disks;
 use tauri::{AppHandle, Emitter};
@@ -25,28 +24,28 @@ pub struct DownloadSource {
 pub const SOURCES: &[DownloadSource] = &[
     DownloadSource {
         key: "msapi",
-        label: "ModelScope 直链",
+        label: "魔搭 ModelScope",
         label_en: "ModelScope Direct",
         kind: "msapi",
         base: "https://www.modelscope.cn/api/v1/models",
     },
     DownloadSource {
         key: "ms",
-        label: "ModelScope 镜像",
+        label: "魔搭备用源",
         label_en: "ModelScope Mirror",
         kind: "ms",
         base: "https://www.modelscope.cn/models",
     },
     DownloadSource {
         key: "hf-mirror",
-        label: "HF 镜像",
+        label: "HF 国内镜像",
         label_en: "HF Mirror",
         kind: "hf",
         base: "https://hf-mirror.com",
     },
     DownloadSource {
         key: "hf",
-        label: "Hugging Face",
+        label: "HF 官方",
         label_en: "Hugging Face",
         kind: "hf",
         base: "https://huggingface.co",
@@ -160,6 +159,9 @@ pub fn order_sources(preferred_source: &str, repo_source: &str) -> Vec<&'static 
     let mut keys: Vec<&str> = Vec::with_capacity(4);
     if !pref.is_empty() && pref != "auto" && SOURCES.iter().any(|s| s.key == pref) {
         keys.push(pref);
+        if pref == "msapi" {
+            keys.push("ms");
+        }
     }
     for k in default_order {
         if !keys.contains(&k) {
@@ -170,6 +172,19 @@ pub fn order_sources(preferred_source: &str, repo_source: &str) -> Vec<&'static 
     keys.into_iter()
         .filter_map(|k| SOURCES.iter().find(|s| s.key == k))
         .collect()
+}
+
+/// Official Hugging Face should prefer the user's system proxy first (avoids 7s timeout behind GFW);
+/// domestic mirrors (ModelScope / HF Mirror) prefer direct connection first for max speed.
+pub fn source_prefers_proxy(source_key: &str) -> bool {
+    source_key == "hf"
+}
+
+/// Never let an irrelevant fallback mirror's HTTP 404 overwrite a real disconnect/timeout error.
+pub fn pick_best_download_error(primary: Option<String>, not_found: Option<String>) -> String {
+    primary
+        .or(not_found)
+        .unwrap_or_else(|| "所有下载线路均暂时不可用，请切换线路或检查网络后重试".to_string())
 }
 
 fn hub_client(timeout_secs: Option<u64>, use_system_proxy: bool) -> Client {
@@ -190,15 +205,21 @@ async fn get_with_fallback(
     proxy: &Client,
     url: &str,
     range_header: Option<&str>,
+    proxy_first: bool,
 ) -> Result<reqwest::Response, reqwest::Error> {
-    let mut req1 = direct.get(url);
+    let (first, second) = if proxy_first {
+        (proxy, direct)
+    } else {
+        (direct, proxy)
+    };
+    let mut req1 = first.get(url);
     if let Some(rg) = range_header {
         req1 = req1.header("Range", rg).header("Accept-Encoding", "identity");
     }
     match req1.send().await {
         Ok(r) => Ok(r),
         Err(_) => {
-            let mut req2 = proxy.get(url);
+            let mut req2 = second.get(url);
             if let Some(rg) = range_header {
                 req2 = req2.header("Range", rg).header("Accept-Encoding", "identity");
             }
@@ -243,10 +264,61 @@ pub struct HubFileItem {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DownloadMetaEntry {
+    pub id: String,
+    pub repo: String,
+    pub repo_source: String,
+    pub remote_filename: String,
+    pub filename: String,
+    pub total: u64,
+}
+
+fn download_meta_path() -> PathBuf {
+    crate::config::data_dir().join("hub-downloads.json")
+}
+
+fn load_download_meta_map() -> HashMap<String, DownloadMetaEntry> {
+    let p = download_meta_path();
+    if let Ok(raw) = fs::read_to_string(&p) {
+        if let Ok(map) = serde_json::from_str::<HashMap<String, DownloadMetaEntry>>(&raw) {
+            return map;
+        }
+    }
+    HashMap::new()
+}
+
+pub fn save_download_meta(entry: &DownloadMetaEntry) {
+    let mut map = load_download_meta_map();
+    map.insert(entry.filename.to_ascii_lowercase(), entry.clone());
+    let _ = crate::config::atomic_write_json(&download_meta_path(), &map);
+}
+
+pub fn remove_download_meta(filename: &str) {
+    let leaf = Path::new(filename)
+        .file_name()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_else(|| filename.to_string());
+    let key = leaf
+        .strip_suffix(".part")
+        .or_else(|| leaf.strip_suffix(".PART"))
+        .unwrap_or(&leaf)
+        .to_ascii_lowercase();
+    let mut map = load_download_meta_map();
+    if map.remove(&key).is_some() {
+        let _ = crate::config::atomic_write_json(&download_meta_path(), &map);
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PartialDownload {
     pub filename: String,
     pub bytes: u64,
     pub path: String,
+    pub id: Option<String>,
+    pub repo: Option<String>,
+    pub repo_source: Option<String>,
+    pub remote_filename: Option<String>,
+    pub total: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -295,6 +367,7 @@ pub fn disk_space_for_path(target_dir: &Path) -> (u64, u64) {
 
 pub fn get_hub_storage_info(models_dir: &Path) -> HubStorageInfo {
     let (disk_free, disk_total) = disk_space_for_path(models_dir);
+    let meta_map = load_download_meta_map();
     let mut local_files = Vec::new();
     let mut partials = Vec::new();
 
@@ -313,10 +386,16 @@ pub fn get_hub_storage_info(models_dir: &Path) -> HubStorageInfo {
             } else if lower.ends_with(".basalt.part") {
                 let bytes = entry.metadata().map(|m| m.len()).unwrap_or(0);
                 let base = name[..name.len() - ".part".len()].to_string();
+                let meta = meta_map.get(&base.to_ascii_lowercase());
                 partials.push(PartialDownload {
                     filename: base,
                     bytes,
                     path: path.to_string_lossy().to_string(),
+                    id: meta.map(|m| m.id.clone()),
+                    repo: meta.map(|m| m.repo.clone()),
+                    repo_source: meta.map(|m| m.repo_source.clone()),
+                    remote_filename: meta.map(|m| m.remote_filename.clone()),
+                    total: meta.and_then(|m| (m.total > 0).then_some(m.total)),
                 });
             }
         }
@@ -351,10 +430,24 @@ pub fn delete_partial_download(models_dir: &Path, filename: &str) -> Result<(), 
         return Err("Refusing to delete non-.basalt.part file".to_string());
     };
     let target = models_dir.join(&part_name);
-    if target.is_file() {
-        fs::remove_file(&target).map_err(|e| e.to_string())?;
+    let mut last_err = String::new();
+    for _ in 0..12 {
+        if !target.exists() {
+            remove_download_meta(&part_name);
+            return Ok(());
+        }
+        match fs::remove_file(&target) {
+            Ok(()) => {
+                remove_download_meta(&part_name);
+                return Ok(());
+            }
+            Err(e) => {
+                last_err = e.to_string();
+                std::thread::sleep(Duration::from_millis(80));
+            }
+        }
     }
-    Ok(())
+    Err(format!("删除断点文件失败（文件可能仍被占用）：{last_err}"))
 }
 
 pub async fn hub_search(query: &str, limit: usize) -> Result<Vec<HubRepoItem>, String> {
@@ -402,7 +495,8 @@ pub async fn hub_search(query: &str, limit: usize) -> Result<Vec<HubRepoItem>, S
             "{base}/api/models?search={}&sort=downloads&direction=-1&limit={limit}",
             urlencoding::encode(&q)
         );
-        if let Ok(resp) = get_with_fallback(&direct, &proxy, &url, None).await {
+        let proxy_first = !base.contains("mirror");
+        if let Ok(resp) = get_with_fallback(&direct, &proxy, &url, None, proxy_first).await {
             if resp.status().is_success() {
                 if let Ok(arr) = resp.json::<Vec<Value>>().await {
                     let src_key = if base.contains("mirror") { "hf-mirror" } else { "hf" };
@@ -564,7 +658,7 @@ async fn fetch_ms_repo_files(direct: &Client, proxy: &Client, repo: &str) -> Vec
         "https://www.modelscope.cn/api/v1/models/{}/repo/files?Revision=master&Recursive=True",
         repo
     );
-    if let Ok(resp) = get_with_fallback(direct, proxy, &ms_url, None).await {
+    if let Ok(resp) = get_with_fallback(direct, proxy, &ms_url, None, false).await {
         if resp.status().is_success() {
             if let Ok(v) = resp.json::<Value>().await {
                 if let Some(arr) = v.pointer("/Data/Files").and_then(|x| x.as_array()) {
@@ -600,7 +694,7 @@ async fn fetch_hf_repo_files(direct: &Client, proxy: &Client, repo: &str) -> Vec
         (3usize, "https://huggingface.co"),
     ] {
         let url = format!("{base}/api/models/{repo}/tree/main");
-        if let Ok(resp) = get_with_fallback(direct, proxy, &url, None).await {
+        if let Ok(resp) = get_with_fallback(direct, proxy, &url, None, idx == 3).await {
             if resp.status().is_success() {
                 if let Ok(arr) = resp.json::<Vec<Value>>().await {
                     let mut out = Vec::new();
@@ -654,58 +748,76 @@ pub async fn hub_repo_files(repo: &str, repo_source: Option<&str>) -> Result<Vec
     }
 }
 
-pub async fn probe_sources(repo: &str, filename: &str) -> Vec<Value> {
-    let direct = hub_client(Some(5), false);
-    let proxy = hub_client(Some(5), true);
-    let mut handles = Vec::new();
+/// Probes real platform reachability & latency for the 3 user-facing routes (`hf-mirror`, `hf`, `msapi`)
+/// without probing a single repo file (which previously caused false HTTP 404s on HF-only repos).
+pub async fn probe_sources(_repo: &str, _filename: &str) -> Vec<Value> {
+    let direct = hub_client(Some(6), false);
+    let proxy = hub_client(Some(6), true);
 
-    for src in SOURCES {
+    let targets: &[(&str, &str, &str, &str, bool, bool)] = &[
+        (
+            "hf-mirror",
+            "HF 国内镜像",
+            "HF Mirror",
+            "https://hf-mirror.com/api/models?limit=1",
+            false,
+            false,
+        ),
+        (
+            "hf",
+            "HF 官方",
+            "Hugging Face",
+            "https://huggingface.co/api/models?limit=1",
+            true,
+            false,
+        ),
+        (
+            "msapi",
+            "魔搭 ModelScope",
+            "ModelScope",
+            "https://www.modelscope.cn/api/v1/models",
+            false,
+            true,
+        ),
+    ];
+
+    let mut handles = Vec::new();
+    for &(key, label, label_en, url, proxy_first, is_ms_post) in targets {
         let d = direct.clone();
         let p = proxy.clone();
-        let url = if !repo.is_empty() && !filename.is_empty() {
-            source_url(src, repo, filename)
-        } else {
-            format!("{}/", src.base)
-        };
-        let s = src.clone();
-        let has_file = !filename.is_empty();
         handles.push(tokio::spawn(async move {
             let t0 = Instant::now();
-            let res = get_with_fallback(&d, &p, &url, Some("bytes=0-0")).await;
+            let res = if is_ms_post {
+                let body = json!({ "PageSize": 1, "PageNumber": 1, "Name": "basalt" });
+                post_json_with_fallback(&d, &p, url, &body).await
+            } else {
+                get_with_fallback(&d, &p, url, None, proxy_first).await
+            };
             let ms = t0.elapsed().as_millis() as u64;
             match res {
-                Ok(r) if r.status().as_u16() == 200 || r.status().as_u16() == 206 => {
-                    let ctype = r
-                        .headers()
-                        .get("content-type")
-                        .and_then(|v| v.to_str().ok())
-                        .unwrap_or("")
-                        .to_ascii_lowercase();
-                    let ok = !ctype.starts_with("text/html") || !has_file;
-                    json!({
-                        "key": s.key,
-                        "label": s.label,
-                        "label_en": s.label_en,
-                        "ok": ok,
-                        "ms": ms,
-                        "error": if ok { "" } else { "HTML parking page" }
-                    })
-                }
+                Ok(r) if r.status().is_success() => json!({
+                    "key": key,
+                    "label": label,
+                    "label_en": label_en,
+                    "ok": true,
+                    "ms": ms,
+                    "error": ""
+                }),
                 Ok(r) => json!({
-                    "key": s.key,
-                    "label": s.label,
-                    "label_en": s.label_en,
+                    "key": key,
+                    "label": label,
+                    "label_en": label_en,
                     "ok": false,
                     "ms": ms,
                     "error": format!("HTTP {}", r.status().as_u16())
                 }),
                 Err(e) => json!({
-                    "key": s.key,
-                    "label": s.label,
-                    "label_en": s.label_en,
+                    "key": key,
+                    "label": label,
+                    "label_en": label_en,
                     "ok": false,
                     "ms": ms,
-                    "error": e.to_string().chars().take(80).collect::<String>()
+                    "error": if e.is_timeout() { "连接超时".to_string() } else { "无法连接".to_string() }
                 }),
             }
         }));
@@ -722,30 +834,118 @@ pub async fn probe_sources(repo: &str, filename: &str) -> Vec<Value> {
 
 // ---------------------------------------------------------------- Resumable Multi-Source Downloader
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CancelKind {
+    Running,
+    Paused,
+    Deleted,
+    Replaced,
+}
+
+struct ActiveDownloadHandle {
+    gen: u64,
+    filename_lower: String,
+    cancel_tx: tokio::sync::watch::Sender<CancelKind>,
+}
+
 #[derive(Default)]
 pub struct DownloadManager {
-    active: Mutex<HashMap<String, Arc<AtomicBool>>>,
+    next_gen: std::sync::atomic::AtomicU64,
+    active: Mutex<HashMap<String, ActiveDownloadHandle>>,
 }
 
 impl DownloadManager {
-    pub async fn register(&self, id: &str) -> Arc<AtomicBool> {
-        let cancel = Arc::new(AtomicBool::new(false));
-        self.active
-            .lock()
-            .await
-            .insert(id.to_string(), cancel.clone());
-        cancel
+    /// Registers a new download task, immediately replacing any prior duplicate task for the same ID or filename.
+    /// Returns `(generation, cancel_receiver, replaced_existing)`.
+    pub async fn register(&self, id: &str, filename: &str) -> (u64, tokio::sync::watch::Receiver<CancelKind>, bool) {
+        let gen = self.next_gen.fetch_add(1, Ordering::SeqCst) + 1;
+        let leaf_lower = Path::new(filename)
+            .file_name()
+            .map(|s| s.to_string_lossy().to_ascii_lowercase())
+            .unwrap_or_else(|| filename.to_ascii_lowercase());
+        let (tx, rx) = tokio::sync::watch::channel(CancelKind::Running);
+        let mut guard = self.active.lock().await;
+
+        // Cancel any previous task targeting the exact same ID or destination filename so no zombie writers exist
+        let mut to_remove = Vec::new();
+        let mut replaced = false;
+        for (k, h) in guard.iter() {
+            if k == id || h.filename_lower == leaf_lower {
+                let _ = h.cancel_tx.send(CancelKind::Replaced);
+                replaced = true;
+                if k != id {
+                    to_remove.push(k.clone());
+                }
+            }
+        }
+        for k in to_remove {
+            guard.remove(&k);
+        }
+        guard.insert(
+            id.to_string(),
+            ActiveDownloadHandle {
+                gen,
+                filename_lower: leaf_lower,
+                cancel_tx: tx,
+            },
+        );
+        (gen, rx, replaced)
     }
 
-    pub async fn cancel(&self, id: &str) {
-        if let Some(c) = self.active.lock().await.get(id) {
-            c.store(true, Ordering::SeqCst);
+    /// Signals instant pause (<1ms wakeup via watch channel). Returns true if an active task matched.
+    pub async fn cancel(&self, id: &str) -> bool {
+        let guard = self.active.lock().await;
+        if let Some(h) = guard.get(id) {
+            let _ = h.cancel_tx.send(CancelKind::Paused);
+            return true;
+        }
+        false
+    }
+
+    /// Signals instant cancellation (`Paused` or `Deleted`) for any active task matching either ID or filename.
+    pub async fn cancel_matching(&self, id: Option<&str>, filename: &str, kind: CancelKind) -> bool {
+        let leaf_lower = Path::new(filename)
+            .file_name()
+            .map(|s| s.to_string_lossy().to_ascii_lowercase())
+            .unwrap_or_else(|| filename.to_ascii_lowercase());
+        let leaf_clean = leaf_lower.strip_suffix(".part").unwrap_or(&leaf_lower);
+        let mut guard = self.active.lock().await;
+        let mut matched_keys = Vec::new();
+        for (k, h) in guard.iter() {
+            if id.map(|target| k == target).unwrap_or(false) || h.filename_lower == leaf_clean {
+                let _ = h.cancel_tx.send(kind);
+                matched_keys.push(k.clone());
+            }
+        }
+        if kind == CancelKind::Deleted {
+            for k in &matched_keys {
+                guard.remove(k);
+            }
+        }
+        !matched_keys.is_empty()
+    }
+
+    pub async fn remove_if_gen(&self, id: &str, gen: u64) {
+        let mut guard = self.active.lock().await;
+        if guard.get(id).map(|h| h.gen == gen).unwrap_or(false) {
+            guard.remove(id);
         }
     }
+}
 
-    pub async fn remove(&self, id: &str) {
-        self.active.lock().await.remove(id);
+async fn wait_for_cancel(rx: &mut tokio::sync::watch::Receiver<CancelKind>) -> CancelKind {
+    let cur = *rx.borrow();
+    if cur != CancelKind::Running {
+        return cur;
     }
+    while rx.changed().await.is_ok() {
+        let next = *rx.borrow();
+        if next != CancelKind::Running {
+            return next;
+        }
+    }
+    // Sender dropped -> treat as deleted/replaced so no stale paused UI card is emitted
+    CancelKind::Deleted
 }
 
 pub async fn download_model_file(
@@ -757,7 +957,7 @@ pub async fn download_model_file(
     preferred_source: String,
     repo_source: String,
     size_hint: u64,
-    cancel: Arc<AtomicBool>,
+    mut cancel_rx: tokio::sync::watch::Receiver<CancelKind>,
 ) -> Result<String, String> {
     fs::create_dir_all(&dest_dir).map_err(|e| e.to_string())?;
     let base_name = Path::new(&filename)
@@ -767,8 +967,37 @@ pub async fn download_model_file(
     let dest = dest_dir.join(&base_name);
     let part = PathBuf::from(format!("{}.part", dest.display()));
 
-    // Pre-flight disk space check using size_hint if available
     let existing_part = fs::metadata(&part).map(|m| m.len()).unwrap_or(0);
+
+    // Persist metadata right away so unfinished .part files remain resumable even after restart
+    save_download_meta(&DownloadMetaEntry {
+        id: id.clone(),
+        repo: repo.clone(),
+        repo_source: repo_source.clone(),
+        remote_filename: filename.clone(),
+        filename: base_name.clone(),
+        total: size_hint,
+    });
+
+    // Immediate queue feedback so Pause / Cancel-Delete buttons appear instantaneously while connecting
+    let _ = app.emit(
+        "download-progress",
+        json!({
+            "id": id,
+            "state": "downloading",
+            "filename": base_name,
+            "remote_filename": filename,
+            "repo": repo,
+            "repo_source": repo_source,
+            "source": "正在连接镜像…",
+            "done": existing_part,
+            "total": size_hint,
+            "speed": 0,
+            "eta_s": Value::Null,
+        }),
+    );
+
+    // Pre-flight disk space check using size_hint if available
     if size_hint > 0 {
         let (free_bytes, _) = disk_space_for_path(&dest_dir);
         let needed = size_hint.saturating_sub(existing_part);
@@ -785,6 +1014,7 @@ pub async fn download_model_file(
                     "id": id,
                     "state": "error",
                     "filename": base_name,
+                    "remote_filename": filename,
                     "repo": repo,
                     "repo_source": repo_source,
                     "done": existing_part,
@@ -800,45 +1030,110 @@ pub async fn download_model_file(
     let direct_client = hub_client(None, false);
     let proxy_client = hub_client(None, true);
 
-    let mut last_err = String::new();
+    let mut primary_err: Option<String> = None;
+    let mut not_found_err: Option<String> = None;
 
     for src in ordered {
-        if cancel.load(Ordering::SeqCst) {
-            let _ = app.emit(
-                "download-progress",
-                json!({
-                    "id": id,
-                    "state": "paused",
-                    "filename": base_name,
-                    "repo": repo,
-                    "repo_source": repo_source,
-                }),
-            );
+        let cur_cancel = *cancel_rx.borrow();
+        if cur_cancel != CancelKind::Running {
+            if cur_cancel == CancelKind::Paused {
+                let have_now = fs::metadata(&part).map(|m| m.len()).unwrap_or(0);
+                let _ = app.emit(
+                    "download-progress",
+                    json!({
+                        "id": id,
+                        "state": "paused",
+                        "filename": base_name,
+                        "remote_filename": filename,
+                        "repo": repo,
+                        "repo_source": repo_source,
+                        "done": have_now,
+                        "total": size_hint,
+                        "speed": 0,
+                        "eta_s": Value::Null,
+                    }),
+                );
+            }
             return Err("Download paused/cancelled".to_string());
         }
 
         let url = source_url(src, &repo, &filename);
         let mut have = fs::metadata(&part).map(|m| m.len()).unwrap_or(0);
         let range_hdr = (have > 0).then(|| format!("bytes={have}-"));
+        let proxy_first = source_prefers_proxy(src.key);
 
-        let resp = match get_with_fallback(
-            &direct_client,
-            &proxy_client,
-            &url,
-            range_hdr.as_deref(),
-        )
-        .await
-        {
+        // Show which mirror we are currently trying to connect to
+        let _ = app.emit(
+            "download-progress",
+            json!({
+                "id": id,
+                "state": "downloading",
+                "filename": base_name,
+                "remote_filename": filename,
+                "repo": repo,
+                "repo_source": repo_source,
+                "source": format!("连接 {}…", src.label),
+                "source_key": src.key,
+                "done": have,
+                "total": size_hint,
+                "speed": 0,
+                "eta_s": Value::Null,
+            }),
+        );
+
+        // Interruptible HTTP connect — Pause/Delete/Switch Route works in <5ms even if a mirror hangs!
+        let resp_opt = tokio::select! {
+            biased;
+            kind = wait_for_cancel(&mut cancel_rx) => {
+                if kind == CancelKind::Paused {
+                    let _ = app.emit(
+                        "download-progress",
+                        json!({
+                            "id": id,
+                            "state": "paused",
+                            "filename": base_name,
+                            "remote_filename": filename,
+                            "repo": repo,
+                            "repo_source": repo_source,
+                            "done": have,
+                            "total": size_hint,
+                            "speed": 0,
+                            "eta_s": Value::Null,
+                        }),
+                    );
+                }
+                return Err("Download paused/cancelled".to_string());
+            }
+            r = get_with_fallback(&direct_client, &proxy_client, &url, range_hdr.as_deref(), proxy_first) => r,
+        };
+
+        let resp = match resp_opt {
             Ok(r) => r,
             Err(e) => {
-                last_err = format!("{}: {e}", src.label);
+                if primary_err.is_none() {
+                    let reason = if e.is_timeout() {
+                        "连接超时".to_string()
+                    } else if e.is_connect() {
+                        "无法连接服务器".to_string()
+                    } else {
+                        e.to_string()
+                    };
+                    primary_err = Some(format!("{}：{reason}", src.label));
+                }
                 continue;
             }
         };
 
         let status = resp.status().as_u16();
         if status != 200 && status != 206 {
-            last_err = format!("{}: HTTP {status}", src.label);
+            let msg = format!("{}：HTTP {status}", src.label);
+            if status == 404 {
+                if not_found_err.is_none() {
+                    not_found_err = Some(msg);
+                }
+            } else if primary_err.is_none() {
+                primary_err = Some(msg);
+            }
             continue;
         }
         let ctype = resp
@@ -848,7 +1143,9 @@ pub async fn download_model_file(
             .unwrap_or("")
             .to_ascii_lowercase();
         if ctype.starts_with("text/html") {
-            last_err = format!("{}: returned HTML page", src.label);
+            if primary_err.is_none() {
+                primary_err = Some(format!("{}：返回了非权重页面", src.label));
+            }
             continue;
         }
 
@@ -857,6 +1154,17 @@ pub async fn download_model_file(
         }
         let clen = resp.content_length().unwrap_or(0);
         let total = if clen > 0 { have + clen } else { size_hint };
+
+        if total > 0 && total != size_hint {
+            save_download_meta(&DownloadMetaEntry {
+                id: id.clone(),
+                repo: repo.clone(),
+                repo_source: repo_source.clone(),
+                remote_filename: filename.clone(),
+                filename: base_name.clone(),
+                total,
+            });
+        }
 
         // Re-check disk space with exact server Content-Length if we didn't know it earlier
         if size_hint == 0 && total > 0 {
@@ -875,6 +1183,7 @@ pub async fn download_model_file(
                         "id": id,
                         "state": "error",
                         "filename": base_name,
+                        "remote_filename": filename,
                         "repo": repo,
                         "repo_source": repo_source,
                         "done": have,
@@ -886,13 +1195,33 @@ pub async fn download_model_file(
             }
         }
 
-        let mut file = OpenOptions::new()
-            .create(true)
-            .write(true)
-            .append(have > 0)
-            .truncate(have == 0)
-            .open(&part)
-            .map_err(|e| e.to_string())?;
+        // Windows-safe open retry in case a hot route switch just dropped the previous handle
+        let mut file = {
+            let mut opened = None;
+            let mut open_err = String::new();
+            for _ in 0..10 {
+                match OpenOptions::new()
+                    .create(true)
+                    .write(true)
+                    .append(have > 0)
+                    .truncate(have == 0)
+                    .open(&part)
+                {
+                    Ok(f) => {
+                        opened = Some(f);
+                        break;
+                    }
+                    Err(e) => {
+                        open_err = e.to_string();
+                        tokio::time::sleep(Duration::from_millis(60)).await;
+                    }
+                }
+            }
+            match opened {
+                Some(f) => f,
+                None => return Err(format!("无法写入断点文件：{open_err}")),
+            }
+        };
 
         let mut done = have;
         let start_done = have;
@@ -905,6 +1234,7 @@ pub async fn download_model_file(
                 "id": id,
                 "state": "downloading",
                 "filename": base_name,
+                "remote_filename": filename,
                 "repo": repo,
                 "repo_source": repo_source,
                 "source": src.label,
@@ -919,27 +1249,40 @@ pub async fn download_model_file(
         let mut stream = resp.bytes_stream();
         let mut stream_err = None;
 
-        while let Some(chunk) = stream.next().await {
-            if cancel.load(Ordering::SeqCst) {
-                let _ = file.flush();
-                let _ = app.emit(
-                    "download-progress",
-                    json!({
-                        "id": id,
-                        "state": "paused",
-                        "filename": base_name,
-                        "repo": repo,
-                        "repo_source": repo_source,
-                        "source": src.label,
-                        "source_key": src.key,
-                        "done": done,
-                        "total": total,
-                        "speed": 0,
-                        "eta_s": Value::Null,
-                    }),
-                );
-                return Err("Download paused".to_string());
-            }
+        loop {
+            let next_chunk = tokio::select! {
+                biased;
+                kind = wait_for_cancel(&mut cancel_rx) => {
+                    let _ = file.flush();
+                    drop(file);
+                    if kind == CancelKind::Paused {
+                        let _ = app.emit(
+                            "download-progress",
+                            json!({
+                                "id": id,
+                                "state": "paused",
+                                "filename": base_name,
+                                "remote_filename": filename,
+                                "repo": repo,
+                                "repo_source": repo_source,
+                                "source": src.label,
+                                "source_key": src.key,
+                                "done": done,
+                                "total": total,
+                                "speed": 0,
+                                "eta_s": Value::Null,
+                            }),
+                        );
+                    }
+                    return Err("Download paused/cancelled".to_string());
+                }
+                item = stream.next() => item,
+            };
+
+            let Some(chunk) = next_chunk else {
+                break;
+            };
+
             match chunk {
                 Ok(bytes) => {
                     if let Err(e) = file.write_all(&bytes) {
@@ -961,6 +1304,7 @@ pub async fn download_model_file(
                                 "id": id,
                                 "state": "downloading",
                                 "filename": base_name,
+                                "remote_filename": filename,
                                 "repo": repo,
                                 "repo_source": repo_source,
                                 "source": src.label,
@@ -982,16 +1326,22 @@ pub async fn download_model_file(
         }
 
         let _ = file.flush();
+        drop(file);
         if let Some(e) = stream_err {
-            last_err = format!("{}: {e}", src.label);
+            if primary_err.is_none() {
+                primary_err = Some(format!("{}：传输中断（{e}）", src.label));
+            }
             continue;
         }
         if total > 0 && done < total {
-            last_err = format!("{}: short read ({done}/{total})", src.label);
+            if primary_err.is_none() {
+                primary_err = Some(format!("{}：连接提前中断，已保存断点", src.label));
+            }
             continue;
         }
 
         fs::rename(&part, &dest).map_err(|e| e.to_string())?;
+        remove_download_meta(&base_name);
         let final_path = dest.to_string_lossy().to_string();
         let _ = app.emit(
             "download-progress",
@@ -999,6 +1349,7 @@ pub async fn download_model_file(
                 "id": id,
                 "state": "done",
                 "filename": base_name,
+                "remote_filename": filename,
                 "repo": repo,
                 "repo_source": repo_source,
                 "source": src.label,
@@ -1013,20 +1364,44 @@ pub async fn download_model_file(
         return Ok(final_path);
     }
 
+    let final_cancel = *cancel_rx.borrow();
+    if final_cancel != CancelKind::Running {
+        if final_cancel == CancelKind::Paused {
+            let _ = app.emit(
+                "download-progress",
+                json!({
+                    "id": id,
+                    "state": "paused",
+                    "filename": base_name,
+                    "remote_filename": filename,
+                    "repo": repo,
+                    "repo_source": repo_source,
+                    "done": fs::metadata(&part).map(|m| m.len()).unwrap_or(0),
+                    "total": size_hint,
+                    "speed": 0,
+                    "eta_s": Value::Null,
+                }),
+            );
+        }
+        return Err("Download paused/cancelled".to_string());
+    }
+
+    let final_err = pick_best_download_error(primary_err, not_found_err);
     let _ = app.emit(
         "download-progress",
         json!({
             "id": id,
             "state": "error",
             "filename": base_name,
+            "remote_filename": filename,
             "repo": repo,
             "repo_source": repo_source,
             "done": fs::metadata(&part).map(|m| m.len()).unwrap_or(0),
             "total": size_hint,
-            "error": last_err,
+            "error": final_err,
         }),
     );
-    Err(last_err)
+    Err(final_err)
 }
 
 #[cfg(test)]
@@ -1075,6 +1450,27 @@ mod tests {
             .map(|s| s.key)
             .collect();
         assert_eq!(pinned, vec!["hf", "msapi", "ms", "hf-mirror"]);
+
+        let ms_pinned: Vec<&str> = order_sources("msapi", "hf-mirror")
+            .into_iter()
+            .map(|s| s.key)
+            .collect();
+        assert_eq!(ms_pinned, vec!["msapi", "ms", "hf-mirror", "hf"]);
+    }
+
+    #[test]
+    fn hf_official_prefers_proxy_and_non_404_error_wins() {
+        assert!(source_prefers_proxy("hf"));
+        assert!(!source_prefers_proxy("hf-mirror"));
+        assert!(!source_prefers_proxy("msapi"));
+        assert!(!source_prefers_proxy("ms"));
+
+        let err = pick_best_download_error(
+            Some("HF 国内镜像：连接提前中断，已保存断点".to_string()),
+            Some("魔搭备用源：HTTP 404".to_string()),
+        );
+        assert!(err.contains("HF 国内镜像"));
+        assert!(!err.contains("404"));
     }
 
     #[test]
@@ -1097,5 +1493,30 @@ mod tests {
         assert!(!p.exists());
 
         let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[tokio::test]
+    async fn download_manager_cancels_duplicates_and_wakes_immediately() {
+        let dm = DownloadManager::default();
+        let (gen1, rx1, rep1) = dm.register("repo/a.basalt", "a.basalt").await;
+        assert!(!rep1);
+        // Registering same file again must immediately replace gen1!
+        let (gen2, mut rx2, rep2) = dm.register("repo/a.basalt", "a.basalt").await;
+        assert!(rep2);
+        assert_ne!(gen1, gen2);
+        assert_eq!(*rx1.borrow(), CancelKind::Replaced);
+        assert_eq!(*rx2.borrow(), CancelKind::Running);
+
+        // Stale gen1 remove must NOT remove gen2!
+        dm.remove_if_gen("repo/a.basalt", gen1).await;
+        assert!(dm.cancel("repo/a.basalt").await);
+        assert_eq!(wait_for_cancel(&mut rx2).await, CancelKind::Paused);
+        dm.remove_if_gen("repo/a.basalt", gen2).await;
+
+        // Delete matching by filename must send CancelKind::Deleted
+        let (_gen3, mut rx3, rep3) = dm.register("other/b.basalt", "sub/b.basalt").await;
+        assert!(!rep3);
+        assert!(dm.cancel_matching(None, "b.basalt", CancelKind::Deleted).await);
+        assert_eq!(wait_for_cancel(&mut rx3).await, CancelKind::Deleted);
     }
 }

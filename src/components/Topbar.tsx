@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from "react";
+import appIconUrl from "../assets/app-icon.png";
 import { modelDisplay } from "../lib/format";
 import { useApp } from "../lib/store";
 import { invokeCmd, listenEvent } from "../lib/tauri";
@@ -130,7 +131,13 @@ export const Topbar: React.FC = () => {
       <div className="topbar-left" data-tauri-drag-region>
         <div className="brand" data-tauri-drag-region>
           <div className="brand-logo" data-tauri-drag-region>
-            <Icon name="logo" size={16} />
+            <img
+              src={appIconUrl}
+              alt="Basalt Launcher"
+              className="brand-logo-img"
+              draggable={false}
+              data-tauri-drag-region
+            />
           </div>
           <span className="brand-name" data-tauri-drag-region>
             {t("app.title")}
@@ -160,15 +167,15 @@ export const Topbar: React.FC = () => {
           <button
             type="button"
             id="btn-top-engine-update"
-            className="btn btn-sm btn-secondary"
+            className="btn btn-sm btn-glass"
             onClick={() => navigate("eng")}
             title={
               zh
-                ? `发现 Basalt 引擎新版本 ${engineUpdate?.latest}`
+                ? `发现 Basalt 引擎新版本 ${engineUpdate?.latest}，点击前往更新`
                 : `Basalt Engine ${engineUpdate?.latest} available`
             }
           >
-            <Icon name="download" size={14} />
+            <Icon name="download" size={13} />
             {zh ? `引擎 ${engineUpdate?.latest}` : `Engine ${engineUpdate?.latest}`}
           </button>
         )}
@@ -180,7 +187,7 @@ export const Topbar: React.FC = () => {
             className="btn btn-sm btn-primary"
             onClick={() => setUpdateModalOpen(true)}
           >
-            <Icon name="download" size={14} />
+            <Icon name="download" size={13} />
             {launcherPendingReady
               ? zh
                 ? `重启更新 ${launcherLatest}`
@@ -192,12 +199,12 @@ export const Topbar: React.FC = () => {
         {localMode &&
           (engineRunning ? (
             <button type="button" id="btn-top-stop" className="btn btn-sm btn-danger" onClick={stopEngine}>
-              <Icon name="stop" size={13} />
+              <Icon name="stop" size={12} />
               {t("top.stop")}
             </button>
           ) : (
             <button type="button" id="btn-top-start" className="btn btn-sm btn-success" onClick={startEngine}>
-              <Icon name="play" size={13} />
+              <Icon name="play" size={12} />
               {t("top.start")}
             </button>
           ))}
@@ -205,10 +212,10 @@ export const Topbar: React.FC = () => {
         <button
           type="button"
           id="btn-top-connect"
-          className="btn btn-sm btn-secondary"
+          className="btn btn-sm btn-glass"
           onClick={() => setConnectModalOpen(true)}
         >
-          <Icon name="plug" size={14} />
+          <Icon name="plug" size={13} />
           {t("top.connect")}
         </button>
 

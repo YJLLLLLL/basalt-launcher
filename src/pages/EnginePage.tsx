@@ -1271,7 +1271,7 @@ export const EnginePage: React.FC = () => {
                     segments={[
                       { frac: (planRes.exp_vram_gib || 0) / Math.max(planRes.experts_gib || 1, 0.1), color: "#10B981" },
                       { frac: (planRes.exp_ram_gib || 0) / Math.max(planRes.experts_gib || 1, 0.1), color: "#E88B14" },
-                      { frac: (planRes.exp_disk_gib || 0) / Math.max(planRes.experts_gib || 1, 0.1), color: "#6D83A3" },
+                      { frac: (planRes.exp_disk_gib || 0) / Math.max(planRes.experts_gib || 1, 0.1), color: "#8B5CF6" },
                     ]}
                   />
                 </div>

@@ -1,7 +1,7 @@
 import React from "react";
 import { ExpertHexMap, Sparkline } from "../components/Charts";
 import { Icon } from "../components/Icons";
-import { Card, Chip, MetricWell, SegBar } from "../components/Ui";
+import { Card, Chip, SegBar } from "../components/Ui";
 import { fmtGiB, fmtKt, fmtNum, modelDisplay } from "../lib/format";
 import { useApp } from "../lib/store";
 import type { MonitorRequest } from "../lib/types";
@@ -16,10 +16,9 @@ export const OverviewPage: React.FC = () => {
     savings,
     settings,
     launcherUpdate,
-    engineUpdate,
+    setConnectModalOpen,
     setUpdateModalOpen,
     navigate,
-    startEngine,
     t,
   } = useApp();
 
@@ -251,102 +250,116 @@ export const OverviewPage: React.FC = () => {
           </div>
         )}
 
-      {engineUpdate?.state === "outdated" && (
-        <div className="update-banner">
-          <div className="row-gap" style={{ gap: 10 }}>
-            <Chip tone="blue">{zh ? "引擎更新" : "Engine Update"}</Chip>
-            <span style={{ fontSize: 13, fontWeight: 600, color: "var(--text-primary)" }}>
-              {zh
-                ? `发现 Basalt 引擎新版本 ${engineUpdate.latest}（当前本机 ${engineUpdate.local || "未检测"}）`
-                : `New Basalt engine ${engineUpdate.latest} available (local ${engineUpdate.local || "none"})`}
+      {!connected && !M && (
+        <div
+          className="card row-between"
+          style={{ padding: "12px 16px", gap: 14, flexWrap: "wrap" }}
+        >
+          <div className="row-gap" style={{ gap: 9 }}>
+            <span className="status-dot gray" />
+            <span style={{ fontSize: 13, color: "var(--text-secondary)", fontWeight: 550 }}>
+              {t("common.offline")}
             </span>
           </div>
-          <button type="button" className="btn btn-sm btn-primary" onClick={() => navigate("eng")}>
-            <Icon name="download" size={13} />
-            {zh ? "前往引擎页更新" : "Update in Engine"}
-          </button>
-        </div>
-      )}
-
-      {!connected && !M && (
-        <Card>
-          <div className="row-between" style={{ gap: 14, flexWrap: "wrap" }}>
-            <div style={{ fontSize: 13.5, color: "var(--text-secondary)", fontWeight: 500 }}>
-              {t("common.offline")}
-            </div>
-            <div className="row-gap">
-              {localMode && (
-                <button type="button" className="btn btn-sm btn-success" onClick={startEngine}>
-                  <Icon name="play" size={13} />
-                  {t("top.start")}
-                </button>
-              )}
+          <div className="row-gap" style={{ gap: 8 }}>
+            {localMode && (
               <button type="button" className="btn btn-sm btn-secondary" onClick={() => navigate("eng")}>
-                {t("tab.eng")}
+                {zh ? "检查引擎配置" : "Engine Setup"}
               </button>
-            </div>
+            )}
+            <button type="button" className="btn btn-sm btn-ghost" onClick={() => setConnectModalOpen(true)}>
+              {zh ? "连接远程地址 →" : "Remote Address →"}
+            </button>
           </div>
-        </Card>
+        </div>
       )}
 
-      {/* 1. Live Status Hero Metrics */}
-      <Card
-        title={zh ? "运行状态" : "Live Status"}
-        subtitle={
-          stale
-            ? zh
-              ? "引擎已停止，当前保留上一轮快照供参考"
-              : "Engine stopped — showing last session snapshot"
-            : undefined
-        }
-        right={
-          <button type="button" className="btn btn-sm btn-ghost" onClick={() => navigate("svc")}>
-            {zh ? "查看服务与账单 →" : "Service & Savings →"}
-          </button>
-        }
-      >
-        <div className="metric-grid">
-          <MetricWell
-            label={t("ov.decode")}
-            value={dec !== null ? `${fmtNum(dec, 1)} tok/s` : "–"}
-            sub={bestDec ? `${t("ov.best")} ${fmtNum(bestDec, 1)} tok/s` : show ? (zh ? "尚无生成样本" : "No decode yet") : "–"}
-            accent={dec !== null ? "var(--accent-text)" : undefined}
-          />
-          <MetricWell
-            label={t("ov.prefill")}
-            value={pre !== null ? `${preApprox ? "~" : ""}${fmtNum(pre, 0)} tok/s` : "–"}
-            sub={bestPre ? `${t("ov.best")} ${fmtNum(bestPre, 0)} tok/s` : show ? (zh ? "尚无预填样本" : "No prefill yet") : "–"}
-            accent={pre !== null ? "var(--teal-text)" : undefined}
-          />
-          <MetricWell
-            label={t("ov.ctxLen")}
-            value={ctxSlot ? `${fmtKt(ctxSlot)}${totalSlots > 1 ? ` × ${totalSlots}` : ""}` : "–"}
-            sub={
-              ctxCeil && ctxSlot && ctxCeil > ctxSlot
-                ? zh
-                  ? `弹性 KV 上限 ${fmtKt(ctxCeil)}`
-                  : `Elastic KV up to ${fmtKt(ctxCeil)}`
-                : ctxCeil && ctxSlot && serving
-                ? zh
-                  ? "已达弹性 KV 上限"
-                  : "At elastic ceiling"
-                : `${t("ov.activeSlots")} ${activeSlots} / ${totalSlots}`
-            }
-          />
-          <MetricWell
-            label={t("ov.todaySave")}
-            value={savings.today_reqs > 0 ? `¥${fmtNum(savings.today_cost, 2)}` : "–"}
-            sub={
-              savings.today_reqs > 0
-                ? `${t("ov.reqsToday")} ${savings.today_reqs}`
-                : zh
-                ? "今日暂无请求"
-                : "No requests today"
-            }
-            accent={savings.today_reqs > 0 ? "var(--green-text)" : undefined}
-          />
+      {/* 1. Standalone 4-Column Bento KPI Cards (Zero Card-in-Card Nesting) */}
+      <div className="kpi-grid">
+        <div className="kpi-card">
+          <div className="kpi-head">
+            <span className="kpi-label">
+              <span className="kpi-dot" style={{ background: "var(--accent)" }} />
+              {t("ov.decode")}
+            </span>
+          </div>
+          <div className="kpi-value" style={dec !== null ? { color: "var(--accent-text)" } : undefined}>
+            {dec !== null ? `${fmtNum(dec, 1)} tok/s` : "–"}
+          </div>
+          <div className="kpi-sub">
+            {bestDec ? `${t("ov.best")} ${fmtNum(bestDec, 1)} tok/s` : show ? (zh ? "尚无生成样本" : "No decode yet") : zh ? "等待引擎运行" : "Awaiting engine"}
+          </div>
         </div>
-      </Card>
+
+        <div className="kpi-card">
+          <div className="kpi-head">
+            <span className="kpi-label">
+              <span className="kpi-dot" style={{ background: "var(--teal-bright)" }} />
+              {t("ov.prefill")}
+            </span>
+          </div>
+          <div className="kpi-value" style={pre !== null ? { color: "var(--teal-text)" } : undefined}>
+            {pre !== null ? `${preApprox ? "~" : ""}${fmtNum(pre, 0)} tok/s` : "–"}
+          </div>
+          <div className="kpi-sub">
+            {bestPre ? `${t("ov.best")} ${fmtNum(bestPre, 0)} tok/s` : show ? (zh ? "尚无预填样本" : "No prefill yet") : zh ? "等待引擎运行" : "Awaiting engine"}
+          </div>
+        </div>
+
+        <div className="kpi-card">
+          <div className="kpi-head">
+            <span className="kpi-label">
+              <span className="kpi-dot" style={{ background: "var(--indigo)" }} />
+              {t("ov.ctxLen")}
+            </span>
+          </div>
+          <div className="kpi-value">
+            {ctxSlot ? `${fmtKt(ctxSlot)}${totalSlots > 1 ? ` × ${totalSlots}` : ""}` : "–"}
+          </div>
+          <div className="kpi-sub">
+            {ctxCeil && ctxSlot && ctxCeil > ctxSlot
+              ? zh
+                ? `弹性 KV 上限 ${fmtKt(ctxCeil)}`
+                : `Elastic KV up to ${fmtKt(ctxCeil)}`
+              : ctxCeil && ctxSlot && serving
+              ? zh
+                ? "已达弹性 KV 上限"
+                : "At elastic ceiling"
+              : `${t("ov.activeSlots")} ${activeSlots} / ${totalSlots}`}
+          </div>
+        </div>
+
+        <div
+          className="kpi-card clickable"
+          role="button"
+          tabIndex={0}
+          onClick={() => navigate("svc")}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" || e.key === " ") {
+              e.preventDefault();
+              navigate("svc");
+            }
+          }}
+        >
+          <div className="kpi-head">
+            <span className="kpi-label">
+              <span className="kpi-dot" style={{ background: "var(--green-bright)" }} />
+              {t("ov.todaySave")}
+            </span>
+            <span className="kpi-action">{zh ? "账单 →" : "Details →"}</span>
+          </div>
+          <div className="kpi-value" style={savings.today_reqs > 0 ? { color: "var(--green-text)" } : undefined}>
+            {savings.today_reqs > 0 ? `¥${fmtNum(savings.today_cost, 2)}` : "–"}
+          </div>
+          <div className="kpi-sub">
+            {savings.today_reqs > 0
+              ? `${t("ov.reqsToday")} ${savings.today_reqs}`
+              : zh
+              ? "今日暂无请求"
+              : "No requests today"}
+          </div>
+        </div>
+      </div>
 
       {/* 2. MoE Expert Placement — ALWAYS VISIBLE before & after running engine */}
       <Card
@@ -374,7 +387,7 @@ export const OverviewPage: React.FC = () => {
                 { frac: vFrac, color: "#10B981" },
                 { frac: pFrac, color: "#1E88F5" },
                 { frac: cFrac, color: "#E88B14" },
-                { frac: sFrac, color: "#6D83A3" },
+                { frac: sFrac, color: "#8B5CF6" },
               ]}
             />
             <div className="legend-row">
@@ -391,7 +404,7 @@ export const OverviewPage: React.FC = () => {
                 {t("ov.tier.ram")} {Math.round(cFrac * 100)}%
               </span>
               <span>
-                <span className="legend-dot" style={{ background: "#6D83A3" }} />
+                <span className="legend-dot" style={{ background: "#8B5CF6" }} />
                 {zh ? "固态盘" : "SSD"} {Math.round(sFrac * 100)}%
               </span>
             </div>
@@ -400,7 +413,7 @@ export const OverviewPage: React.FC = () => {
           <div
             className="row-between"
             style={{
-              padding: "14px 16px",
+              padding: "13px 15px",
               borderRadius: 10,
               background: "var(--bg-subtle)",
               border: "1px solid var(--border-hairline)",
@@ -409,11 +422,11 @@ export const OverviewPage: React.FC = () => {
             }}
           >
             <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-              <div style={{ fontSize: 13.5, fontWeight: 600, color: "var(--text-primary)" }}>
+              <div style={{ fontSize: 13, fontWeight: 600, color: "var(--text-primary)" }}>
                 {!connected
                   ? zh
-                    ? "引擎未启动，暂无可展示的 MoE 专家分层数据"
-                    : "Engine offline — no MoE expert placement data yet"
+                    ? "启动引擎并加载 MoE 模型后，此处实时展示各层专家的显存 / 内存 / 固态盘去向"
+                    : "Start the engine and load a MoE model to inspect live expert placement across VRAM, RAM, and SSD"
                   : !serving
                   ? zh
                     ? "未加载模型，加载后将展示各层专家驻留分布"
@@ -436,27 +449,24 @@ export const OverviewPage: React.FC = () => {
                   {t("ov.tier.ram")}
                 </span>
                 <span>
-                  <span className="legend-dot" style={{ background: "#6D83A3" }} />
+                  <span className="legend-dot" style={{ background: "#8B5CF6" }} />
                   {zh ? "固态盘" : "SSD"}
                 </span>
               </div>
             </div>
-            <div className="row-gap">
-              {!connected && localMode ? (
-                <button type="button" className="btn btn-sm btn-primary" onClick={startEngine}>
-                  <Icon name="play" size={13} />
-                  {t("top.start")}
-                </button>
-              ) : !serving ? (
-                <button type="button" className="btn btn-sm btn-secondary" onClick={() => navigate("models")}>
-                  {zh ? "前往模型页加载 →" : "Go to Models →"}
-                </button>
-              ) : (
-                <button type="button" className="btn btn-sm btn-secondary" onClick={() => navigate("chat")}>
-                  {zh ? "前往对话页测试 →" : "Open Chat →"}
-                </button>
-              )}
-            </div>
+            {connected && (
+              <div className="row-gap">
+                {!serving ? (
+                  <button type="button" className="btn btn-sm btn-secondary" onClick={() => navigate("models")}>
+                    {zh ? "前往模型页加载 →" : "Go to Models →"}
+                  </button>
+                ) : (
+                  <button type="button" className="btn btn-sm btn-secondary" onClick={() => navigate("chat")}>
+                    {zh ? "前往对话页测试 →" : "Open Chat →"}
+                  </button>
+                )}
+              </div>
+            )}
           </div>
         )}
       </Card>

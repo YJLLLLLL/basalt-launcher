@@ -12,10 +12,10 @@ use config::{
 };
 use engine::{
     active_engine_version, auto_add_model_to_config, auto_discover_engine, check_environment,
-    delete_engine_version, extract_port, get_lan_ip, list_local_docs, model_vram_precheck,
-    plan_memory, probe_port_pid, read_json_with_comments, read_local_doc, resolve_active_engine_dir,
-    reveal_in_explorer, run_basalt_doctor, run_shell_quiet, scan_engine_versions,
-    scan_local_models, set_boot_model, write_engine_config, EngineManager,
+    delete_engine_version, extract_port, fill_empty_engine_paths, get_lan_ip, list_local_docs,
+    model_vram_precheck, plan_memory, probe_port_pid, read_json_with_comments, read_local_doc,
+    resolve_active_engine_dir, reveal_in_explorer, run_basalt_doctor, run_shell_quiet,
+    scan_engine_versions, scan_local_models, set_boot_model, write_engine_config, EngineManager,
 };
 use hardware::recommend_params;
 use http_proxy::{
@@ -24,7 +24,7 @@ use http_proxy::{
 };
 use hub::{
     delete_partial_download as hub_delete_partial, download_model_file, get_hub_storage_info,
-    hub_repo_files, hub_search, probe_sources, DownloadManager,
+    hub_repo_files, hub_search, probe_sources, CancelKind, DownloadManager,
 };
 use reqwest::Method;
 use serde_json::{json, Value};
@@ -50,7 +50,7 @@ struct AppState {
     http_client: reqwest::Client,
     stream_client: reqwest::Client,
     chat_aborts: ChatAborts,
-    downloads: DownloadManager,
+    downloads: Arc<DownloadManager>,
     engine_dl_cancel: Mutex<Option<Arc<AtomicBool>>>,
     last_maximized: AtomicBool,
 }
@@ -650,14 +650,54 @@ async fn hub_storage_info(state: State<'_, AppState>) -> Result<Value, String> {
 }
 
 #[tauri::command]
-async fn delete_partial_download(filename: String, state: State<'_, AppState>) -> Result<(), String> {
+async fn delete_partial_download(
+    filename: String,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    let was_active = state
+        .downloads
+        .cancel_matching(None, &filename, CancelKind::Deleted)
+        .await;
+    if was_active {
+        tokio::time::sleep(std::time::Duration::from_millis(60)).await;
+    }
     let cfg = state.get_settings();
+    let fname_c = filename.clone();
     tokio::task::spawn_blocking(move || {
         let dir = resolve_models_dir(&cfg);
-        hub_delete_partial(&dir, &filename)
+        hub_delete_partial(&dir, &fname_c)
     })
     .await
-    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())??;
+    let _ = app.emit("download-removed", json!({ "id": Value::Null, "filename": filename }));
+    Ok(())
+}
+
+#[tauri::command]
+async fn delete_model_download(
+    id: Option<String>,
+    filename: String,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    let was_active = state
+        .downloads
+        .cancel_matching(id.as_deref(), &filename, CancelKind::Deleted)
+        .await;
+    if was_active {
+        tokio::time::sleep(std::time::Duration::from_millis(60)).await;
+    }
+    let cfg = state.get_settings();
+    let fname_c = filename.clone();
+    tokio::task::spawn_blocking(move || {
+        let dir = resolve_models_dir(&cfg);
+        hub_delete_partial(&dir, &fname_c)
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    let _ = app.emit("download-removed", json!({ "id": id, "filename": filename }));
+    Ok(())
 }
 
 #[tauri::command]
@@ -694,7 +734,8 @@ async fn start_model_download(
         .await
         .map_err(|e| e.to_string())?;
 
-    let cancel = state.downloads.register(&id).await;
+    let (gen, cancel_rx, replaced) = state.downloads.register(&id, &filename).await;
+    let dl_mgr = state.downloads.clone();
     let id_c = id.clone();
     let pref = preferred_source.unwrap_or_else(|| cfg.hub_source.clone());
     let rsrc = repo_source.unwrap_or_default();
@@ -702,7 +743,10 @@ async fn start_model_download(
     let cfg_c = cfg.clone();
 
     tauri::async_runtime::spawn(async move {
-        if let Ok(saved_path) = download_model_file(
+        if replaced {
+            tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+        }
+        let res = download_model_file(
             app.clone(),
             id_c.clone(),
             repo,
@@ -711,10 +755,11 @@ async fn start_model_download(
             pref,
             rsrc,
             hint,
-            cancel,
+            cancel_rx,
         )
-        .await
-        {
+        .await;
+        dl_mgr.remove_if_gen(&id_c, gen).await;
+        if let Ok(saved_path) = res {
             let added = tokio::task::spawn_blocking(move || {
                 auto_add_model_to_config(&cfg_c, &PathBuf::from(&saved_path)).unwrap_or(false)
             })
@@ -730,9 +775,51 @@ async fn start_model_download(
 }
 
 #[tauri::command]
-async fn cancel_model_download(id: String, state: State<'_, AppState>) -> Result<(), String> {
-    state.downloads.cancel(&id).await;
-    state.downloads.remove(&id).await;
+async fn cancel_model_download(
+    id: String,
+    filename: Option<String>,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    let mut hit = state.downloads.cancel(&id).await;
+    if !hit {
+        if let Some(ref f) = filename {
+            hit = state
+                .downloads
+                .cancel_matching(Some(&id), f, CancelKind::Paused)
+                .await;
+        }
+    }
+    if !hit {
+        // Fallback: if the task already exited before cancel arrived, make sure the UI card never stays stuck in "downloading"
+        let fname = filename.unwrap_or_else(|| {
+            id.rsplit('/').next().unwrap_or(&id).to_string()
+        });
+        let cfg = state.get_settings();
+        let fname_c = fname.clone();
+        let done = tokio::task::spawn_blocking(move || {
+            let dir = resolve_models_dir(&cfg);
+            let leaf = Path::new(&fname_c)
+                .file_name()
+                .map(|s| s.to_string_lossy().to_string())
+                .unwrap_or(fname_c);
+            let part = dir.join(format!("{leaf}.part"));
+            std::fs::metadata(&part).map(|m| m.len()).unwrap_or(0)
+        })
+        .await
+        .unwrap_or(0);
+        let _ = app.emit(
+            "download-progress",
+            json!({
+                "id": id,
+                "state": "paused",
+                "filename": fname,
+                "done": done,
+                "speed": 0,
+                "eta_s": Value::Null,
+            }),
+        );
+    }
     Ok(())
 }
 
@@ -1269,7 +1356,11 @@ pub fn sync_tray_state(app: &AppHandle) {
 pub fn run() {
     cleanup_old_exe();
     let mut initial_settings = load_settings();
-    if sanitize_pending_update(&mut initial_settings) {
+    let mut dirty_settings = sanitize_pending_update(&mut initial_settings);
+    if fill_empty_engine_paths(&mut initial_settings) {
+        dirty_settings = true;
+    }
+    if dirty_settings {
         let _ = save_settings(&initial_settings);
     }
     let (settings_tx, settings_rx) = watch::channel(initial_settings.clone());
@@ -1284,7 +1375,7 @@ pub fn run() {
         http_client: build_direct_client(20),
         stream_client: build_stream_client(),
         chat_aborts: ChatAborts::default(),
-        downloads: DownloadManager::default(),
+        downloads: Arc::new(DownloadManager::default()),
         engine_dl_cancel: Mutex::new(None),
         last_maximized: AtomicBool::new(false),
     };
@@ -1420,19 +1511,22 @@ pub fn run() {
                 let st = app.state::<AppState>();
                 let cfg = st.get_settings();
                 let owned_alive = st.engine.is_alive();
-                if owned_alive {
-                    match cfg.close_action.as_str() {
-                        "hide" => {
-                            api.prevent_close();
-                            let _ = window.hide();
-                        }
-                        "exit" => {
+                match cfg.close_action.as_str() {
+                    "hide" => {
+                        api.prevent_close();
+                        let _ = window.hide();
+                    }
+                    "exit" => {
+                        if owned_alive {
                             let _ = st.engine.stop(app, &cfg);
                         }
-                        _ => {
-                            api.prevent_close();
-                            let _ = app.emit("window-close-requested", json!({ "engine_alive": true }));
-                        }
+                    }
+                    _ => {
+                        api.prevent_close();
+                        let _ = app.emit(
+                            "window-close-requested",
+                            json!({ "engine_alive": owned_alive }),
+                        );
                     }
                 }
             }
@@ -1475,6 +1569,7 @@ pub fn run() {
             set_prices,
             hub_storage_info,
             delete_partial_download,
+            delete_model_download,
             search_hub_models,
             list_hub_repo_files,
             probe_download_sources,

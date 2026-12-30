@@ -401,11 +401,12 @@ export const UpdateModal: React.FC = () => {
 };
 
 export const CloseModal: React.FC = () => {
-  const { closeModalOpen, setCloseModalOpen, settings, patchSettings } = useApp();
+  const { closeModalOpen, closeModalEngineAlive, setCloseModalOpen, settings, patchSettings } = useApp();
   const [remember, setRemember] = useState(false);
 
   if (!closeModalOpen) return null;
 
+  const zh = settings.lang === "zh";
   const act = async (mode: "hide" | "exit" | "exit_keep") => {
     if (remember && (mode === "hide" || mode === "exit")) {
       await patchSettings({ close_action: mode });
@@ -418,26 +419,42 @@ export const CloseModal: React.FC = () => {
     <div className="modal-backdrop" onClick={() => setCloseModalOpen(false)}>
       <div className="modal-card" onClick={(e) => e.stopPropagation()}>
         <div className="modal-title">
-          {settings.lang === "zh" ? "关闭 Basalt 启动器" : "Close Basalt Launcher"}
+          {zh ? "关闭 Basalt 启动器" : "Close Basalt Launcher"}
         </div>
-        <div style={{ color: "var(--text-secondary)", fontSize: 13.5 }}>
-          {settings.lang === "zh"
-            ? "当前有本程序拉起的 Basalt 推理引擎正在运行。关闭窗口时希望如何处理？"
-            : "A local Basalt engine started by this launcher is currently running. What should happen when closing the window?"}
+        <div style={{ color: "var(--text-secondary)", fontSize: 13.5, lineHeight: 1.55 }}>
+          {closeModalEngineAlive
+            ? zh
+              ? "当前有本程序拉起的 Basalt 推理引擎正在运行。关闭窗口时希望如何处理？"
+              : "A local Basalt engine started by this launcher is currently running. What should happen when closing the window?"
+            : zh
+            ? "关闭窗口时，希望将启动器最小化到系统托盘（可随时从托盘一键打开或启动引擎），还是直接退出程序？"
+            : "Would you like to minimize Basalt Launcher to the system tray (so you can reopen or start the engine anytime) or quit completely?"}
         </div>
         <label className="row-gap" style={{ cursor: "pointer", fontSize: 13 }}>
           <input type="checkbox" checked={remember} onChange={(e) => setRemember(e.target.checked)} />
-          <span>{settings.lang === "zh" ? "记住我的选择（之后可在设置页修改）" : "Remember my choice"}</span>
+          <span>{zh ? "记住我的选择（之后可在设置页修改）" : "Remember my choice (changeable in Settings)"}</span>
         </label>
         <div className="modal-footer">
           <button type="button" className="btn btn-secondary" onClick={() => setCloseModalOpen(false)}>
-            {settings.lang === "zh" ? "取消" : "Cancel"}
+            {zh ? "取消" : "Cancel"}
           </button>
-          <button type="button" className="btn btn-secondary" onClick={() => act("hide")}>
-            {settings.lang === "zh" ? "最小化到托盘（保持引擎运行）" : "Minimize to Tray"}
+          <button type="button" className="btn btn-primary" onClick={() => act("hide")}>
+            {closeModalEngineAlive
+              ? zh
+                ? "最小化到托盘（保持引擎运行）"
+                : "Minimize to Tray (Keep Engine)"
+              : zh
+              ? "最小化到系统托盘"
+              : "Minimize to Tray"}
           </button>
           <button type="button" className="btn btn-danger" onClick={() => act("exit")}>
-            {settings.lang === "zh" ? "退出并停止引擎" : "Quit & Stop Engine"}
+            {closeModalEngineAlive
+              ? zh
+                ? "退出并停止引擎"
+                : "Quit & Stop Engine"
+              : zh
+              ? "直接退出"
+              : "Quit"}
           </button>
         </div>
       </div>
