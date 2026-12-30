@@ -6,7 +6,7 @@
 </h1>
 
 <h3>
-  专为 Basalt 本地大模型引擎打造的原生桌面控制台
+  专为 Basalt 本地大模型推理引擎打造的轻量级原生桌面控制台
   <br/>
   <sub>Rust + Tauri v2 · Apple HIG 双主题 · 液态玻璃 MoE 专家矩阵</sub>
 </h3>
@@ -26,7 +26,7 @@
 
 <p>
   <a href="https://github.com/YJLLLLLL/basalt-launcher/releases/latest">
-    <img src="https://img.shields.io/badge/下载_Windows_绿色便携版_(~2.8_MB)-0062CC?style=for-the-badge&logo=windows11&logoColor=white" alt="Download Portable Windows Zip" />
+    <img src="https://img.shields.io/badge/下载_Windows_绿色便携版_(~3_MB)-0062CC?style=for-the-badge&logo=windows11&logoColor=white" alt="Download Portable Windows Zip" />
   </a>
   &nbsp;
   <a href="https://github.com/jesdga95/basalt">
@@ -39,82 +39,73 @@
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/overview-dark.png" />
   <source media="(prefers-color-scheme: light)" srcset="docs/screenshots/overview-light.png" />
-  <img src="docs/screenshots/overview-light.png" width="100%" alt="Basalt Launcher v2.0 运行概览与液态玻璃 MoE 专家分布图" />
+  <img src="docs/screenshots/overview-light.png" width="100%" alt="Basalt Launcher 运行概览与液态玻璃 MoE 专家分布矩阵" />
 </picture>
 
-<sub><i>截图会自动跟随你的 GitHub 浅色 / 深色主题切换预览</i></sub>
+<sub><i>预览图自动跟随 GitHub 浅色 / 深色主题切换</i></sub>
 
 </div>
 
 ---
 
-## 这是什么？
+## 项目简介
 
-**Basalt Launcher** 是面向本地大模型推理引擎 [Basalt](https://github.com/jesdga95/basalt) 的轻量级原生桌面控制台。它本身不加载权重也不做推理计算，而是通过异步 HTTP/SSE 实时观测引擎状态、可视化 MoE 专家分层驻留、管理模型与环境配置，并内置流式多模态对话与基准评测。
+**Basalt Launcher** 是面向高性能本地大模型推理引擎 [Basalt](https://github.com/jesdga95/basalt) 的原生桌面控制台。它本身不加载模型权重，也不占用显存进行推理计算，而是通过异步 HTTP/SSE 实时观测推理吞吐与 MoE 专家分层状态，统一管理引擎环境、本地权重、在线模型下载与 API 接入，并内置流式多模态对话与基准评测工作台。
 
-v2.0 从旧版 Python/Tkinter 彻底重写为 **Rust + Tauri v2 + Edge WebView2**，单文件压缩包仅约 **2.8 MB**，同一份程序自动适配两种角色：
+基于 **Rust + Tauri v2 + Edge WebView2** 构建，压缩包仅约 **3 MB**，解压即用。同一份可执行文件会根据连接目标自动切换运行角色：
 
-- **本机服务模式**：当 `upstream` 指向本机回环地址或已配置引擎路径时，自动启用完整 **引擎管理** 页（进程启停、配置编辑、版本更新、环境修复与显存规划）。
-- **远程客户端模式**：当 `upstream` 指向局域网或远程服务器时，自动隐藏本机引擎操作，作为纯净的实时监控与对话终端运行。
+- **本机服务模式**：当 `upstream` 指向本机回环地址或已配置引擎目录时，自动启用完整的 **引擎管理** 功能（进程启停、端口探测、多版本管理、更新与环境自动修复、`basalt_config.json` 可视化编辑及环境自检）。
+- **远程客户端模式**：当 `upstream` 指向局域网或远程主机时，自动隐藏本机进程操作，作为纯净的实时监控、模型调度与对话终端运行。
 
 ---
 
-## 为什么升级到 v2.0？
+## 核心亮点
 
-| 核心特色 | 体验提升 |
+| 核心特性 | 说明 |
 | :--- | :--- |
-| **Rust 原生零卡顿架构** | 后台 Tokio 全异步 SSE 拉流与硬件采集，彻底消除切页卡顿；支持 **90%–125%** WebView2 原生硬件无损缩放 |
-| **Apple 液态玻璃 MoE 矩阵** | 原生高分屏 `Path2D` 纯矢量直绘，彻底告别发虚；浅色「清透冰玻」与深色「烟熏水晶」双主题原生融合 |
-| **引擎更新预览 + 自动修环境** | 下载上游新引擎前先看更新说明；自动配置 `uv` / `.venv`（国内镜像切换）与 CUDA 13 `cuBLAS`，再跑 `basalt doctor` 复检 |
-| **绿色便携 + 旧版无损迁移** | 全部配置、定价表与省钱账本收敛于 `basalt-launcher-data/`，v1.3.x 用户覆盖 exe 即可自动继承历史数据 |
+| **原生高性能与全站保活** | Rust + Tokio 全异步 SSE 拉流与硬件采样，页面切换零闪屏；对话流式生成、本地模型列表与模型库搜索状态跨页保持；支持 **90%–125%** WebView2 原生硬件缩放、系统托盘常驻与关闭确认提示 |
+| **液态玻璃美学与实时动态视觉** | Apple HIG 陶瓷浅色 / 深邃暗色双主题；高分屏 `Path2D` 纯矢量 MoE 专家矩阵；顶栏雷达脉冲与推理流光、折线实时呼吸光点、液态流光进度条、统一的玻璃风格确认弹窗（所有动画均走 GPU 合成层并在后台自动休眠） |
+| **智能引擎管理与在线模型库** | 自动探测引擎安装目录（含嵌套子目录、运行进程与 `PATH`）；多版本并存管理与更新说明预览；自动配置 `.venv`（支持镜像源）与 CUDA 13 `cuBLAS` 运行库；在线模型库多源测速选路与断点续传下载 |
+| **永久省钱账本与多协议服务** | 支持 **`今日 / 近 7 日 / 全部累计`** 三档切换，超过 60 天的明细自动归档至永久累计，数据永不丢失；可视化单价表编辑器、7 日柱状图悬停明细，以及 OpenAI / Anthropic / Responses / 局域网地址一键复制 |
 
 ---
 
-## 核心特色一览
+## 特色界面一览
 
-### 1. Apple 液态玻璃 MoE 专家分布矩阵
+### 1. 液态玻璃 MoE 专家分布 & 顶栏快速切模型
 
-针对万级 MoE 专家在 **显存（VRAM）· 对卡（Peer）· 主机内存（RAM）· 固态盘（SSD）** 四层间的真实驻留与溢出，打造全宽纯矢量光学矩阵。即使在 95% 专家溢出至 SSD 的大模型场景下，清透冰玻 / 烟熏水晶单元依然粒粒分明、毫无糊感；支持 **悬停十字准星定位** 与 **点击层级一键透视聚焦**。
-
-<table>
-  <tr>
-    <td width="50%" align="center">
-      <img src="docs/screenshots/moe-spotlight-light.png" alt="浅色模式：点击内存层级一键高亮透视" />
-      <br/><sub><b>浅色液态冰玻</b> · 点击「内存 RAM」一键透视溢出分布</sub>
-    </td>
-    <td width="50%" align="center">
-      <img src="docs/screenshots/moe-crosshair-dark.png" alt="深色模式：悬停十字准星与实时坐标读数" />
-      <br/><sub><b>深色烟熏水晶</b> · 悬停十字准星定位 + 实时单元坐标读数</sub>
-    </td>
-  </tr>
-</table>
-
-<br/>
-
-### 2. 引擎更新预览 & 一键自动修复运行环境
-
-过去更新上游 Basalt 引擎常遇到“不知道改了什么”“解压后缺 `.venv` 或 CUDA 13 `cuBLAS` 导致启动失败”。v2.0 在下载前提供格式化 Release Notes 预览，并内置 **4 步全自动升级流水线**（镜像下载 → 解压标记 → 自动准备独立 `uv` 并执行国内镜像 `uv sync` + 补齐 CUDA 13 `cuBLAS` → `basalt doctor` 自检切换）；若本机已存在残缺的新版目录，也能一键原地修复。
+针对万级 MoE 专家在 **显存（VRAM · 翠绿）· 对卡（Peer · 宝蓝）· 内存（RAM · 琥珀）· 固态盘（SSD · 紫晶）** 四层间的驻留与溢出，提供原生高分屏纯矢量光学矩阵，支持 **悬停十字准星与坐标读数**、**点击层级一键透视聚焦** 以及活跃路由热点呼吸闪烁。点击顶栏状态胶囊即可呼出毛玻璃 **「快速切换模型」** 菜单，无需离开当前页面即可一键热切或卸载模型。
 
 <p align="center">
-  <img src="docs/screenshots/engine-update-modal.png" width="92%" alt="Basalt 引擎更新说明预览与 4 步自动修复流程" />
+  <img src="docs/screenshots/quick-switcher.png" width="94%" alt="液态玻璃 MoE 专家分布矩阵与顶栏毛玻璃快速切换模型菜单" />
 </p>
 
 <br/>
 
-### 3. 独立硬件遥测 & 官方 API 省钱账本
+### 2. 在线模型库（Model Hub）与智能断点续传
 
-- **硬件状态**：Rust 后台直接读取 `nvidia-smi` 与系统接口，不依赖引擎是否启动；展示 GPU 显存/利用率/温度/功耗 4 枚矢量环表与 60 秒趋势曲线。
-- **服务与省钱统计**：按可编辑的官方 API 百万 Token 单价表自动折算本地推理累计节省金额（区分缓存命中与未命中），内置近 7 日柱状图及 OpenAI / Anthropic / Responses / 局域网一键复制接入地址。
+内置聚合搜索与筛选工作台，整合 **魔搭 ModelScope、HF 国内镜像与 Hugging Face 官方源**，通过统一线路菜单一键测速并自动优选最快节点；下载前根据本机显存与内存动态估算部署适配度；底部可折叠下载队列支持即时暂停、继续、**单任务独立换源**、清理断点文件，并在下载完成后自动校验并登记至 `basalt_config.json`。
+
+<p align="center">
+  <img src="docs/screenshots/model-hub.png" width="94%" alt="在线模型库（Model Hub）聚合搜索、线路测速与断点续传下载队列" />
+</p>
+
+<br/>
+
+### 3. 永久省钱账本 & 引擎全自动管理
+
+- **服务与省钱统计**：按可定制单价表（可视化表单 + 高级 JSON 双向切换，区分缓存命中与未命中）持续追踪本地推理节省成本，随时在 **`今日 / 近 7 日 / 全部累计`** 间切换；7 日柱状图支持悬停查看当日节省金额、请求数与输入/输出 Token。
+- **引擎管理**：集中管理多版本引擎目录、可视化编辑 `basalt_config.json` 与全宽两栏 **运行环境体检（`basalt doctor`）**，支持上游更新内容预览以及 `.venv` / CUDA 13 `cuBLAS` 一键自动修复。
 
 <table>
   <tr>
     <td width="50%" align="center">
-      <img src="docs/screenshots/hardware-dark.png" alt="独立硬件遥测与 60 秒实时曲线" />
-      <br/><sub><b>独立硬件遥测</b> · 4 枚 SVG 仪表盘 + 60 秒实时曲线</sub>
+      <img src="docs/screenshots/service-savings.png" alt="服务与省钱统计：今日 / 近 7 日 / 全部累计永久账本与 API 接入" />
+      <br/><sub><b>永久省钱账本 & 多协议接入</b> · 支持三档切换与可视化单价表</sub>
     </td>
     <td width="50%" align="center">
-      <img src="docs/screenshots/service-light.png" alt="官方 API 折算省钱统计与局域网接入" />
-      <br/><sub><b>服务与省钱统计</b> · 7 日节省趋势 + 多协议 API 接入</sub>
+      <img src="docs/screenshots/engine-manage.png" alt="引擎管理：多版本切换、config 编辑器与全宽两栏运行环境体检" />
+      <br/><sub><b>引擎管理 & 环境体检</b> · 全局缓存零闪屏 + 全宽两栏自检</sub>
     </td>
   </tr>
 </table>
@@ -127,45 +118,42 @@ v2.0 从旧版 Python/Tkinter 彻底重写为 **Rust + Tauri v2 + Edge WebView2*
 
 | 模块 | 核心能力 |
 | :--- | :--- |
-| **运行概览** | 实时生成 / 预填速度与历史峰值、弹性 KV 上下文上限、今日节省金额、液态玻璃 MoE 专家分布图与 60 秒速度曲线 |
-| **并发槽位** | 逐槽位上下文占比、专家命中率（VRAM / Peer / CPU）、投机采样接受率、TTFT 与解码速度 |
-| **硬件状态** | GPU 显存 / 利用率 / 温度 / 功耗 / PCIe 链路、CPU / 内存占用、磁盘剩余空间与 60 秒趋势图 |
+| **运行概览** | 实时生成 / 预填速度与历史峰值、弹性 KV 上下文上限、今日及历史累计节省金额联动 KPI、液态玻璃 MoE 专家分布矩阵、带呼吸光点的 60 秒速度折线与会话累计统计 |
+| **并发槽位** | 自适应双栏卡片网格，逐槽位展示上下文占比、专家分层命中率（VRAM / Peer / CPU）、投机采样接受率、TTFT 与解码速度；活跃槽位配备呼吸描边、跳动指示器与液态流光进度条 |
+| **硬件状态** | 独立后台异步采集 `nvidia-smi` 与系统传感器（不依赖引擎连接），呈现 GPU 显存 / 利用率 / 温度 / 功耗 4 枚矢量环表、PCIe 链路、CPU / 内存 / 磁盘容量与 60 秒趋势曲线 |
 
 ### 引擎与模型管理
 
 | 模块 | 核心能力 |
 | :--- | :--- |
-| **引擎管理** | 本机进程启停与端口探测、多版本管理与更新预览、`.venv` / CUDA 13 `cuBLAS` 自动修复、`basalt_config.json` 可视化编辑与显存/内存规划器 |
-| **本地模型** | 自动扫描 `.basalt` 权重文件、解析二进制头校验、一键切换模型、设置启动默认模型与显存预检 |
-| **模型下载中心** | 自动测速并切换 ModelScope 直连 / 镜像 / HF-Mirror / Hugging Face，支持断点续传与下载完成后自动写入配置 |
+| **引擎管理** | 智能自动探测引擎安装目录、运行进程与 `PATH`；本机进程启停与端口探测；多版本共存与快速切换；上游更新说明预览；`.venv` 与 CUDA 13 `cuBLAS` 一键自动修复；`basalt_config.json` 可视化编辑与 `.bak` 自动备份；全宽两栏环境体检与 `basalt doctor` 自检 |
+| **本地模型** | 自动扫描 `.basalt` 权重文件并校验二进制头，支持一键热切模型、设置默认启动模型、显存预检、写入配置与安全删除（统一玻璃确认框） |
+| **在线模型库** | 多源聚合搜索与标签筛选、统一测速选路浮层、下载前硬件适配估算条、可折叠断点续传队列、单任务即时暂停 / 继续 / 换源 / 删除及下载完成自动入库配置 |
 
-### 工作台与系统服务
+### 工作台与系统工具
 
 | 模块 | 核心能力 |
 | :--- | :--- |
-| **流式对话** | 支持推理思考链折叠、图片多模态输入、采样参数调节与实时中止生成 |
-| **基准评测 & 工具** | 4 套可复现吞吐评测套件、本地离线引擎文档阅读器、Tokenizer 分词查看、API 端点调试与一键导出诊断包 |
-| **服务、日志与设置** | 7 日省钱账本与可编辑单价表、请求明细与 `/metrics`、分级日志控制台、浅/深双主题、中英文切换、90%–125% 原生缩放、开机自启与自更新进度条/回滚保护 |
+| **流式对话** | 全局保活不断流（切换页面不中断生成、不丢记录）；内置 4 组快捷测试提问、Markdown 标题 / 列表 / 代码块渲染、思考过程折叠、视觉图片附件、采样参数调节、气泡底部一键复制与实时中止生成 |
+| **评测、文档与工具** | 4 套可复现吞吐基准评测套件、内置离线引擎文档阅读器、Tokenizer / Detokenizer 分词工具、HTTP API 端点调试器、引擎运行时临时计数工具及一键导出诊断包 JSON |
+| **服务、日志与设置** | `今日 / 近 7 日 / 全部累计` 永久归档省钱账本、可视化单价表（含高级 JSON 模式）、OpenAI / Anthropic / Responses / 局域网地址一键复制、请求明细与 `/metrics`、可过滤运行日志、浅 / 深双主题、中英文切换、90%–125% 原生缩放、托盘行为与开机自启、默认折叠的「高级与开发者选项」（Watchdog 守护脚本命令）以及带校验与回滚保护的应用内自更新 |
 
 ---
 
-## 安装与升级指南
+## 快速开始
 
 > [!NOTE]
-> **运行环境**：Windows 10 / 11（x64），依赖系统内置的 **Microsoft Edge WebView2 Runtime**（Windows 11 与常规更新的 Windows 10 已默认预装；精简版或 LTSC 系统如未安装可从微软官网补装 Evergreen Runtime）。
-
-> [!TIP]
-> **从 v1.3.x 旧版无损升级**：由于旧版 `v1.3.2–v1.3.6` 的重启替换脚本存在缺陷，升级至 v2.0 请直接下载最新 `basalt-launcher.zip`，用新版 `basalt-launcher.exe` 覆盖旧版可执行文件并**保留原有的 `basalt-launcher-data/` 目录**——你的全部连接配置、自定义定价表与历史按日省钱账本都会自动兼容继承。
+> **运行环境**：Windows 10 / 11（x64），依赖系统内置的 **Microsoft Edge WebView2 Runtime**（Windows 11 与常规更新的 Windows 10 已默认预装；精简版或 LTSC 系统如缺失可从微软官网安装 Evergreen Runtime）。
 
 ### 方式一：绿色便携版（推荐）
 
 1. 前往 [GitHub Releases](https://github.com/YJLLLLLL/basalt-launcher/releases/latest) 下载 `basalt-launcher.zip`；
-2. **解压到固定目录**（请勿直接在压缩软件预览临时目录中运行，以免配置无法持久保存）；
-3. 双击 `basalt-launcher.exe` 即可使用，所有状态均保存在同级 `basalt-launcher-data/` 文件夹内。
+2. **解压到固定目录**（请勿直接在压缩软件预览临时目录内运行，以免配置无法持久保存）；
+3. 双击 `basalt-launcher.exe` 即可使用。所有设置、自定义单价表与历史累计省钱账本均收敛保存于同级 `basalt-launcher-data/` 目录中，后续版本可直接在应用内一键更新。
 
 ### 方式二：环境变量覆盖（可选）
 
-适合多实例或脚本化启动场景，环境变量优先级高于 `basalt-launcher-data/basalt-launcher.json`：
+适合多实例或脚本化启动场景，环境变量优先级高于本地配置文件 `basalt-launcher-data/basalt-launcher.json`：
 
 ```powershell
 $env:BASALT_UPSTREAM="http://192.168.1.10:8080"

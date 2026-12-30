@@ -6,7 +6,7 @@
 </h1>
 
 <h3>
-  Native Desktop Console for the Basalt Local LLM Inference Engine
+  Lightweight Native Desktop Console for the Basalt Local LLM Inference Engine
   <br/>
   <sub>Rust + Tauri v2 · Apple HIG Dual Themes · Liquid Glass MoE Expert Matrix</sub>
 </h3>
@@ -26,7 +26,7 @@
 
 <p>
   <a href="https://github.com/YJLLLLLL/basalt-launcher/releases/latest">
-    <img src="https://img.shields.io/badge/Download_Portable_Windows_Zip_(~2.8_MB)-0062CC?style=for-the-badge&logo=windows11&logoColor=white" alt="Download Portable Windows Zip" />
+    <img src="https://img.shields.io/badge/Download_Portable_Windows_Zip_(~3_MB)-0062CC?style=for-the-badge&logo=windows11&logoColor=white" alt="Download Portable Windows Zip" />
   </a>
   &nbsp;
   <a href="https://github.com/jesdga95/basalt">
@@ -39,131 +39,121 @@
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/overview-dark.png" />
   <source media="(prefers-color-scheme: light)" srcset="docs/screenshots/overview-light.png" />
-  <img src="docs/screenshots/overview-light.png" width="100%" alt="Basalt Launcher v2.0 Overview & Liquid Glass MoE Expert Matrix" />
+  <img src="docs/screenshots/overview-light.png" width="100%" alt="Basalt Launcher Overview & Liquid Glass MoE Expert Matrix" />
 </picture>
 
-<sub><i>Hero preview automatically adapts to your GitHub Light / Dark color scheme</i></sub>
+<sub><i>Preview automatically adapts to your GitHub Light / Dark color scheme</i></sub>
 
 </div>
 
 ---
 
-## What is Basalt Launcher?
+## Overview
 
-**Basalt Launcher** is a lightweight native desktop console built for the [Basalt](https://github.com/jesdga95/basalt) local LLM inference engine. It does not load model weights or run inference itself — instead, it connects via async HTTP/SSE to visualize live throughput and MoE expert placement, manage local engine builds and models, and provide a built-in multimodal chat & benchmark workbench.
+**Basalt Launcher** is a native desktop console built for the [Basalt](https://github.com/jesdga95/basalt) local LLM inference engine. It never loads model weights or consumes VRAM for inference — instead, it connects via async HTTP/SSE to monitor live throughput and MoE expert placement, manage engine environments, local weights, and online downloads, and provide a built-in streaming multimodal chat & benchmark workbench.
 
-Rebuilt from scratch in **v2.0** with **Rust + Tauri v2 + Edge WebView2** (~2.8 MB portable zip), the same binary automatically adapts to two roles:
+Powered by **Rust + Tauri v2 + Edge WebView2** (~3 MB portable archive), the single binary automatically adapts to two operating modes:
 
-- **Local Server Mode**: When `upstream` targets localhost or engine directories are configured, unlocks the full **Engine** management view (process lifecycle, `basalt_config.json` editor, upstream updater, `.venv` / CUDA 13 `cuBLAS` auto-repair, and memory planner).
-- **Remote Client Mode**: When `upstream` points to a LAN or remote host, hides local process controls and operates as a clean remote telemetry & chat client.
+- **Local Server Mode**: When `upstream` targets localhost or engine directories are configured, enables full **Engine** management (process lifecycle, port detection, multi-version switching, release previews, automated environment repair, `basalt_config.json` editor, and diagnostics).
+- **Remote Client Mode**: When `upstream` points to a LAN or remote host, hides local process controls and operates as a clean remote monitoring, model-switching, and chat client.
 
 ---
 
-## What's New in v2.0
+## Key Highlights
 
-| Highlight | Improvement |
+| Highlight | Details |
 | :--- | :--- |
-| **Zero-Lag Rust + Tauri v2 Core** | Fully async Tokio SSE streaming and non-blocking hardware sampling — instant tab switching plus native **90%–125%** WebView2 hardware zoom |
-| **Apple Liquid Glass MoE Matrix** | High-DPI native `Path2D` vector honeycomb across **Light Optical Ice-Glass** & **Dark Smoked Crystal** themes with coordinate rulers and tier isolation |
-| **Engine Update Preview & Auto-Repair** | Preview formatted release notes before downloading; auto-bootstraps `uv` + `.venv` (with mirror failover) and CUDA 13 `cuBLAS`, verified by `basalt doctor` |
-| **Portable & Seamless v1.3.x Migration** | All state lives cleanly in `basalt-launcher-data/`; existing v1.3.x users keep all settings, pricing tables, and daily savings history automatically |
+| **Native Performance & State Persistence** | Async Tokio SSE streaming and non-blocking hardware telemetry with zero-flicker cached navigation; chat streams, local models, and Model Hub searches persist seamlessly across tab switches; native **90%–125%** WebView2 zoom, system tray integration, and close confirmation modal |
+| **Liquid Glass Aesthetics & Live Motion** | Apple HIG porcelain Light & obsidian Dark themes; high-DPI pure-vector `Path2D` MoE expert matrix; Topbar radar pulses & inference shimmer, live sparkline beacons, shimmering progress bars, and unified glass confirmation modals (strictly GPU-composited and paused when hidden) |
+| **Smart Engine & Model Hub Management** | Auto-discovers engine folders (nested subdirectories, running processes, and `PATH`); multi-version management with formatted release previews; one-click `.venv` & CUDA 13 `cuBLAS` repair; multi-source latency probing and resumable Model Hub downloads |
+| **Permanent Savings Ledger & Multi-Protocol API** | **`Today / 7 Days / All Time`** views with permanent rolling archival beyond 60 days; visual per-model pricing editor, interactive 7-day bar chart tooltips, and one-click OpenAI / Anthropic / Responses / LAN endpoints |
 
 ---
 
-## Feature Highlights
+## Interface Showcase
 
-### 1. Apple Liquid Glass MoE Expert Matrix
+### 1. Liquid Glass MoE Expert Matrix & Quick Model Switcher
 
-Inspect real-time expert placement across **VRAM · Peer · RAM · SSD** with native high-DPI vector rendering that stays razor-sharp at every Windows scale factor. Even when 95%+ of experts spill to SSD, translucent frosted ice-glass / smoked-crystal prisms keep every cell distinct, paired with **hover crosshair reticles** and **click-to-isolate tier spotlighting**.
-
-<table>
-  <tr>
-    <td width="50%" align="center">
-      <img src="docs/screenshots/moe-spotlight-light.png" alt="Light Optical Glass — RAM tier spotlight isolation" />
-      <br/><sub><b>Light Optical Glass</b> · Click any tier pill (e.g. RAM) to isolate spillover</sub>
-    </td>
-    <td width="50%" align="center">
-      <img src="docs/screenshots/moe-crosshair-dark.png" alt="Dark Smoked Crystal — hover crosshair and live coordinate readout" />
-      <br/><sub><b>Dark Smoked Crystal</b> · Precision hover crosshairs & live coordinate inspector</sub>
-    </td>
-  </tr>
-</table>
-
-<br/>
-
-### 2. Engine Update Preview & One-Click Environment Repair
-
-Preview formatted upstream `jesdga95/basalt` release notes before downloading, then let the 4-stage automated pipeline handle mirror download, extraction, `uv sync` `.venv` provisioning, CUDA 13 `cuBLAS` DLL resolution, and `basalt doctor --json` verification — or repair already-downloaded local engine folders in place with one click.
+Inspect real-time expert residency across **VRAM (Emerald) · Peer (Sapphire) · RAM (Amber) · SSD (Amethyst Purple)** using a high-DPI pure-vector optical matrix with **hover crosshairs and coordinate readouts**, **click-to-isolate tier spotlighting**, and pulsing active route indicators. Click the Topbar status capsule to open the frosted **Quick Model Switcher** popover to hot-swap or unload models from any screen.
 
 <p align="center">
-  <img src="docs/screenshots/engine-update-modal.png" width="92%" alt="Engine update release notes preview modal and 4-step auto-repair pipeline" />
+  <img src="docs/screenshots/quick-switcher.png" width="94%" alt="Liquid Glass MoE Expert Matrix and frosted Topbar Quick Model Switcher" />
 </p>
 
 <br/>
 
-### 3. Independent Hardware Telemetry & API Savings Ledger
+### 2. Model Hub & Resumable Multi-Source Downloads
 
-- **Hardware Telemetry**: Reads `nvidia-smi` and system sensors independently of engine connectivity, rendering 4 crisp SVG ring gauges and 60-second sparklines.
-- **Service & Savings**: Estimates equivalent cloud API savings against an editable per-model pricing table (accounting for prompt cache hits), complete with a 7-day bar chart and one-click OpenAI / Anthropic / Responses / LAN endpoints.
+Search and filter Basalt-ready repositories across **ModelScope, HF Mirror, and Hugging Face** through a unified route menu with instant latency probing. Preview hardware fit estimates before downloading, manage transfers in a collapsible queue with instant pause/resume, **per-task route switching**, partial file cleanup, and automatic registration into `basalt_config.json`.
+
+<p align="center">
+  <img src="docs/screenshots/model-hub.png" width="94%" alt="Model Hub multi-source search, latency probe, and resumable download queue" />
+</p>
+
+<br/>
+
+### 3. Permanent API Savings Ledger & Automated Engine Management
+
+- **Service & Savings**: Track cumulative local inference savings against an editable per-model pricing table (Visual Form + Advanced JSON toggle, distinguishing cached vs. uncached tokens), switching freely across **`Today / 7 Days / All Time`**. Hover over any bar in the 7-day chart for exact daily savings, request counts, and token totals.
+- **Engine Management**: Manage side-by-side engine versions, edit `basalt_config.json` with automatic `.bak` backups, run full-width two-column **environment diagnostics (`basalt doctor`)**, preview upstream releases, and auto-repair `.venv` and CUDA 13 `cuBLAS`.
 
 <table>
   <tr>
     <td width="50%" align="center">
-      <img src="docs/screenshots/hardware-dark.png" alt="Hardware telemetry ring gauges and 60s sparklines" />
-      <br/><sub><b>Hardware Telemetry</b> · 4 SVG ring gauges + 60s live sparklines</sub>
+      <img src="docs/screenshots/service-savings.png" alt="Service & Savings: Today / 7 Days / All Time permanent ledger and API endpoints" />
+      <br/><sub><b>Permanent Savings Ledger & Endpoints</b> · Three ranges + visual price editor</sub>
     </td>
     <td width="50%" align="center">
-      <img src="docs/screenshots/service-light.png" alt="Service endpoints and 7-day API savings chart" />
-      <br/><sub><b>Service & Savings</b> · 7-day savings chart + multi-protocol endpoints</sub>
+      <img src="docs/screenshots/engine-manage.png" alt="Engine Management: multi-version switcher, config editor, and full-width diagnostics" />
+      <br/><sub><b>Engine Management & Diagnostics</b> · Instant cached view + two-column checks</sub>
     </td>
   </tr>
 </table>
 
 ---
 
-## Complete Feature Overview
+## Complete Feature Matrix
 
 ### Monitoring & Telemetry
 
-| View | Capabilities |
+| Module | Capabilities |
 | :--- | :--- |
-| **Overview** | Live decode/prefill throughput & session peaks, elastic KV ceiling, daily savings, Liquid Glass MoE matrix, and 60s speed sparklines |
-| **Slots** | Per-slot context utilization, expert tier hit breakdown (VRAM / Peer / CPU), speculative draft acceptance, and TTFT |
-| **Hardware** | GPU VRAM / utilization / temperature / power / PCIe link, CPU & RAM footprint, disk capacity, and 60s mini charts |
+| **Overview** | Live decode/prefill throughput & session peaks, elastic KV ceiling, daily & all-time cumulative savings KPI card, Liquid Glass MoE expert matrix, live-beacon 60s sparklines, and session totals |
+| **Slots** | Responsive 2-column grid showing per-slot context usage, expert tier hit breakdown (VRAM / Peer / CPU), speculative draft acceptance, TTFT, and decode speed; active slots feature breathing borders, animated typing dots, and shimmering progress bars |
+| **Hardware** | Independent background telemetry via `nvidia-smi` and system sensors (works offline) with 4 SVG ring gauges (VRAM / Utilization / Temp / Power), PCIe link info, CPU / RAM / disk usage, and 60s sparklines |
 
 ### Engine & Model Management
 
-| View | Capabilities |
+| Module | Capabilities |
 | :--- | :--- |
-| **Engine** | Process lifecycle & port detection, multi-version switcher, update preview & `.venv`/CUDA 13 `cuBLAS` repair, `basalt_config.json` editor, and VRAM/RAM memory planner |
-| **Local Models** | Auto-scan `.basalt` files, binary header validation, model switching with VRAM pre-check, and boot model configuration |
-| **Model Hub** | Auto-probing multi-source resumable downloads (ModelScope Direct / Mirror / HF-Mirror / Hugging Face) with automatic config registration |
+| **Engine** | Auto-discovery across engine folders, running processes, and `PATH`; process start/stop & port probing; multi-version management; formatted upstream release previews; one-click `.venv` & CUDA 13 `cuBLAS` repair; visual `basalt_config.json` editor with `.bak` backup; full-width environment checks & `basalt doctor` |
+| **Local Models** | Auto-scans `.basalt` weights with header validation; one-click hot-swap, boot default selection, VRAM pre-check, config registration, and safe deletion via glass confirm modal |
+| **Model Hub** | Multi-source search & tag filtering, unified route latency probe popover, hardware fit estimation bars, collapsible resumable download queue with instant pause/resume/per-task route switch/delete, and automatic config registration |
 
-### Workspace & System
+### Workspace & System Tools
 
-| View | Capabilities |
+| Module | Capabilities |
 | :--- | :--- |
-| **Chat** | Streaming responses, collapsible reasoning blocks, multimodal image input, sampling controls, and instant abort |
-| **Benchmark & Tools** | 4 reproducible throughput benchmarks, bundled offline engine documentation reader, tokenizer inspector, API tester, and diagnostics export |
-| **Service, Logs & Settings** | 7-day API savings ledger & editable price table, request inspector & `/metrics`, filterable live logs, Light/Dark themes, ZH/EN i18n, 90%–125% native zoom, Windows autostart, and rollback-safe self-updater |
+| **Chat** | Persistent streaming across tab switches (never loses history or aborts on navigation); 4 starter prompt chips, Markdown headings/lists/code blocks, collapsible reasoning, vision image attachments, sampling controls, one-click reply copy, and instant abort |
+| **Benchmarks, Docs & Tools** | 4 reproducible throughput benchmarks, bundled offline engine docs reader, Tokenizer / Detokenizer, HTTP API endpoint inspector, volatile engine session counter tool, and one-click JSON diagnostics export |
+| **Service, Logs & Settings** | Permanent `Today / 7 Days / All Time` savings ledger with archival rollover, visual price table editor (plus Advanced JSON mode), one-click OpenAI / Anthropic / Responses / LAN endpoints, request inspector & `/metrics`, filterable live logs, Light/Dark themes, ZH/EN i18n, 90%–125% native zoom, tray & autostart preferences, collapsible Advanced Watchdog commands, and rollback-safe in-app self-updater |
 
 ---
 
-## Installation & Upgrading
+## Quick Start
 
 > [!NOTE]
-> **Requirements**: Windows 10 / 11 (x64) with **Microsoft Edge WebView2 Runtime** (pre-installed on Windows 11 and updated Windows 10).
-
-> [!TIP]
-> **Upgrading from v1.3.x**: Due to a PowerShell quoting bug in older `v1.3.2–v1.3.6` binaries, please download the latest `basalt-launcher.zip` from Releases, overwrite `basalt-launcher.exe`, and **keep your existing `basalt-launcher-data/` folder** — all settings, price tables, and daily savings history migrate automatically.
+> **Requirements**: Windows 10 / 11 (x64) with **Microsoft Edge WebView2 Runtime** (pre-installed on Windows 11 and updated Windows 10; install Evergreen Runtime from Microsoft if using stripped/LTSC builds).
 
 ### Portable Download (Recommended)
 
 1. Download `basalt-launcher.zip` from [GitHub Releases](https://github.com/YJLLLLLL/basalt-launcher/releases/latest);
-2. Extract to a permanent folder (avoid running directly inside an archive viewer's temp folder);
-3. Launch `basalt-launcher.exe`. All configuration and history stay self-contained inside `basalt-launcher-data/`.
+2. Extract to a permanent directory (avoid running directly inside an archive viewer's temp folder);
+3. Launch `basalt-launcher.exe`. All settings, pricing tables, and permanent savings history stay self-contained inside `basalt-launcher-data/`, and future releases update seamlessly in-app.
 
-### Environment Variable Overrides
+### Environment Variable Overrides (Optional)
+
+Useful for multi-instance or scripted setups; overrides take precedence over `basalt-launcher-data/basalt-launcher.json`:
 
 ```powershell
 $env:BASALT_UPSTREAM="http://192.168.1.10:8080"
@@ -179,10 +169,11 @@ Supported variables: `BASALT_UPSTREAM`, `BASALT_API_KEY`, `BASALT_LANG` (`zh` / 
 Prerequisites: Node.js 22+, Rust stable toolchain (MSVC Build Tools on Windows).
 
 ```bash
+# Install dependencies and run in dev mode
 npm install
 npm run tauri dev
 
-# Production single-executable build
+# Build frontend and single-executable Windows binary
 npm run build
 npx tauri build --no-bundle
 ```
