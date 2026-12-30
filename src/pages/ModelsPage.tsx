@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useEffect, useState } from "react";
 import { Icon } from "../components/Icons";
 import { Card, Chip } from "../components/Ui";
 import { fmtGiB, modelDisplay } from "../lib/format";
@@ -7,26 +7,29 @@ import { invokeCmd } from "../lib/tauri";
 import type { LocalModelFile } from "../lib/types";
 
 export const ModelsPage: React.FC = () => {
-  const { connected, snapshot, settings, toast, t } = useApp();
+  const {
+    connected,
+    snapshot,
+    settings,
+    localModels,
+    refreshLocalModels,
+    refreshEngineCache,
+    confirm,
+    toast,
+    t,
+  } = useApp();
   const zh = settings.lang === "zh";
-  const [localFiles, setLocalFiles] = useState<LocalModelFile[]>([]);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [switchElapsed, setSwitchElapsed] = useState(0);
   const [switchError, setSwitchError] = useState("");
   const [manualId, setManualId] = useState("");
+  const localFiles = localModels;
 
-  const refreshLocal = useCallback(async () => {
-    try {
-      const list = await invokeCmd<LocalModelFile[]>("list_local_models");
-      setLocalFiles(Array.isArray(list) ? list : []);
-    } catch {
-      setLocalFiles([]);
-    }
-  }, []);
+  const refreshLocal = () => refreshLocalModels(true);
 
   useEffect(() => {
-    refreshLocal();
-  }, [refreshLocal]);
+    refreshLocalModels(true);
+  }, [refreshLocalModels]);
 
   useEffect(() => {
     if (!busyId) {
@@ -91,6 +94,7 @@ export const ModelsPage: React.FC = () => {
           : `Set ${modelDisplay(alias || id)} as boot default`
       );
       refreshLocal();
+      refreshEngineCache({ deep: false, silent: true }).catch(() => {});
     } catch (e) {
       toast(String(e));
     }
@@ -121,21 +125,23 @@ export const ModelsPage: React.FC = () => {
       await invokeCmd("engine_save_config", { path: cfgRes.path, configVal: cfg });
       toast(zh ? `已将 ${file.name} 写入配置` : `Added ${file.name} to engine config`);
       refreshLocal();
+      refreshEngineCache({ deep: false, silent: true }).catch(() => {});
     } catch (e) {
       toast(String(e));
     }
   };
 
   const deleteLocal = async (file: LocalModelFile) => {
-    if (
-      !window.confirm(
-        zh
-          ? `确定永久删除权重文件 ${file.name}（${fmtGiB(file.size)}）吗？`
-          : `Permanently delete ${file.name} (${fmtGiB(file.size)})?`
-      )
-    ) {
-      return;
-    }
+    const ok = await confirm({
+      title: zh ? "永久删除本地模型文件" : "Delete Model Weight File",
+      message: zh
+        ? `确定永久删除权重文件「${file.name}」（${fmtGiB(file.size)}）吗？此操作无法撤销。`
+        : `Permanently delete "${file.name}" (${fmtGiB(file.size)})? This cannot be undone.`,
+      detail: file.path,
+      confirmText: zh ? "永久删除" : "Delete Permanently",
+      danger: true,
+    });
+    if (!ok) return;
     try {
       await invokeCmd("delete_local_model", { path: file.path });
       toast(zh ? "文件已删除" : "File deleted");

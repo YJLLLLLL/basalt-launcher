@@ -111,12 +111,12 @@
   margin-top: 3px;
 }
 
-/* ---- Chat Workspace ---- */
+/* ---- Chat Workspace (Modern Glass Pill & Markdown Bubbles) ---- */
 .chat-layout {
   display: flex;
   flex-direction: column;
   height: calc(100vh - var(--topbar-h) - 46px);
-  max-width: 1180px;
+  max-width: 1080px;
   margin: 0 auto;
   gap: 12px;
 }
@@ -135,26 +135,100 @@
   overflow-y: auto;
   display: flex;
   flex-direction: column;
-  gap: 12px;
-  padding: 16px 18px;
+  gap: 14px;
+  padding: 18px 20px;
+}
+
+.chat-empty-hero {
+  margin: auto;
+  max-width: 560px;
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 10px;
+  padding: 24px 12px;
+}
+
+.chat-empty-badge {
+  width: 44px;
+  height: 44px;
+  border-radius: 14px;
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid rgba(0, 113, 227, 0.16);
+  margin-bottom: 2px;
+}
+
+.chat-empty-title {
+  font-family: var(--font-display);
+  font-size: 17px;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.chat-empty-sub {
+  font-size: 13px;
+  color: var(--text-secondary);
+  line-height: 1.55;
+}
+
+.chat-starter-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  width: 100%;
+  margin-top: 8px;
+}
+
+.chat-starter-chip {
+  text-align: left;
+  padding: 10px 12px;
+  border-radius: 11px;
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-subtle);
+  color: var(--text-primary);
+  font-size: 12.5px;
+  font-weight: 550;
+  line-height: 1.4;
+  cursor: pointer;
+  transition: transform 140ms ease, border-color 140ms ease, background-color 140ms ease, box-shadow 140ms ease;
+}
+
+.chat-starter-chip:hover:not(:disabled) {
+  transform: translateY(-1px);
+  border-color: var(--accent);
+  background: var(--bg-card);
+  box-shadow: 0 4px 14px rgba(0, 113, 227, 0.08);
+}
+
+.chat-starter-chip:disabled {
+  opacity: 0.52;
+  cursor: not-allowed;
 }
 
 .chat-bubble {
-  max-width: 82%;
-  padding: 11px 14px;
-  border-radius: 14px;
+  max-width: 84%;
+  padding: 12px 15px;
+  border-radius: 15px;
   font-size: 13.5px;
   line-height: 1.6;
-  white-space: pre-wrap;
   word-break: break-word;
   user-select: text;
+  animation: pageEnter 150ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
 .chat-bubble.user {
   align-self: flex-end;
-  background: var(--accent);
+  background: linear-gradient(135deg, var(--accent) 0%, #005ec2 100%);
   color: #ffffff;
-  border-bottom-right-radius: 4px;
+  white-space: pre-wrap;
+  border-bottom-right-radius: 5px;
+  box-shadow: 0 4px 14px rgba(0, 113, 227, 0.22);
 }
 
 .chat-bubble.assistant {
@@ -162,17 +236,31 @@
   background: var(--bg-subtle);
   color: var(--text-primary);
   border: 1px solid var(--border-hairline);
-  border-bottom-left-radius: 4px;
+  border-bottom-left-radius: 5px;
+}
+
+.chat-bubble-assistant-body .md-view {
+  font-size: 13.5px;
+  line-height: 1.65;
+}
+
+.chat-bubble-assistant-body .md-view > :first-child {
+  margin-top: 0;
+}
+
+.chat-bubble-assistant-body .md-view > :last-child {
+  margin-bottom: 0;
 }
 
 .chat-reasoning {
-  margin-bottom: 8px;
+  margin-bottom: 10px;
   padding: 8px 11px;
-  border-radius: 8px;
+  border-radius: 9px;
   background: var(--bg-card);
   border: 1px solid var(--border-hairline);
   font-size: 12px;
   color: var(--text-secondary);
+  white-space: pre-wrap;
 }
 
 .chat-reasoning summary {
@@ -181,17 +269,199 @@
   color: var(--text-secondary);
 }
 
+.chat-bubble-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 8px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border-hairline);
+}
+
 .chat-meta {
   font-size: 11px;
   color: var(--text-tertiary);
-  margin-top: 6px;
   font-variant-numeric: tabular-nums;
 }
 
-.chat-composer {
+.chat-composer-shell {
+  background: var(--bg-card);
+  border: 1px solid var(--border-strong);
+  border-radius: 16px;
+  padding: 10px 12px;
+  box-shadow: var(--shadow-card);
   display: flex;
+  flex-direction: column;
+  gap: 8px;
+  transition: border-color 150ms ease, box-shadow 150ms ease;
+}
+
+.chat-composer-shell:focus-within {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft), var(--shadow-card);
+}
+
+.chat-composer-input {
+  width: 100%;
+  border: none;
+  background: transparent;
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+  font-size: 13.5px;
+  line-height: 1.5;
+  resize: none;
+  outline: none;
+  min-height: 40px;
+  max-height: 150px;
+  padding: 2px 4px;
+}
+
+.chat-composer-input::placeholder {
+  color: var(--text-tertiary);
+}
+
+.chat-composer-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
   gap: 10px;
-  align-items: flex-end;
+}
+
+/* ---- Interactive 2-Column Slots Grid & Breathing Active Glow ---- */
+.slots-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+
+@media (max-width: 980px) {
+  .slots-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.slot-card {
+  position: relative;
+  transition: border-color 180ms ease, box-shadow 180ms ease;
+}
+
+.slot-card-active {
+  border-color: rgba(16, 185, 129, 0.42);
+}
+
+.slot-card-active::before {
+  content: "";
+  position: absolute;
+  inset: -1px;
+  border-radius: inherit;
+  border: 1.5px solid var(--green-bright);
+  box-shadow: 0 0 18px rgba(16, 185, 129, 0.16);
+  pointer-events: none;
+  animation: slotGlowBreathe 2.3s ease-in-out infinite;
+}
+
+.slot-card-compact {
+  padding: 14px 18px;
+}
+
+/* ---- Interactive Gradient BarChart with Frosted Hover Tooltip ---- */
+.bar-chart-grid {
+  display: grid;
+  gap: 10px;
+  align-items: end;
+  padding-top: 24px;
+  position: relative;
+}
+
+.bar-col {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+  cursor: default;
+}
+
+.bar-pillar {
+  width: 100%;
+  max-width: 40px;
+  border-radius: 7px 7px 3px 3px;
+  transform-origin: bottom;
+  animation: barRise 360ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation-delay: calc(var(--bar-i, 0) * 35ms);
+  transition: transform 160ms cubic-bezier(0.22, 1, 0.36, 1), filter 160ms ease, box-shadow 160ms ease;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.38);
+}
+
+.bar-col:hover .bar-pillar {
+  transform: translateY(-3px) scaleX(1.06);
+  filter: brightness(1.08);
+  box-shadow: 0 6px 16px rgba(16, 185, 129, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.55);
+}
+
+.bar-tooltip {
+  position: absolute;
+  bottom: calc(100% + 6px);
+  left: 50%;
+  transform: translateX(-50%) translateY(4px);
+  min-width: 146px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: var(--bg-card);
+  backdrop-filter: blur(18px) saturate(180%);
+  -webkit-backdrop-filter: blur(18px) saturate(180%);
+  border: 1px solid var(--border-strong);
+  box-shadow: 0 10px 26px rgba(15, 23, 42, 0.16);
+  color: var(--text-primary);
+  font-size: 11.5px;
+  line-height: 1.45;
+  pointer-events: none;
+  opacity: 0;
+  z-index: 30;
+  transition: opacity 140ms ease, transform 160ms cubic-bezier(0.22, 1, 0.36, 1);
+  white-space: nowrap;
+}
+
+.bar-col:hover .bar-tooltip {
+  opacity: 1;
+  transform: translateX(-50%) translateY(0);
+}
+
+.bar-tooltip-title {
+  font-weight: 700;
+  color: var(--text-primary);
+  margin-bottom: 3px;
+}
+
+.bar-tooltip-line {
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+/* ---- Visual Price Table Editor ---- */
+.price-table-head,
+.price-table-row {
+  display: grid;
+  grid-template-columns: minmax(140px, 1.4fr) repeat(3, minmax(78px, 1fr)) 48px;
+  gap: 8px;
+  align-items: center;
+}
+
+.price-table-head {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--text-secondary);
+  padding: 0 4px 4px;
+}
+
+.price-table-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 250px;
+  overflow-y: auto;
+  padding-right: 2px;
 }
 
 /* ---- Logs Console ---- */

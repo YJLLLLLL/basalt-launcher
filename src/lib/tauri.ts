@@ -85,7 +85,7 @@ const MOCK_TIER_576 = Array.from({ length: 576 }, (_, i) => {
 const MOCK_ROUTED_576 = Array.from({ length: 576 }, (_, i) => i % 23 === 0 || i % 41 === 3);
 
 const MOCK_BOOTSTRAP: BootstrapPayload = {
-  version: "2.1.2",
+  version: "2.1.3",
   data_dir: "D:\\Basalt\\basalt-launcher-data",
   local_mode: true,
   lan_ip: "192.168.1.24",
@@ -245,7 +245,17 @@ const MOCK_BOOTSTRAP: BootstrapPayload = {
     today_cache: 240_000,
     week_cost: 248.92,
     week_reqs: 412,
-    week_tokens: 3_180_000,
+    week_in: 2_072_000,
+    week_out: 619_000,
+    week_cache: 1_380_000,
+    week_tokens: 2_691_000,
+    total_cost: 1286.45,
+    total_reqs: 2418,
+    total_in: 18_420_000,
+    total_out: 4_860_000,
+    total_cache: 11_200_000,
+    total_tokens: 23_280_000,
+    total_days: 38,
     days: [
       { date: "2026-12-22", label: "12-22", cost: 28.4, reqs: 45, in_tok: 210000, out_tok: 64000 },
       { date: "2026-12-23", label: "12-23", cost: 35.1, reqs: 58, in_tok: 290000, out_tok: 88000 },
@@ -417,11 +427,11 @@ export async function invokeCmd<T>(cmd: string, args?: Record<string, unknown>):
     } as unknown as T;
   }
   if (cmd === "check_launcher_only") {
-    return { state: "latest", local: "2.1.2", latest: "v2.1.2", release: null } as unknown as T;
+    return { state: "latest", local: "2.1.3", latest: "v2.1.3", release: null } as unknown as T;
   }
   if (cmd === "check_updates") {
     return {
-      launcher: { state: "latest", local: "2.1.2", latest: "v2.1.2", release: null },
+      launcher: { state: "latest", local: "2.1.3", latest: "v2.1.3", release: null },
       engine: {
         state: "outdated",
         local: "0.8.0",
@@ -796,6 +806,40 @@ export async function invokeCmd<T>(cmd: string, args?: Record<string, unknown>):
       { key: "hf", label: "HF 官方", label_en: "Hugging Face", ok: true, ms: 142, error: "" },
       { key: "msapi", label: "魔搭 ModelScope", label_en: "ModelScope", ok: true, ms: 46, error: "" },
     ] as unknown as T;
+  }
+  if (cmd === "set_prices") {
+    return null as unknown as T;
+  }
+  if (cmd === "api_post") {
+    return { ok: true } as unknown as T;
+  }
+  if (cmd === "chat_stream_start") {
+    const reqId = String(args?.requestId || "");
+    const reasoning = "正在分析用户问题并组织结构化回复，结合 Basalt MoE 分层推理特性给出简明示例。";
+    const reply =
+      "### Basalt 本地推理已就绪\n\n当前模型正在通过 **VRAM / RAM / SSD 三级专家分层** 稳定运行，并支持以下能力：\n\n- **OpenAI / Anthropic 双协议**：无缝对接 Cursor、Claude Code、Open WebUI\n- **弹性 KV Cache**：高并发槽位下自动动态回收显存\n\n```python\nfrom openai import OpenAI\n\nclient = OpenAI(base_url=\"http://127.0.0.1:8080/v1\", api_key=\"local\")\nresp = client.chat.completions.create(\n    model=\"Qwen3-235B-A22B-NVFP4\",\n    messages=[{\"role\": \"user\", \"content\": \"Hello Basalt!\"}],\n)\nprint(resp.choices[0].message.content)\n```";
+    window.setTimeout(() => {
+      emitMockEvent("chat-chunk", {
+        id: reqId,
+        data: { choices: [{ delta: { reasoning_content: reasoning } }] },
+      });
+    }, 80);
+    window.setTimeout(() => {
+      emitMockEvent("chat-chunk", {
+        id: reqId,
+        data: {
+          choices: [{ delta: { content: reply } }],
+          timings: { predicted_per_second: 54.6, predicted_n: 142 },
+        },
+      });
+      emitMockEvent("chat-chunk", { id: reqId, done: true });
+    }, 240);
+    return null as unknown as T;
+  }
+  if (cmd === "chat_stream_abort") {
+    const reqId = String(args?.requestId || "");
+    emitMockEvent("chat-chunk", { id: reqId, done: true, aborted: true });
+    return null as unknown as T;
   }
   return {} as T;
 }

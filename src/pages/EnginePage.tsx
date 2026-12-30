@@ -1,36 +1,11 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { Icon } from "../components/Icons";
 import { MarkdownView } from "../components/MarkdownView";
-import { Card, Chip, MeterBar, SegBar, Segmented, Switch } from "../components/Ui";
-import { fmtBytes, fmtGiB, fmtSpeed } from "../lib/format";
+import { Card, Chip, MeterBar, Segmented, Switch } from "../components/Ui";
+import { fmtBytes, fmtSpeed } from "../lib/format";
 import { useApp } from "../lib/store";
 import { invokeCmd, isTauriEnv, pickPathDialog } from "../lib/tauri";
-import type { EngineVersionInfo, LocalModelFile } from "../lib/types";
-
-interface EnvCheckItem {
-  id: string;
-  ok: boolean;
-  warn: boolean;
-  detail: string;
-}
-
-interface MemoryPlan {
-  ok: boolean;
-  error?: string;
-  name?: string;
-  total_gib?: number;
-  fixed_gib?: number;
-  experts_gib?: number;
-  kv_gib?: number;
-  exp_vram_gib?: number;
-  exp_ram_gib?: number;
-  exp_disk_gib?: number;
-  vram_gib?: number;
-  ram_gib?: number;
-  layers?: number;
-  experts?: number;
-  verdict?: string;
-}
+import type { EngineVersionInfo } from "../lib/types";
 
 interface DoctorCheck {
   id?: string;
@@ -95,6 +70,9 @@ export const EnginePage: React.FC = () => {
   const {
     connected,
     engineProc,
+    engineCache,
+    refreshEngineCache,
+    setEngineCfgObj,
     settings,
     engineUpdate,
     engineDownload,
@@ -104,23 +82,23 @@ export const EnginePage: React.FC = () => {
     startEngine,
     stopEngine,
     checkEngineUpdate,
+    confirm,
     toast,
     t,
   } = useApp();
 
   const zh = settings.lang === "zh";
-  const [versions, setVersions] = useState<EngineVersionInfo[]>([]);
-  const [activeVer, setActiveVer] = useState("");
-  const [portPid, setPortPid] = useState<{ port: number; pid: number; name: string; is_engine: boolean } | null>(null);
-  const [cfgPath, setCfgPath] = useState("");
-  const [cfgObj, setCfgObj] = useState<Record<string, unknown> | null>(null);
-  const [cfgErr, setCfgErr] = useState("");
-  const [localModels, setLocalModels] = useState<LocalModelFile[]>([]);
-  const [checks, setChecks] = useState<EnvCheckItem[]>([]);
-  const [planModel, setPlanModel] = useState("");
-  const [planCtx, setPlanCtx] = useState(131072);
-  const [planKv, setPlanKv] = useState("int8");
-  const [planRes, setPlanRes] = useState<MemoryPlan | null>(null);
+  const {
+    loaded: cacheLoaded,
+    versions,
+    activeVer,
+    portPid,
+    cfgPath,
+    cfgObj,
+    cfgErr,
+    checks,
+  } = engineCache;
+  const effectivePortPid = portPid || engineProc.port_pid;
   const [saving, setSaving] = useState(false);
 
   // Engine updates, preview modal & repair state
@@ -149,42 +127,17 @@ export const EnginePage: React.FC = () => {
     setModelsDirInput(settings.models_dir);
   }, [settings.engine_dir, settings.engine_config, settings.models_dir]);
 
-  const loadAll = useCallback(async () => {
-    try {
-      const [disc, cfg, files, env] = await Promise.all([
-        invokeCmd<{
-          versions: EngineVersionInfo[];
-          port_pid: typeof portPid;
-          active_version?: string;
-          discovered: { config: string; engine_dir: string; models_dir: string };
-        }>("engine_discover"),
-        invokeCmd<{ path: string; config: Record<string, unknown> | null; error: string }>("engine_read_config", {}),
-        invokeCmd<LocalModelFile[]>("list_local_models"),
-        invokeCmd<{ checks: EnvCheckItem[] }>("engine_check_env"),
-      ]);
-      const vers = disc?.versions || [];
-      setVersions(vers);
-      setPortPid(disc?.port_pid || null);
-      const detectedVer =
-        disc?.active_version || vers.find((v) => v.active)?.version || vers[0]?.version || "";
-      setActiveVer(detectedVer);
-      setCfgPath(cfg?.path || "");
-      setCfgObj(cfg?.config || null);
-      setCfgErr(cfg?.error || "");
-      const fl = Array.isArray(files) ? files : [];
-      setLocalModels(fl);
-      if (fl.length && !planModel) setPlanModel(fl[0].path);
-      setChecks(env?.checks || []);
-      return { ver: detectedVer, vers };
-    } catch (e) {
-      toast(String(e));
-      return { ver: "", vers: [] as EngineVersionInfo[] };
-    }
-  }, [planModel, toast]);
+  const loadAll = useCallback(
+    (deep = false) => refreshEngineCache({ deep, silent: false }),
+    [refreshEngineCache]
+  );
 
   useEffect(() => {
-    loadAll().then(({ ver }) => {
-      checkEngineUpdate(false, ver || undefined).catch(() => {});
+    // Stale-while-revalidate: cached data renders instantly with zero flicker; silently revalidate in background
+    refreshEngineCache({ deep: false, silent: true }).then(({ ver }) => {
+      if (!engineUpdate || (ver && engineUpdate.local !== ver)) {
+        checkEngineUpdate(false, ver || undefined).catch(() => {});
+      }
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -201,12 +154,12 @@ export const EnginePage: React.FC = () => {
   }, [versions, latestTag]);
 
   const verdict: "up_to_date" | "newer_local" | "outdated" | "unknown" = useMemo(() => {
-    if (!latestTag || engineUpdate?.state === "unknown") return "unknown";
+    if (!cacheLoaded || !latestTag || engineUpdate?.state === "unknown") return "unknown";
     if (activeItem && cmpVer(activeItem.version, latestTag) >= 0) return "up_to_date";
     if (localLatestHit) return "newer_local";
     if (engineUpdate?.state === "outdated") return "outdated";
     return "up_to_date";
-  }, [activeItem, engineUpdate?.state, latestTag, localLatestHit]);
+  }, [activeItem, cacheLoaded, engineUpdate?.state, latestTag, localLatestHit]);
 
   const activeBroken = Boolean(
     activeItem && (!activeItem.has_venv || !activeItem.has_cublas || (doctorRes && !doctorRes.ok && doctorRes.dir === activeItem.path))
@@ -346,15 +299,16 @@ export const EnginePage: React.FC = () => {
   };
 
   const handleDeleteVersion = async (v: EngineVersionInfo) => {
-    if (
-      !window.confirm(
-        zh
-          ? `确定永久删除旧版引擎目录 ${v.name} 吗？\n${v.path}`
-          : `Permanently delete engine directory ${v.name}?\n${v.path}`
-      )
-    ) {
-      return;
-    }
+    const ok = await confirm({
+      title: zh ? "永久删除旧版引擎目录" : "Delete Engine Directory",
+      message: zh
+        ? `确定永久删除引擎版本「${v.name}」吗？此操作无法撤销。`
+        : `Permanently delete engine version "${v.name}"? This cannot be undone.`,
+      detail: v.path,
+      confirmText: zh ? "永久删除" : "Delete Permanently",
+      danger: true,
+    });
+    if (!ok) return;
     try {
       await invokeCmd("delete_engine_ver", { path: v.path });
       toast(zh ? `已删除 ${v.name}` : `Deleted ${v.name}`);
@@ -389,7 +343,7 @@ export const EnginePage: React.FC = () => {
     try {
       const res = await invokeCmd<{
         discovered: { cwd: string; config: string; engine_dir: string; models_dir: string };
-      }>("engine_discover");
+      }>("engine_discover", { deep: true });
       const d = res?.discovered;
       if (d && (d.config || d.engine_dir)) {
         await patchSettings({
@@ -399,7 +353,7 @@ export const EnginePage: React.FC = () => {
           models_dir: d.models_dir || settings.models_dir,
         });
         toast(zh ? "已自动探测并填入引擎路径" : "Engine paths auto-discovered");
-        const { ver } = await loadAll();
+        const { ver } = await loadAll(true);
         checkEngineUpdate(false, ver || undefined).catch(() => {});
       } else {
         toast(zh ? "未在常见目录找到 Basalt 引擎" : "No Basalt engine found in standard locations");
@@ -416,7 +370,7 @@ export const EnginePage: React.FC = () => {
       models_dir: modelsDirInput.trim(),
     });
     toast(zh ? "引擎路径已保存" : "Engine paths saved");
-    const { ver } = await loadAll();
+    const { ver } = await loadAll(false);
     checkEngineUpdate(false, ver || undefined).catch(() => {});
   };
 
@@ -439,37 +393,18 @@ export const EnginePage: React.FC = () => {
     if (picked) setter(picked);
   };
 
-  const runPlanner = async (path = planModel, ctx = planCtx, kv = planKv) => {
-    if (!path) return;
-    try {
-      const r = await invokeCmd<MemoryPlan>("engine_plan_memory", {
-        modelPath: path,
-        ctx,
-        kvType: kv,
-      });
-      setPlanRes(r);
-    } catch (e) {
-      toast(String(e));
-    }
-  };
-
-  useEffect(() => {
-    if (planModel) runPlanner(planModel, planCtx, planKv);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [planModel, planCtx, planKv]);
-
   const updateModelField = (idx: number, key: string, val: unknown) => {
     if (!cfgObj) return;
     const models = Array.isArray(cfgObj.models) ? [...(cfgObj.models as Record<string, unknown>[])] : [];
     models[idx] = { ...models[idx], [key]: val };
-    setCfgObj({ ...cfgObj, models });
+    setEngineCfgObj({ ...cfgObj, models }, true);
   };
 
   const removeModelEntry = (idx: number) => {
     if (!cfgObj) return;
     const models = Array.isArray(cfgObj.models) ? [...(cfgObj.models as Record<string, unknown>[])] : [];
     models.splice(idx, 1);
-    setCfgObj({ ...cfgObj, models });
+    setEngineCfgObj({ ...cfgObj, models }, true);
   };
 
   const addModelEntry = () => {
@@ -483,7 +418,7 @@ export const EnginePage: React.FC = () => {
       kv: "int8",
       vision: "dynamic",
     });
-    setCfgObj({ ...base, models });
+    setEngineCfgObj({ ...base, models }, true);
   };
 
   const updateSectionField = (section: "server" | "engine", key: string, raw: string) => {
@@ -491,7 +426,7 @@ export const EnginePage: React.FC = () => {
     const cur = (cfgObj[section] as Record<string, unknown>) || {};
     const num = Number(raw);
     const val = raw !== "" && !Number.isNaN(num) && key !== "host" ? num : raw;
-    setCfgObj({ ...cfgObj, [section]: { ...cur, [key]: val } });
+    setEngineCfgObj({ ...cfgObj, [section]: { ...cur, [key]: val } }, true);
   };
 
   const saveConfig = async () => {
@@ -499,6 +434,7 @@ export const EnginePage: React.FC = () => {
     setSaving(true);
     try {
       await invokeCmd("engine_save_config", { path: cfgPath, configVal: cfgObj });
+      setEngineCfgObj(cfgObj, false);
       toast(zh ? "配置已保存并自动备份 .bak（重启引擎后生效）" : "Config saved with .bak backup");
     } catch (e) {
       toast(String(e));
@@ -594,8 +530,12 @@ export const EnginePage: React.FC = () => {
           <div className="kv-row">
             <span className="kv-k">{zh ? "端口监听探测" : "Port Probe"}</span>
             <span className="kv-v mono">
-              {portPid
-                ? `:${portPid.port} → PID ${portPid.pid} (${portPid.name || "process"})`
+              {effectivePortPid
+                ? `:${effectivePortPid.port} → PID ${effectivePortPid.pid} (${effectivePortPid.name || "process"})`
+                : !cacheLoaded
+                ? zh
+                  ? "正在探测端口监听…"
+                  : "Probing port listener…"
                 : zh
                 ? "未检测到外部监听进程"
                 : "No external listener detected"}
@@ -696,7 +636,11 @@ export const EnginePage: React.FC = () => {
       <Card
         title={t("eng.versions")}
         subtitle={
-          zh
+          !cacheLoaded
+            ? zh
+              ? "正在加载本地引擎目录与版本信息…"
+              : "Loading local engine versions…"
+            : zh
             ? `已安装 ${versions.length} 个本地版本 · 上游源：jesdga95/basalt（更新后自动配置 .venv 与 CUDA 13 cuBLAS）`
             : `${versions.length} installed · Upstream: jesdga95/basalt (auto-configures .venv & cuBLAS)`
         }
@@ -718,7 +662,7 @@ export const EnginePage: React.FC = () => {
                 ? "检测引擎更新"
                 : "Check Engine Update"}
             </button>
-            {engineUpdate?.release && (
+            {cacheLoaded && engineUpdate?.release && (
               <button
                 type="button"
                 id="btn-engine-release-notes"
@@ -728,7 +672,7 @@ export const EnginePage: React.FC = () => {
                 {zh ? "查看更新内容" : "What's New"}
               </button>
             )}
-            {verdict === "newer_local" && localLatestHit ? (
+            {cacheLoaded && verdict === "newer_local" && localLatestHit ? (
               localLatestMiss.length > 0 ? (
                 <button
                   type="button"
@@ -756,6 +700,7 @@ export const EnginePage: React.FC = () => {
                 </button>
               )
             ) : (
+              cacheLoaded &&
               engineUpdate?.release &&
               (verdict === "outdated" || versions.length === 0) && (
                 <button
@@ -800,7 +745,9 @@ export const EnginePage: React.FC = () => {
           <div className="row-gap" style={{ gap: 10, flexWrap: "wrap" }}>
             <Chip
               tone={
-                verdict === "up_to_date"
+                !cacheLoaded
+                  ? "gray"
+                  : verdict === "up_to_date"
                   ? "green"
                   : verdict === "newer_local" && localLatestMiss.length > 0
                   ? "orange"
@@ -809,7 +756,11 @@ export const EnginePage: React.FC = () => {
                   : "gray"
               }
             >
-              {verdict === "up_to_date"
+              {!cacheLoaded
+                ? zh
+                  ? "读取中"
+                  : "Loading"
+                : verdict === "up_to_date"
                 ? zh
                   ? "已是最新"
                   : "Up to Date"
@@ -830,7 +781,11 @@ export const EnginePage: React.FC = () => {
                 : "Unavailable"}
             </Chip>
             <span style={{ fontSize: 13, fontWeight: 600, color: "var(--text-primary)" }}>
-              {verdict === "newer_local" && localLatestMiss.length > 0
+              {!cacheLoaded
+                ? zh
+                  ? "正在同步本地引擎版本与上游状态…"
+                  : "Syncing local engine versions and upstream status…"
+                : verdict === "newer_local" && localLatestMiss.length > 0
                 ? zh
                   ? `本机已下载最新版 ${latestTag}（当前仍在使用 ${activeVer || "–"}），但缺少 ${localLatestMiss.join("、")}，需先一键修复环境后再切换启动`
                   : `${latestTag} is already downloaded locally, but missing ${localLatestMiss.join(", ")} — click Repair to fix automatically`
@@ -962,7 +917,11 @@ export const EnginePage: React.FC = () => {
           </div>
         )}
 
-        {versions.length === 0 ? (
+        {!cacheLoaded ? (
+          <div className="empty-state">
+            {zh ? "正在读取本地引擎目录…" : "Scanning local engine directories…"}
+          </div>
+        ) : versions.length === 0 ? (
           <div className="empty-state">
             {zh
               ? "未发现本地 basalt-v* 引擎目录。点击右上角「自动探测」或「查看更新并升级」安装最新引擎。"
@@ -1039,10 +998,10 @@ export const EnginePage: React.FC = () => {
       {/* 3. basalt_config.json Editor */}
       <Card
         title={t("eng.config")}
-        subtitle={cfgPath || cfgErr || "Not configured"}
+        subtitle={!cacheLoaded ? (zh ? "正在读取配置…" : "Loading config…") : cfgPath || cfgErr || "Not configured"}
         right={
           <div className="row-gap">
-            <button type="button" className="btn btn-sm btn-secondary" onClick={addModelEntry}>
+            <button type="button" className="btn btn-sm btn-secondary" disabled={!cacheLoaded} onClick={addModelEntry}>
               + {t("common.add")}
             </button>
             <button
@@ -1056,7 +1015,11 @@ export const EnginePage: React.FC = () => {
           </div>
         }
       >
-        {!cfgObj ? (
+        {!cacheLoaded ? (
+          <div className="empty-state">
+            {zh ? "正在读取 basalt_config.json…" : "Loading basalt_config.json…"}
+          </div>
+        ) : !cfgObj ? (
           <div className="empty-state">{cfgErr || "basalt_config.json not found"}</div>
         ) : (
           <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
@@ -1208,99 +1171,42 @@ export const EnginePage: React.FC = () => {
         )}
       </Card>
 
-      {/* 4. Memory Planner + Environment Diagnostics & basalt doctor */}
-      <div className="grid-2">
-        <Card title={t("eng.planner")}>
-          {localModels.length === 0 ? (
-            <div className="empty-state">
-              {zh ? "扫描到 .basalt 文件后可进行显存/内存分层估算" : "Add a .basalt file to run memory planning"}
-            </div>
-          ) : (
-            <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-              <div>
-                <label className="field-label">{zh ? "权重文件" : "Model File"}</label>
-                <select className="select mono" value={planModel} onChange={(e) => setPlanModel(e.target.value)}>
-                  {localModels.map((f) => (
-                    <option key={f.path} value={f.path}>
-                      {f.name} ({fmtGiB(f.size)})
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <div className="grid-2">
-                <div>
-                  <label className="field-label">Context</label>
-                  <select className="select" value={planCtx} onChange={(e) => setPlanCtx(Number(e.target.value))}>
-                    <option value={32768}>32K</option>
-                    <option value={65536}>64K</option>
-                    <option value={131072}>128K</option>
-                    <option value={262144}>256K</option>
-                  </select>
-                </div>
-                <div>
-                  <label className="field-label">KV Quant</label>
-                  <Segmented
-                    small
-                    value={planKv as "nvfp4" | "int8" | "fp16"}
-                    onChange={(v) => setPlanKv(v)}
-                    options={[
-                      { key: "nvfp4", label: "nvfp4" },
-                      { key: "int8", label: "int8" },
-                      { key: "fp16", label: "fp16" },
-                    ]}
-                  />
-                </div>
-              </div>
-
-              {planRes?.ok && (
-                <div className="kv-list" style={{ marginTop: 4 }}>
-                  <div className="kv-row">
-                    <span className="kv-k">Fixed + KV</span>
-                    <span className="kv-v tabular">
-                      {planRes.fixed_gib} GiB + {planRes.kv_gib} GiB
-                    </span>
-                  </div>
-                  <div className="kv-row">
-                    <span className="kv-k">Experts (VRAM / RAM / Disk)</span>
-                    <span className="kv-v tabular">
-                      {planRes.exp_vram_gib} / {planRes.exp_ram_gib} / {planRes.exp_disk_gib} GiB
-                    </span>
-                  </div>
-                  <SegBar
-                    height={9}
-                    segments={[
-                      { frac: (planRes.exp_vram_gib || 0) / Math.max(planRes.experts_gib || 1, 0.1), color: "#10B981" },
-                      { frac: (planRes.exp_ram_gib || 0) / Math.max(planRes.experts_gib || 1, 0.1), color: "#E88B14" },
-                      { frac: (planRes.exp_disk_gib || 0) / Math.max(planRes.experts_gib || 1, 0.1), color: "#8B5CF6" },
-                    ]}
-                  />
-                </div>
-              )}
-            </div>
-          )}
-        </Card>
-
-        <Card
-          title={t("eng.envCheck")}
-          right={
-            <button
-              type="button"
-              id="btn-run-doctor"
-              className="btn btn-sm btn-secondary"
-              disabled={doctorBusy}
-              onClick={() => handleRunDoctor()}
-            >
-              {doctorBusy
-                ? zh
-                  ? "自检中…"
-                  : "Running…"
-                : zh
-                ? "运行自检 (basalt doctor)"
-                : "Run basalt doctor"}
-            </button>
-          }
-        >
-          <div className="kv-list">
+      {/* 4. Environment Diagnostics & basalt doctor */}
+      <Card
+        title={t("eng.envCheck")}
+        subtitle={
+          zh
+            ? "实时校验 GPU 驱动、引擎二进制、Python .venv、CUDA 13 cuBLAS、配置文件与端口状态"
+            : "Checks GPU driver, engine binary, Python .venv, CUDA 13 cuBLAS, config file, and port"
+        }
+        right={
+          <button
+            type="button"
+            id="btn-run-doctor"
+            className="btn btn-sm btn-secondary"
+            disabled={doctorBusy}
+            onClick={() => handleRunDoctor()}
+          >
+            {doctorBusy
+              ? zh
+                ? "自检中…"
+                : "Running…"
+              : zh
+              ? "运行自检 (basalt doctor)"
+              : "Run basalt doctor"}
+          </button>
+        }
+      >
+        {!cacheLoaded ? (
+          <div className="empty-state">{zh ? "正在检查本机运行环境…" : "Checking runtime environment…"}</div>
+        ) : (
+          <div
+            style={{
+              display: "grid",
+              gridTemplateColumns: "repeat(auto-fit, minmax(360px, 1fr))",
+              gap: "8px 28px",
+            }}
+          >
             {checks.map((c) => (
               <div key={c.id} className="kv-row">
                 <span className="kv-k" style={{ display: "flex", alignItems: "center", gap: 8 }}>
@@ -1315,24 +1221,24 @@ export const EnginePage: React.FC = () => {
               </div>
             ))}
           </div>
+        )}
 
-          {doctorRes && (
-            <div style={{ marginTop: 14, paddingTop: 12, borderTop: "1px solid var(--border-hairline)" }}>
-              <div className="row-between" style={{ marginBottom: 6 }}>
-                <span style={{ fontSize: 12.5, fontWeight: 650, color: "var(--text-secondary)" }}>
-                  basalt doctor
-                </span>
-                <Chip tone={doctorRes.ok ? "green" : "red"}>
-                  {doctorRes.ok ? (zh ? "通过" : "Passed") : `Exit ${doctorRes.code}`}
-                </Chip>
-              </div>
-              <pre className="code-block" style={{ maxHeight: 190, overflowY: "auto" }}>
-                {doctorRes.output || "–"}
-              </pre>
+        {doctorRes && (
+          <div style={{ marginTop: 14, paddingTop: 12, borderTop: "1px solid var(--border-hairline)" }}>
+            <div className="row-between" style={{ marginBottom: 6 }}>
+              <span style={{ fontSize: 12.5, fontWeight: 650, color: "var(--text-secondary)" }}>
+                basalt doctor
+              </span>
+              <Chip tone={doctorRes.ok ? "green" : "red"}>
+                {doctorRes.ok ? (zh ? "通过" : "Passed") : `Exit ${doctorRes.code}`}
+              </Chip>
             </div>
-          )}
-        </Card>
-      </div>
+            <pre className="code-block" style={{ maxHeight: 190, overflowY: "auto" }}>
+              {doctorRes.output || "–"}
+            </pre>
+          </div>
+        )}
+      </Card>
 
       {/* Engine Update Preview, Formatted Release Notes & Auto-Repair Installer Modal */}
       {releaseModalOpen && engineUpdate?.release && (
@@ -1478,6 +1384,7 @@ export const EnginePage: React.FC = () => {
                 </div>
                 <MeterBar
                   frac={engineDownload.state === "repairing" ? 0.82 : dlFrac}
+                  active={dlActive}
                   color="var(--accent)"
                   height={8}
                 />

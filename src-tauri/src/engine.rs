@@ -824,11 +824,19 @@ fn discover_in_roots(
     }
 }
 
-pub fn auto_discover_engine() -> DiscoveredEngine {
+pub fn auto_discover_engine_with_opts(include_process_scan: bool) -> DiscoveredEngine {
     let roots = discover_roots();
-    let (running_eng, running_cfg) = discover_from_running_process();
+    let (running_eng, running_cfg) = if include_process_scan {
+        discover_from_running_process()
+    } else {
+        (None, None)
+    };
     let path_engines = discover_from_path_env();
     discover_in_roots(&roots, running_eng, running_cfg, &path_engines)
+}
+
+pub fn auto_discover_engine() -> DiscoveredEngine {
+    auto_discover_engine_with_opts(true)
 }
 
 /// Fills only empty engine/config/models fields on cold startup without ever overwriting user values.
@@ -966,7 +974,10 @@ pub fn check_cublas(engine_root: &Path) -> bool {
     }
 }
 
-pub fn scan_engine_versions(settings: &Settings) -> Vec<EngineVersionInfo> {
+pub fn scan_engine_versions_with_opts(
+    settings: &Settings,
+    include_process_scan: bool,
+) -> Vec<EngineVersionInfo> {
     let mut dirs_to_check = Vec::new();
     let mut base_parents = discover_roots();
     if !settings.engine_cwd.trim().is_empty() {
@@ -986,11 +997,13 @@ pub fn scan_engine_versions(settings: &Settings) -> Vec<EngineVersionInfo> {
             }
         }
     }
-    let (running_eng, _) = discover_from_running_process();
-    if let Some(re) = running_eng {
-        dirs_to_check.push(re.clone());
-        if let Some(p) = re.parent() {
-            base_parents.push(p.to_path_buf());
+    if include_process_scan {
+        let (running_eng, _) = discover_from_running_process();
+        if let Some(re) = running_eng {
+            dirs_to_check.push(re.clone());
+            if let Some(p) = re.parent() {
+                base_parents.push(p.to_path_buf());
+            }
         }
     }
     for pe in discover_from_path_env() {
@@ -1035,6 +1048,10 @@ pub fn scan_engine_versions(settings: &Settings) -> Vec<EngineVersionInfo> {
     out
 }
 
+pub fn scan_engine_versions(settings: &Settings) -> Vec<EngineVersionInfo> {
+    scan_engine_versions_with_opts(settings, true)
+}
+
 pub fn resolve_engine_argv(settings: &Settings) -> Result<(Vec<String>, Option<PathBuf>), String> {
     if !settings.engine_cmd.trim().is_empty() {
         let parts = split_cmdline(&settings.engine_cmd);
@@ -1046,7 +1063,12 @@ pub fn resolve_engine_argv(settings: &Settings) -> Result<(Vec<String>, Option<P
         return Ok((parts, cwd));
     }
 
-    let disc = auto_discover_engine();
+    let need_disc = settings.engine_dir.trim().is_empty() || settings.engine_config.trim().is_empty();
+    let disc = if need_disc {
+        auto_discover_engine()
+    } else {
+        DiscoveredEngine::default()
+    };
     let eng_dir = if !settings.engine_dir.trim().is_empty() {
         settings.engine_dir.clone()
     } else {
@@ -1191,7 +1213,13 @@ pub struct LocalModelFile {
 }
 
 pub fn scan_local_models(settings: &Settings) -> Vec<LocalModelFile> {
-    let disc = auto_discover_engine();
+    let need_disc =
+        settings.engine_config.trim().is_empty() || settings.models_dir.trim().is_empty();
+    let disc = if need_disc {
+        auto_discover_engine_with_opts(false)
+    } else {
+        DiscoveredEngine::default()
+    };
     let cfg_path = if !settings.engine_config.trim().is_empty() {
         PathBuf::from(&settings.engine_config)
     } else if !disc.config.is_empty() {
@@ -1507,7 +1535,13 @@ fn is_basalt_engine_pid(pid: u32, name: &str) -> bool {
 
 pub fn check_environment(settings: &Settings, hw: Option<&HardwareData>) -> Vec<Value> {
     let mut items = Vec::new();
-    let disc = auto_discover_engine();
+    let need_disc =
+        settings.engine_dir.trim().is_empty() || settings.engine_config.trim().is_empty();
+    let disc = if need_disc {
+        auto_discover_engine_with_opts(false)
+    } else {
+        DiscoveredEngine::default()
+    };
     let eng_dir = if !settings.engine_dir.trim().is_empty() {
         PathBuf::from(&settings.engine_dir)
     } else if !disc.engine_dir.is_empty() {

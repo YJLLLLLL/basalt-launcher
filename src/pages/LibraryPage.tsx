@@ -169,26 +169,49 @@ function shortGpuLabel(raw: string): string {
 }
 
 export const LibraryPage: React.FC = () => {
-  const { hw, downloads, settings, patchSettings, navigate, toast, removeDownloadEntry, t } = useApp();
+  const {
+    hw,
+    downloads,
+    settings,
+    hubCache,
+    patchHubCache,
+    patchSettings,
+    navigate,
+    toast,
+    removeDownloadEntry,
+    t,
+  } = useApp();
   const zh = settings.lang === "zh";
 
-  const [query, setQuery] = useState("basalt");
-  const [limit, setLimit] = useState(30);
-  const [repos, setRepos] = useState<HubRepo[]>([]);
+  const [query, setQuery] = useState(hubCache.query || "basalt");
+  const [limit, setLimit] = useState(hubCache.limit || 30);
+  const [repos, setRepos] = useState<HubRepo[]>(() =>
+    hubCache.repos.map((r) => ({ ...r, tags: r.tags || [] }))
+  );
   const [loading, setLoading] = useState(false);
   const [activeFilter, setActiveFilter] = useState<FilterKey>("all");
   const [sortBy, setSortBy] = useState<SortKey>("downloads");
 
-  const [selectedRepo, setSelectedRepo] = useState<string>("");
-  const [files, setFiles] = useState<HubFile[]>([]);
+  const [selectedRepo, setSelectedRepo] = useState<string>(hubCache.selectedRepo || "");
+  const [files, setFiles] = useState<HubFile[]>(() =>
+    hubCache.files.map((f) => ({
+      name: f.name,
+      size: f.size,
+      url: f.url || "",
+      source_key: f.source_key || "",
+      source_label: f.source_label || "",
+    }))
+  );
   const [filesLoading, setFilesLoading] = useState(false);
 
-  const [probes, setProbes] = useState<SourceProbe[]>([]);
+  const [probes, setProbes] = useState<SourceProbe[]>(() =>
+    hubCache.probes.map((p) => ({ ...p, ms: p.ms ?? 0 }))
+  );
   const [probing, setProbing] = useState(false);
   const [routeMenuOpen, setRouteMenuOpen] = useState(false);
   const [queueOpen, setQueueOpen] = useState(true);
 
-  const [storage, setStorage] = useState<HubStorageInfo | null>(null);
+  const [storage, setStorage] = useState<HubStorageInfo | null>(hubCache.storage);
   const [pausingIds, setPausingIds] = useState<Record<string, boolean>>({});
   const [deletingNames, setDeletingNames] = useState<Record<string, boolean>>({});
 
@@ -225,11 +248,12 @@ export const LibraryPage: React.FC = () => {
       const info = await invokeCmd<HubStorageInfo>("hub_storage_info");
       if (info && typeof info.models_dir === "string") {
         setStorage(info);
+        patchHubCache({ storage: info });
       }
     } catch {
       // ignore
     }
-  }, []);
+  }, [patchHubCache]);
 
   const selectRepo = useCallback(
     async (repo: HubRepo | string, sourceOverride?: string) => {
@@ -237,6 +261,7 @@ export const LibraryPage: React.FC = () => {
       const repoSource = sourceOverride ?? (typeof repo === "string" ? "" : repo.source);
       const reqId = ++selectReqId.current;
       setSelectedRepo(repoId);
+      patchHubCache({ selectedRepo: repoId });
       setFilesLoading(true);
       try {
         const res = await invokeCmd<HubFile[]>("list_hub_repo_files", {
@@ -244,12 +269,15 @@ export const LibraryPage: React.FC = () => {
           repoSource: repoSource || undefined,
         });
         if (reqId === selectReqId.current) {
-          setFiles(Array.isArray(res) ? res : []);
+          const list = Array.isArray(res) ? res : [];
+          setFiles(list);
+          patchHubCache({ selectedRepo: repoId, files: list });
         }
       } catch (e) {
         if (reqId === selectReqId.current) {
           toast(String(e));
           setFiles([]);
+          patchHubCache({ selectedRepo: repoId, files: [] });
         }
       } finally {
         if (reqId === selectReqId.current) {
@@ -257,7 +285,7 @@ export const LibraryPage: React.FC = () => {
         }
       }
     },
-    [toast]
+    [patchHubCache, toast]
   );
 
   const doSearch = useCallback(
@@ -268,6 +296,7 @@ export const LibraryPage: React.FC = () => {
         const res = await invokeCmd<HubRepo[]>("search_hub_models", { query: q, limit: lim });
         const list = Array.isArray(res) ? res : [];
         setRepos(list);
+        patchHubCache({ loaded: true, query: q, limit: lim, repos: list });
         if (list.length > 0) {
           const keepExisting = list.find((r) => r.id === selectedRepo);
           const pick = keepExisting || list[0];
@@ -277,6 +306,7 @@ export const LibraryPage: React.FC = () => {
         } else {
           setSelectedRepo("");
           setFiles([]);
+          patchHubCache({ selectedRepo: "", files: [] });
         }
       } catch (e) {
         toast(String(e));
@@ -284,12 +314,14 @@ export const LibraryPage: React.FC = () => {
         setLoading(false);
       }
     },
-    [limit, query, selectRepo, selectedRepo, toast]
+    [limit, patchHubCache, query, selectRepo, selectedRepo, toast]
   );
 
   useEffect(() => {
     refreshStorage();
-    doSearch("basalt", 30, false);
+    if (!hubCache.loaded || hubCache.repos.length === 0) {
+      doSearch(hubCache.query || "basalt", hubCache.limit || 30, false);
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -957,6 +989,7 @@ export const LibraryPage: React.FC = () => {
 
                   <MeterBar
                     frac={frac}
+                    active={dl.state === "downloading"}
                     color={
                       dl.state === "done"
                         ? "var(--green-bright)"

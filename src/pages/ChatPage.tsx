@@ -1,37 +1,51 @@
 import React, { useEffect, useRef, useState } from "react";
+import { Icon } from "../components/Icons";
+import { MarkdownView } from "../components/MarkdownView";
 import { Card, Chip, Switch } from "../components/Ui";
-import { fmtNum, modelDisplay } from "../lib/format";
+import { modelDisplay } from "../lib/format";
 import { useApp } from "../lib/store";
-import { invokeCmd, listenEvent } from "../lib/tauri";
 
-interface ChatMsg {
-  id: string;
-  role: "user" | "assistant";
-  content: string;
-  reasoning?: string;
-  imageUrl?: string;
-  meta?: string;
-}
+const STARTERS_ZH = [
+  "介绍一下 Basalt 的 MoE 专家显存 / 内存 / 固态盘分层机制",
+  "用 Python 写一段调用本地 OpenAI 兼容接口的流式请求脚本",
+  "对比 int8 和 nvfp4 KV Cache 在长上下文场景下的显存与速度表现",
+  "帮我检查如何配置 basalt_config.json 以提升多槽位并发吞吐",
+];
 
-const SALTY_SYSTEM =
-  "You are Salty, the assistant built into Basalt Launcher. Basalt is a high-performance MoE LLM inference engine. Be concise, precise, and helpful when explaining configuration, performance, and troubleshooting.";
+const STARTERS_EN = [
+  "Explain how Basalt tiers MoE experts across VRAM, RAM, and NVMe SSD",
+  "Write a short Python streaming script for the local OpenAI-compatible API",
+  "Compare int8 vs nvfp4 KV cache quantization for 128K context windows",
+  "Suggest basalt_config.json tuning tips for multi-slot concurrent throughput",
+];
 
 export const ChatPage: React.FC = () => {
-  const { connected, snapshot, props, settings, toast, t } = useApp();
-  const [messages, setMessages] = useState<ChatMsg[]>([]);
+  const {
+    connected,
+    snapshot,
+    props,
+    settings,
+    chatMessages,
+    chatBusyReqId,
+    chatSend,
+    chatStop,
+    chatClear,
+    toast,
+    t,
+  } = useApp();
+
+  const zh = settings.lang === "zh";
   const [input, setInput] = useState("");
   const [imageUrl, setImageUrl] = useState<string | null>(null);
-  const [busyReqId, setBusyReqId] = useState<string | null>(null);
   const [saltyMode, setSaltyMode] = useState(false);
   const [thinking, setThinking] = useState(true);
   const [temperature, setTemperature] = useState("0.7");
   const [topP, setTopP] = useState("0.95");
   const [maxTokens, setMaxTokens] = useState("2048");
   const [showParams, setShowParams] = useState(false);
+  const [copiedId, setCopiedId] = useState<string | null>(null);
 
   const listRef = useRef<HTMLDivElement>(null);
-  const activeReqRef = useRef<string | null>(null);
-  const startAtRef = useRef<number>(0);
 
   const loadedModel =
     (snapshot?.models || []).find((m) => m.status?.value === "loaded")?.id ||
@@ -48,136 +62,27 @@ export const ChatPage: React.FC = () => {
   }, [props]);
 
   useEffect(() => {
-    let unsub: (() => void) | null = null;
-    listenEvent<{ id: string; data?: any; error?: string; done?: boolean; aborted?: boolean }>(
-      "chat-chunk",
-      (ev) => {
-        if (ev.id !== activeReqRef.current) return;
-        if (ev.error) {
-          setMessages((prev) =>
-            prev.map((m) => (m.id === ev.id ? { ...m, content: m.content + `\n[Error] ${ev.error}` } : m))
-          );
-        }
-        if (ev.data) {
-          const choice = ev.data.choices?.[0];
-          const delta = choice?.delta || {};
-          const textPiece = typeof delta.content === "string" ? delta.content : "";
-          const reasonPiece =
-            typeof delta.reasoning_content === "string"
-              ? delta.reasoning_content
-              : typeof delta.reasoning === "string"
-              ? delta.reasoning
-              : "";
-          const timings = ev.data.timings;
-          const usage = ev.data.usage;
-
-          if (textPiece || reasonPiece || timings || usage) {
-            setMessages((prev) =>
-              prev.map((m) => {
-                if (m.id !== ev.id) return m;
-                let meta = m.meta;
-                if (timings?.predicted_per_second) {
-                  meta = `${fmtNum(timings.predicted_per_second, 1)} tok/s · ${timings.predicted_n || usage?.completion_tokens || 0} tok`;
-                } else if (usage?.completion_tokens) {
-                  const dt = Math.max(0.05, (Date.now() - startAtRef.current) / 1000);
-                  meta = `${fmtNum(usage.completion_tokens / dt, 1)} tok/s · ${usage.completion_tokens} tok`;
-                }
-                return {
-                  ...m,
-                  content: m.content + textPiece,
-                  reasoning: (m.reasoning || "") + reasonPiece,
-                  meta,
-                };
-              })
-            );
-          }
-        }
-        if (ev.done) {
-          activeReqRef.current = null;
-          setBusyReqId(null);
-        }
-      }
-    ).then((u) => {
-      unsub = u;
-    });
-    return () => {
-      if (unsub) unsub();
-    };
-  }, []);
-
-  useEffect(() => {
     if (listRef.current) {
       listRef.current.scrollTop = listRef.current.scrollHeight;
     }
-  }, [messages]);
+  }, [chatMessages]);
 
-  const send = async () => {
-    const txt = input.trim();
-    if ((!txt && !imageUrl) || busyReqId) return;
-    if (!connected || !loadedModel) {
-      toast(settings.lang === "zh" ? "引擎未连接或未加载模型" : "Engine offline or no model loaded");
-      return;
-    }
-
-    const userMsg: ChatMsg = {
-      id: `u-${Date.now()}`,
-      role: "user",
-      content: txt,
-      imageUrl: imageUrl || undefined,
-    };
-    const reqId = `a-${Date.now()}`;
-    const asstMsg: ChatMsg = { id: reqId, role: "assistant", content: "", reasoning: "" };
-
-    const history = [...messages, userMsg];
-    setMessages([...history, asstMsg]);
-    setInput("");
-    setImageUrl(null);
-    setBusyReqId(reqId);
-    activeReqRef.current = reqId;
-    startAtRef.current = Date.now();
-
-    const apiMessages: Array<Record<string, unknown>> = [];
-    if (saltyMode) {
-      apiMessages.push({ role: "system", content: SALTY_SYSTEM });
-    }
-    for (const m of history) {
-      if (m.imageUrl) {
-        apiMessages.push({
-          role: m.role,
-          content: [
-            { type: "text", text: m.content || "Describe this image." },
-            { type: "image_url", image_url: { url: m.imageUrl } },
-          ],
-        });
-      } else {
-        apiMessages.push({ role: m.role, content: m.content });
-      }
-    }
-
-    const body: Record<string, unknown> = {
+  const sendText = async (overrideText?: string) => {
+    const txt = (overrideText ?? input).trim();
+    if ((!txt && !imageUrl) || chatBusyReqId) return;
+    if (!overrideText) setInput("");
+    const img = overrideText ? null : imageUrl;
+    if (!overrideText) setImageUrl(null);
+    await chatSend({
+      text: txt,
+      imageUrl: img,
       model: loadedModel,
-      messages: apiMessages,
-      stream: true,
+      saltyMode,
+      thinking,
       temperature: Number(temperature) || 0.7,
-      top_p: Number(topP) || 0.95,
-      max_tokens: Number(maxTokens) || 2048,
-      chat_template_kwargs: { enable_thinking: thinking },
-    };
-
-    try {
-      await invokeCmd("chat_stream_start", { requestId: reqId, body });
-    } catch (e) {
-      activeReqRef.current = null;
-      setBusyReqId(null);
-      toast(String(e));
-    }
-  };
-
-  const stop = async () => {
-    if (!busyReqId) return;
-    await invokeCmd("chat_stream_abort", { requestId: busyReqId }).catch(() => {});
-    activeReqRef.current = null;
-    setBusyReqId(null);
+      topP: Number(topP) || 0.95,
+      maxTokens: Number(maxTokens) || 2048,
+    });
   };
 
   const onPickImage = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -191,6 +96,20 @@ export const ChatPage: React.FC = () => {
     e.target.value = "";
   };
 
+  const copyReply = (id: string, text: string) => {
+    if (!text) return;
+    navigator.clipboard
+      ?.writeText(text)
+      .then(() => {
+        setCopiedId(id);
+        toast(t("common.copied"));
+        window.setTimeout(() => setCopiedId((cur) => (cur === id ? null : cur)), 1800);
+      })
+      .catch(() => {});
+  };
+
+  const starters = zh ? STARTERS_ZH : STARTERS_EN;
+
   return (
     <div className="chat-layout">
       <Card>
@@ -200,6 +119,16 @@ export const ChatPage: React.FC = () => {
             <Chip tone={loadedModel ? "blue" : "gray"}>
               {loadedModel ? modelDisplay(loadedModel) : t("top.unloaded")}
             </Chip>
+            {chatBusyReqId && (
+              <span className="row-gap" style={{ gap: 6, fontSize: 12, color: "var(--accent-text)", fontWeight: 600 }}>
+                <span className="typing-dots">
+                  <span />
+                  <span />
+                  <span />
+                </span>
+                <span>{zh ? "生成中（切页不断流）" : "Streaming…"}</span>
+              </span>
+            )}
           </div>
           <div className="row-gap" style={{ fontSize: 12.5 }}>
             <label className="row-gap" style={{ gap: 6 }}>
@@ -207,13 +136,18 @@ export const ChatPage: React.FC = () => {
               <Switch checked={saltyMode} onChange={setSaltyMode} />
             </label>
             <label className="row-gap" style={{ gap: 6 }}>
-              <span>{settings.lang === "zh" ? "思考" : "Thinking"}</span>
+              <span>{zh ? "思考" : "Thinking"}</span>
               <Switch checked={thinking} onChange={setThinking} />
             </label>
             <button type="button" className="btn btn-sm btn-secondary" onClick={() => setShowParams((v) => !v)}>
-              {settings.lang === "zh" ? "采样参数" : "Params"}
+              {zh ? "采样参数" : "Params"}
             </button>
-            <button type="button" className="btn btn-sm btn-ghost" onClick={() => setMessages([])}>
+            <button
+              type="button"
+              className="btn btn-sm btn-ghost"
+              disabled={chatMessages.length === 0 && !chatBusyReqId}
+              onClick={chatClear}
+            >
               {t("common.clear")}
             </button>
           </div>
@@ -238,79 +172,144 @@ export const ChatPage: React.FC = () => {
       </Card>
 
       <div className="card chat-messages" ref={listRef}>
-        {messages.length === 0 ? (
-          <div className="empty-state" style={{ margin: "auto" }}>
-            {settings.lang === "zh"
-              ? "直接开始与当前加载的模型对话，支持流式输出与图像附件。"
-              : "Start chatting with the loaded model. Supports streaming responses and vision attachments."}
+        {chatMessages.length === 0 ? (
+          <div className="chat-empty-hero">
+            <div className="chat-empty-badge">
+              <Icon name="chat" size={20} />
+            </div>
+            <div className="chat-empty-title">
+              {loadedModel
+                ? zh
+                  ? `与 ${modelDisplay(loadedModel)} 对话`
+                  : `Chat with ${modelDisplay(loadedModel)}`
+                : zh
+                ? "本地模型交互工作区"
+                : "Local Model Chat"}
+            </div>
+            <div className="chat-empty-sub">
+              {zh
+                ? "支持 Markdown 代码高亮、思考过程折叠、视觉图片输入，以及切换其他页面时后台持续生成不断流。"
+                : "Supports Markdown code rendering, collapsible reasoning, vision images, and persistent streaming across tabs."}
+            </div>
+            <div className="chat-starter-grid">
+              {starters.map((prompt) => (
+                <button
+                  key={prompt}
+                  type="button"
+                  className="chat-starter-chip"
+                  disabled={!connected || !loadedModel || Boolean(chatBusyReqId)}
+                  onClick={() => sendText(prompt)}
+                >
+                  {prompt}
+                </button>
+              ))}
+            </div>
           </div>
         ) : (
-          messages.map((m) => (
-            <div key={m.id} className={`chat-bubble ${m.role}`}>
-              {m.imageUrl && (
-                <img
-                  src={m.imageUrl}
-                  alt="attachment"
-                  style={{ maxWidth: 220, borderRadius: 8, display: "block", marginBottom: 8 }}
-                />
-              )}
-              {m.reasoning && (
-                <details className="chat-reasoning" open={!m.content}>
-                  <summary>{settings.lang === "zh" ? "思考过程" : "Reasoning"}</summary>
-                  <div style={{ marginTop: 6 }}>{m.reasoning}</div>
-                </details>
-              )}
-              <div>{m.content || (busyReqId === m.id ? "…" : "")}</div>
-              {m.meta && <div className="chat-meta">{m.meta}</div>}
-            </div>
-          ))
+          chatMessages.map((m) => {
+            const isStreamingThis = chatBusyReqId === m.id;
+            return (
+              <div key={m.id} className={`chat-bubble ${m.role}`}>
+                {m.imageUrl && (
+                  <img
+                    src={m.imageUrl}
+                    alt="attachment"
+                    style={{ maxWidth: 240, borderRadius: 9, display: "block", marginBottom: 8 }}
+                  />
+                )}
+                {m.reasoning && (
+                  <details className="chat-reasoning" open={!m.content}>
+                    <summary>{zh ? "思考过程" : "Reasoning"}</summary>
+                    <div style={{ marginTop: 6 }}>{m.reasoning}</div>
+                  </details>
+                )}
+                {m.role === "assistant" ? (
+                  <div className="chat-bubble-assistant-body">
+                    {m.content ? (
+                      <MarkdownView text={m.content} />
+                    ) : isStreamingThis ? (
+                      <span className="typing-dots" style={{ color: "var(--accent)" }}>
+                        <span />
+                        <span />
+                        <span />
+                      </span>
+                    ) : null}
+                  </div>
+                ) : (
+                  <div>{m.content}</div>
+                )}
+                {m.role === "assistant" && (m.meta || (m.content && !isStreamingThis)) && (
+                  <div className="chat-bubble-footer">
+                    <span className="chat-meta">{m.meta || (zh ? "已完成" : "Done")}</span>
+                    {m.content && !isStreamingThis && (
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-ghost"
+                        style={{ padding: "2px 8px", height: 24, fontSize: 11.5 }}
+                        onClick={() => copyReply(m.id, m.content)}
+                      >
+                        <Icon name="copy" size={12} />
+                        {copiedId === m.id ? (zh ? "已复制" : "Copied") : t("common.copy")}
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
+            );
+          })
         )}
       </div>
 
-      <Card>
+      <div className="chat-composer-shell">
         {imageUrl && (
-          <div className="row-gap" style={{ marginBottom: 8 }}>
-            <Chip tone="blue">{settings.lang === "zh" ? "已附加图片" : "Image attached"}</Chip>
+          <div className="row-gap" style={{ padding: "0 4px" }}>
+            <Chip tone="blue">{zh ? "已附加图片" : "Image attached"}</Chip>
             <button type="button" className="btn btn-sm btn-ghost" onClick={() => setImageUrl(null)}>
               {t("common.delete")}
             </button>
           </div>
         )}
-        <div className="chat-composer">
-          <label className="btn btn-secondary" style={{ cursor: "pointer" }}>
-            + {settings.lang === "zh" ? "图片" : "Image"}
-            <input type="file" accept="image/*" hidden onChange={onPickImage} />
-          </label>
-          <textarea
-            className="textarea"
-            style={{ minHeight: 42, maxHeight: 150, flex: 1 }}
-            rows={1}
-            value={input}
-            placeholder={t("chat.placeholder")}
-            onChange={(e) => setInput(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter" && !e.shiftKey) {
-                e.preventDefault();
-                send();
-              }
-            }}
-          />
-          {busyReqId ? (
-            <button type="button" className="btn btn-danger" onClick={stop}>
+        <textarea
+          className="chat-composer-input"
+          rows={2}
+          value={input}
+          placeholder={t("chat.placeholder")}
+          onChange={(e) => setInput(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" && !e.shiftKey) {
+              e.preventDefault();
+              sendText();
+            }
+          }}
+        />
+        <div className="chat-composer-bar">
+          <div className="row-gap" style={{ gap: 8 }}>
+            <label className="btn btn-sm btn-secondary" style={{ cursor: "pointer" }}>
+              + {zh ? "图片" : "Image"}
+              <input type="file" accept="image/*" hidden onChange={onPickImage} />
+            </label>
+            <span style={{ fontSize: 11.5, color: "var(--text-tertiary)" }}>
+              {zh ? "Enter 发送 · Shift+Enter 换行" : "Enter to send · Shift+Enter for newline"}
+            </span>
+          </div>
+          {chatBusyReqId ? (
+            <button type="button" className="btn btn-sm btn-danger" onClick={chatStop}>
+              <Icon name="stop" size={12} />
               {t("chat.stop")}
             </button>
           ) : (
             <button
               type="button"
-              className="btn btn-primary"
+              id="btn-chat-send"
+              className="btn btn-sm btn-primary"
               disabled={!connected || !loadedModel || (!input.trim() && !imageUrl)}
-              onClick={send}
+              onClick={() => sendText()}
             >
               {t("chat.send")}
             </button>
           )}
         </div>
-      </Card>
+      </div>
     </div>
   );
 };

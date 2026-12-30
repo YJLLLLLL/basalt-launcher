@@ -162,7 +162,14 @@ export const ToolsPage: React.FC = () => {
       </div>
 
       <div className="grid-2">
-        <Card title={settings.lang === "zh" ? "引擎运行时价格与计数" : "Engine Runtime Pricing & Counters"}>
+        <Card
+          title={settings.lang === "zh" ? "引擎运行时价格与计数" : "Engine Runtime Pricing & Counters"}
+          subtitle={
+            settings.lang === "zh"
+              ? "仅作用于引擎当前内存会话计数（重启后清零），不影响「服务与统计」页的永久省钱账本"
+              : "Applies only to the engine's volatile in-memory session counter — does not affect the persistent Savings ledger"
+          }
+        >
           <div className="grid-3" style={{ marginBottom: 12 }}>
             <div>
               <label className="field-label">Model (optional)</label>

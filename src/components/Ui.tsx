@@ -91,15 +91,19 @@ export const Chip: React.FC<{
   children: React.ReactNode;
 }> = ({ tone = "gray", children }) => <span className={`chip chip-${tone}`}>{children}</span>;
 
-export const MeterBar: React.FC<{ frac: number; color: string; height?: number }> = ({
+export const MeterBar: React.FC<{ frac: number; color: string; height?: number; active?: boolean }> = ({
   frac,
   color,
   height = 7,
+  active = false,
 }) => {
   const pct = Math.max(0, Math.min(100, (Number.isFinite(frac) ? frac : 0) * 100));
   return (
     <div className="meter-track" style={{ height }}>
-      <div className="meter-fill" style={{ width: `${pct}%`, background: color }} />
+      <div
+        className={`meter-fill ${active && pct > 0.5 ? "active" : ""}`}
+        style={{ width: `${pct}%`, background: color }}
+      />
     </div>
   );
 };
@@ -461,3 +465,55 @@ export const CloseModal: React.FC = () => {
     </div>
   );
 };
+
+export const ConfirmModal: React.FC = () => {
+  const { confirmDialog, resolveConfirm, settings, t } = useApp();
+
+  React.useEffect(() => {
+    if (!confirmDialog) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") resolveConfirm(false);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [confirmDialog, resolveConfirm]);
+
+  if (!confirmDialog) return null;
+
+  const zh = settings.lang === "zh";
+  return (
+    <div className="modal-backdrop" onClick={() => resolveConfirm(false)}>
+      <div
+        role="alertdialog"
+        aria-modal="true"
+        aria-label={confirmDialog.title}
+        className="modal-card"
+        style={{ maxWidth: 440 }}
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="modal-title">{confirmDialog.title}</div>
+        <div style={{ color: "var(--text-secondary)", fontSize: 13.5, lineHeight: 1.55 }}>
+          {confirmDialog.message}
+        </div>
+        {confirmDialog.detail && (
+          <div className="code-block" style={{ fontSize: 12, wordBreak: "break-all" }}>
+            {confirmDialog.detail}
+          </div>
+        )}
+        <div className="modal-footer">
+          <button type="button" className="btn btn-secondary" onClick={() => resolveConfirm(false)}>
+            {confirmDialog.cancelText || t("common.cancel")}
+          </button>
+          <button
+            type="button"
+            className={`btn ${confirmDialog.danger ? "btn-danger" : "btn-primary"}`}
+            onClick={() => resolveConfirm(true)}
+          >
+            {confirmDialog.confirmText || (zh ? "确认" : "Confirm")}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+};
+

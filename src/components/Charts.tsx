@@ -64,7 +64,8 @@ export const Sparkline: React.FC<{
   height?: number;
   ymax?: number;
   emptyText?: string;
-}> = ({ data, color, height = 74, ymax, emptyText = "–" }) => {
+  live?: boolean;
+}> = ({ data, color, height = 74, ymax, emptyText = "–", live = false }) => {
   const pts = (data || []).filter((n) => Number.isFinite(n));
   const hasPositive = pts.some((n) => n > 0);
   if (pts.length < 2 || !hasPositive) {
@@ -90,52 +91,78 @@ export const Sparkline: React.FC<{
   }
   const W = 400;
   const H = height;
-  const padY = 6;
+  const padY = 8;
+  const padR = live ? 10 : 0;
+  const plotW = W - padR;
   const maxVal = ymax ?? Math.max(...pts, 1);
   const minVal = 0;
   const span = Math.max(maxVal - minVal, 1e-6);
 
   const coords = pts.map((v, i) => {
-    const x = (i / (pts.length - 1)) * W;
+    const x = (i / (pts.length - 1)) * plotW;
     const y = H - padY - ((Math.max(minVal, Math.min(maxVal, v)) - minVal) / span) * (H - padY * 2);
     return [x, y] as const;
   });
 
+  const last = coords[coords.length - 1];
   const linePath = coords.map(([x, y], i) => `${i === 0 ? "M" : "L"}${x.toFixed(1)},${y.toFixed(1)}`).join(" ");
-  const areaPath = `${linePath} L${W},${H} L0,${H} Z`;
+  const areaPath = `${linePath} L${plotW},${H} L0,${H} Z`;
   const gradId = `sg-${color.replace(/[^a-zA-Z0-9]/g, "")}-${height}`;
+  const beaconLeftPct = last ? (last[0] / W) * 100 : 100;
+  const beaconTopPct = last ? (last[1] / H) * 100 : 50;
 
   return (
-    <svg
-      width="100%"
-      height={height}
-      viewBox={`0 0 ${W} ${H}`}
-      preserveAspectRatio="none"
-      style={{ display: "block", borderRadius: 8, background: "var(--bg-subtle)" }}
-    >
-      <defs>
-        <linearGradient id={gradId} x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0%" stopColor={color} stopOpacity="0.24" />
-          <stop offset="100%" stopColor={color} stopOpacity="0.02" />
-        </linearGradient>
-      </defs>
-      <line x1="0" y1={H * 0.5} x2={W} y2={H * 0.5} stroke="var(--border-hairline)" strokeDasharray="3 4" />
-      <path d={areaPath} fill={`url(#${gradId})`} />
-      <path
-        d={linePath}
-        fill="none"
-        stroke={color}
-        strokeWidth="2.2"
-        strokeLinejoin="round"
-        strokeLinecap="round"
-        vectorEffect="non-scaling-stroke"
-      />
-    </svg>
+    <div style={{ position: "relative", width: "100%", height }}>
+      <svg
+        width="100%"
+        height={height}
+        viewBox={`0 0 ${W} ${H}`}
+        preserveAspectRatio="none"
+        style={{ display: "block", borderRadius: 8, background: "var(--bg-subtle)" }}
+      >
+        <defs>
+          <linearGradient id={gradId} x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stopColor={color} stopOpacity="0.26" />
+            <stop offset="100%" stopColor={color} stopOpacity="0.02" />
+          </linearGradient>
+        </defs>
+        <line x1="0" y1={H * 0.5} x2={W} y2={H * 0.5} stroke="var(--border-hairline)" strokeDasharray="3 4" />
+        <path d={areaPath} fill={`url(#${gradId})`} />
+        <path
+          d={linePath}
+          fill="none"
+          stroke={color}
+          strokeWidth="2.2"
+          strokeLinejoin="round"
+          strokeLinecap="round"
+          vectorEffect="non-scaling-stroke"
+        />
+      </svg>
+      {live && last && (
+        <span
+          className="kpi-dot pulse"
+          style={{
+            position: "absolute",
+            left: `${beaconLeftPct.toFixed(2)}%`,
+            top: `${beaconTopPct.toFixed(2)}%`,
+            width: 8,
+            height: 8,
+            borderRadius: "50%",
+            background: color,
+            color,
+            border: "1.5px solid var(--bg-card)",
+            boxShadow: "0 0 8px rgba(0, 0, 0, 0.14)",
+            transform: "translate(-50%, -50%)",
+            pointerEvents: "none",
+          }}
+        />
+      )}
+    </div>
   );
 };
 
 export const BarChart: React.FC<{
-  items: Array<{ label: string; value: number; display: string }>;
+  items: Array<{ label: string; value: number; display: string; tooltipTitle?: string; tooltipLines?: string[] }>;
   color: string;
   height?: number;
 }> = ({ items, color, height = 128 }) => {
@@ -144,31 +171,39 @@ export const BarChart: React.FC<{
 
   return (
     <div
+      className="bar-chart-grid"
       style={{
-        display: "grid",
         gridTemplateColumns: `repeat(${items.length}, minmax(0, 1fr))`,
-        gap: 10,
-        alignItems: "end",
         height,
-        paddingTop: 20,
       }}
     >
       {items.map((it, i) => {
-        const barH = Math.max(6, Math.round((it.value / maxVal) * (height - 46)));
+        const barH = Math.max(6, Math.round((it.value / maxVal) * (height - 50)));
+        const hasTip = Boolean(it.tooltipLines && it.tooltipLines.length > 0);
         return (
-          <div key={i} style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 5 }}>
+          <div key={i} className="bar-col">
+            {hasTip && (
+              <div className="bar-tooltip" role="tooltip">
+                <div className="bar-tooltip-title">{it.tooltipTitle || it.label}</div>
+                {it.tooltipLines!.map((line, j) => (
+                  <div key={j} className="bar-tooltip-line">
+                    {line}
+                  </div>
+                ))}
+              </div>
+            )}
             <span className="tabular" style={{ fontSize: 11, fontWeight: 650, color: "var(--text-secondary)" }}>
               {it.display}
             </span>
             <div
-              style={{
-                width: "100%",
-                maxWidth: 38,
-                height: barH,
-                borderRadius: "6px 6px 3px 3px",
-                background: color,
-                transition: "height 220ms ease",
-              }}
+              className="bar-pillar"
+              style={
+                {
+                  height: barH,
+                  background: `linear-gradient(180deg, ${color} 0%, color-mix(in srgb, ${color} 72%, #047857) 100%)`,
+                  "--bar-i": i,
+                } as React.CSSProperties
+              }
             />
             <span className="tabular" style={{ fontSize: 11, color: "var(--text-tertiary)", fontWeight: 550 }}>
               {it.label}
@@ -768,9 +803,9 @@ export const ExpertHexMap: React.FC<{
     const hasHot = routed.some(Boolean);
     let lastFrame = 0;
     const tick = (ts: number) => {
-      if (ts - lastFrame >= 75) {
+      if (!document.hidden && ts - lastFrame >= 60) {
         lastFrame = ts;
-        paint(ts * 0.004);
+        paint(ts * 0.0042);
       }
       rafId = window.requestAnimationFrame(tick);
     };

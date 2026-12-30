@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-pub const APP_VERSION: &str = "2.1.2";
+pub const APP_VERSION: &str = "2.1.3";
 pub const LAUNCHER_REPO: &str = "YJLLLLLL/basalt-launcher";
 pub const ENGINE_REPO: &str = "jesdga95/basalt";
 pub const SLOTS_MIN: u32 = 1;
@@ -389,8 +389,21 @@ pub struct DailyEntry {
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(default)]
+pub struct ArchivedTotals {
+    pub in_tok: u64,
+    pub out_tok: u64,
+    pub cache_tok: u64,
+    pub reqs: u64,
+    pub cost_yuan: f64,
+    pub days: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
 pub struct UsageLedger {
     pub days: HashMap<String, DailyEntry>,
+    #[serde(default)]
+    pub archived: ArchivedTotals,
 }
 
 fn val_to_u64(v: &Value) -> Option<u64> {
@@ -403,8 +416,8 @@ fn val_to_f64(v: &Value) -> Option<f64> {
     v.as_f64().filter(|f| f.is_finite())
 }
 
-/// Parses both v2.0.0 (`in_tok`/`out_tok`/`cache_tok`/`cost_yuan`) and legacy v1.3.x
-/// (`tokens`/`money`/`reqs`) `basalt-usage-daily.json` files without dropping history.
+/// Parses v2.1.3+ (`archived` + `days`), v2.0.0 (`in_tok`/`out_tok`/`cache_tok`/`cost_yuan`),
+/// and legacy v1.3.x (`tokens`/`money`/`reqs`) `basalt-usage-daily.json` files without dropping history.
 pub fn parse_usage_ledger(raw: &str) -> UsageLedger {
     let Ok(val) = serde_json::from_str::<Value>(raw) else {
         return UsageLedger::default();
@@ -412,6 +425,21 @@ pub fn parse_usage_ledger(raw: &str) -> UsageLedger {
     let Some(root) = val.as_object() else {
         return UsageLedger::default();
     };
+
+    let archived = root
+        .get("archived")
+        .and_then(|v| v.as_object())
+        .map(|obj| ArchivedTotals {
+            in_tok: obj.get("in_tok").and_then(val_to_u64).unwrap_or(0),
+            out_tok: obj.get("out_tok").and_then(val_to_u64).unwrap_or(0),
+            cache_tok: obj.get("cache_tok").and_then(val_to_u64).unwrap_or(0),
+            reqs: obj.get("reqs").and_then(val_to_u64).unwrap_or(0),
+            cost_yuan: obj.get("cost_yuan").and_then(val_to_f64).unwrap_or(0.0),
+            days: obj.get("days").and_then(val_to_u64).unwrap_or(0),
+        })
+        .unwrap_or_default();
+
+    let has_days_wrapper = root.get("days").and_then(|v| v.as_object()).is_some();
     let days_obj = root
         .get("days")
         .and_then(|v| v.as_object())
@@ -419,6 +447,9 @@ pub fn parse_usage_ledger(raw: &str) -> UsageLedger {
 
     let mut days = HashMap::new();
     for (k, v) in days_obj {
+        if !has_days_wrapper && k == "archived" {
+            continue;
+        }
         let Some(obj) = v.as_object() else {
             continue;
         };
@@ -467,7 +498,7 @@ pub fn parse_usage_ledger(raw: &str) -> UsageLedger {
         );
     }
 
-    UsageLedger { days }
+    UsageLedger { days, archived }
 }
 
 pub fn load_usage_ledger() -> UsageLedger {
@@ -476,6 +507,27 @@ pub fn load_usage_ledger() -> UsageLedger {
         return parse_usage_ledger(&raw);
     }
     UsageLedger::default()
+}
+
+pub fn archive_overflow_days(ledger: &mut UsageLedger, max_days: usize) {
+    if ledger.days.len() <= max_days {
+        return;
+    }
+    let mut keys: Vec<String> = ledger.days.keys().cloned().collect();
+    keys.sort();
+    let drop_n = keys.len().saturating_sub(max_days);
+    for k in keys.into_iter().take(drop_n) {
+        if let Some(old) = ledger.days.remove(&k) {
+            ledger.archived.in_tok = ledger.archived.in_tok.saturating_add(old.in_tok);
+            ledger.archived.out_tok = ledger.archived.out_tok.saturating_add(old.out_tok);
+            ledger.archived.cache_tok = ledger.archived.cache_tok.saturating_add(old.cache_tok);
+            ledger.archived.reqs = ledger.archived.reqs.saturating_add(old.reqs);
+            ledger.archived.cost_yuan += old.cost_yuan;
+            if old.reqs > 0 || old.in_tok > 0 || old.out_tok > 0 {
+                ledger.archived.days = ledger.archived.days.saturating_add(1);
+            }
+        }
+    }
 }
 
 pub fn merge_monitor_requests(requests: &[Value]) -> Value {
@@ -560,15 +612,8 @@ pub fn merge_monitor_requests(requests: &[Value]) -> Value {
     }
 
     if dirty {
-        // Keep only the most recent 60 days so the ledger stays compact (matches v1.3.6)
-        if ledger.days.len() > 60 {
-            let mut keys: Vec<String> = ledger.days.keys().cloned().collect();
-            keys.sort();
-            let drop_n = keys.len().saturating_sub(60);
-            for k in keys.into_iter().take(drop_n) {
-                ledger.days.remove(&k);
-            }
-        }
+        // Keep only the most recent 60 days inline, rolling older days into `archived` so all-time totals never shrink
+        archive_overflow_days(&mut ledger, 60);
         let _ = atomic_write_json(&usage_daily_path(), &ledger);
     }
 
@@ -580,7 +625,9 @@ pub fn build_savings_summary(ledger: &UsageLedger) -> Value {
     let mut series = Vec::with_capacity(7);
     let mut week_cost = 0.0;
     let mut week_reqs = 0u64;
-    let mut week_tokens = 0u64;
+    let mut week_in = 0u64;
+    let mut week_out = 0u64;
+    let mut week_cache = 0u64;
 
     for offset in (0..7).rev() {
         let d = today - Duration::days(offset);
@@ -591,9 +638,12 @@ pub fn build_savings_summary(ledger: &UsageLedger) -> Value {
         let reqs = ent.map(|e| e.reqs).unwrap_or(0);
         let in_t = ent.map(|e| e.in_tok).unwrap_or(0);
         let out_t = ent.map(|e| e.out_tok).unwrap_or(0);
+        let cache_t = ent.map(|e| e.cache_tok).unwrap_or(0);
         week_cost += cost;
-        week_reqs += reqs;
-        week_tokens += in_t + out_t;
+        week_reqs = week_reqs.saturating_add(reqs);
+        week_in = week_in.saturating_add(in_t);
+        week_out = week_out.saturating_add(out_t);
+        week_cache = week_cache.saturating_add(cache_t);
         series.push(json!({
             "date": key,
             "label": label,
@@ -603,6 +653,27 @@ pub fn build_savings_summary(ledger: &UsageLedger) -> Value {
             "out_tok": out_t,
         }));
     }
+
+    let mut total_cost = ledger.archived.cost_yuan;
+    let mut total_reqs = ledger.archived.reqs;
+    let mut total_in = ledger.archived.in_tok;
+    let mut total_out = ledger.archived.out_tok;
+    let mut total_cache = ledger.archived.cache_tok;
+    let mut total_days = ledger.archived.days;
+
+    for ent in ledger.days.values() {
+        total_cost += ent.cost_yuan;
+        total_reqs = total_reqs.saturating_add(ent.reqs);
+        total_in = total_in.saturating_add(ent.in_tok);
+        total_out = total_out.saturating_add(ent.out_tok);
+        total_cache = total_cache.saturating_add(ent.cache_tok);
+        if ent.reqs > 0 || ent.in_tok > 0 || ent.out_tok > 0 {
+            total_days = total_days.saturating_add(1);
+        }
+    }
+
+    let week_tokens = week_in.saturating_add(week_out);
+    let total_tokens = total_in.saturating_add(total_out);
 
     let today_key = today.format("%Y-%m-%d").to_string();
     let today_ent = ledger.days.get(&today_key);
@@ -614,7 +685,17 @@ pub fn build_savings_summary(ledger: &UsageLedger) -> Value {
         "today_cache": today_ent.map(|e| e.cache_tok).unwrap_or(0),
         "week_cost": (week_cost * 1000.0).round() / 1000.0,
         "week_reqs": week_reqs,
+        "week_in": week_in,
+        "week_out": week_out,
+        "week_cache": week_cache,
         "week_tokens": week_tokens,
+        "total_cost": (total_cost * 1000.0).round() / 1000.0,
+        "total_reqs": total_reqs,
+        "total_in": total_in,
+        "total_out": total_out,
+        "total_cache": total_cache,
+        "total_tokens": total_tokens,
+        "total_days": total_days,
         "days": series,
     })
 }
@@ -726,5 +807,56 @@ mod tests {
         assert!((doc.default.cache_hit - 0.02).abs() < 1e-9);
         assert_eq!(doc.models.len(), 1);
     }
+
+    #[test]
+    fn archives_overflow_days_and_builds_all_time_summary() {
+        let today = Local::now().date_naive();
+        let today_key = today.format("%Y-%m-%d").to_string();
+        let two_days_ago = (today - Duration::days(2)).format("%Y-%m-%d").to_string();
+        let old_key = (today - Duration::days(90)).format("%Y-%m-%d").to_string();
+        let older_key = (today - Duration::days(95)).format("%Y-%m-%d").to_string();
+
+        let raw = format!(
+            r#"{{
+                "archived": {{ "in_tok": 50000, "out_tok": 10000, "cache_tok": 5000, "reqs": 3, "cost_yuan": 2.5, "days": 2 }},
+                "days": {{
+                    "{older_key}": {{ "in_tok": 20000, "out_tok": 5000, "cache_tok": 2000, "reqs": 2, "cost_yuan": 1.25 }},
+                    "{old_key}": {{ "in_tok": 30000, "out_tok": 8000, "cache_tok": 3000, "reqs": 4, "cost_yuan": 1.75 }},
+                    "{two_days_ago}": {{ "in_tok": 100000, "out_tok": 20000, "cache_tok": 40000, "reqs": 10, "cost_yuan": 6.0 }},
+                    "{today_key}": {{ "in_tok": 80000, "out_tok": 15000, "cache_tok": 30000, "reqs": 8, "cost_yuan": 4.5 }}
+                }}
+            }}"#
+        );
+
+        let mut ledger = parse_usage_ledger(&raw);
+        assert_eq!(ledger.archived.reqs, 3);
+        assert_eq!(ledger.archived.days, 2);
+
+        // Roll over to max 2 days: older_key + old_key fold into archived without losing cumulative sums
+        archive_overflow_days(&mut ledger, 2);
+        assert_eq!(ledger.days.len(), 2);
+        assert_eq!(ledger.archived.reqs, 3 + 2 + 4);
+        assert_eq!(ledger.archived.days, 2 + 2);
+        assert_eq!(ledger.archived.in_tok, 50000 + 20000 + 30000);
+        assert_eq!(ledger.archived.out_tok, 10000 + 5000 + 8000);
+        assert!((ledger.archived.cost_yuan - 5.5).abs() < 1e-9);
+
+        let sum = build_savings_summary(&ledger);
+        assert_eq!(sum["today_reqs"].as_u64(), Some(8));
+        assert_eq!(sum["today_in"].as_u64(), Some(80000));
+        assert_eq!(sum["today_out"].as_u64(), Some(15000));
+        assert_eq!(sum["week_reqs"].as_u64(), Some(18));
+        assert_eq!(sum["week_in"].as_u64(), Some(180000));
+        assert_eq!(sum["week_out"].as_u64(), Some(35000));
+        assert_eq!(sum["week_cache"].as_u64(), Some(70000));
+        assert_eq!(sum["total_reqs"].as_u64(), Some(27));
+        assert_eq!(sum["total_in"].as_u64(), Some(280000));
+        assert_eq!(sum["total_out"].as_u64(), Some(58000));
+        assert_eq!(sum["total_cache"].as_u64(), Some(80000));
+        assert_eq!(sum["total_tokens"].as_u64(), Some(338000));
+        assert_eq!(sum["total_days"].as_u64(), Some(6));
+        assert!((sum["total_cost"].as_f64().unwrap() - 16.0).abs() < 1e-6);
+    }
 }
+
 

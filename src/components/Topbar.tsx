@@ -1,9 +1,10 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import appIconUrl from "../assets/app-icon.png";
-import { modelDisplay } from "../lib/format";
+import { fmtKt, modelDisplay } from "../lib/format";
 import { useApp } from "../lib/store";
 import { invokeCmd, listenEvent } from "../lib/tauri";
 import { Icon } from "./Icons";
+import { Chip } from "./Ui";
 
 export const Topbar: React.FC = () => {
   const {
@@ -13,10 +14,13 @@ export const Topbar: React.FC = () => {
     connected,
     engineProc,
     snapshot,
+    switchingModelId,
     launcherUpdate,
     engineUpdate,
     t,
     navigate,
+    quickSwitchModel,
+    quickUnloadModel,
     setConnectModalOpen,
     setUpdateModalOpen,
     startEngine,
@@ -24,6 +28,8 @@ export const Topbar: React.FC = () => {
   } = useApp();
 
   const [isMaximized, setIsMaximized] = useState(false);
+  const [switcherOpen, setSwitcherOpen] = useState(false);
+  const switcherRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     let alive = true;
@@ -46,6 +52,24 @@ export const Topbar: React.FC = () => {
       if (unlisten) unlisten();
     };
   }, []);
+
+  useEffect(() => {
+    if (!switcherOpen) return;
+    const onDown = (e: MouseEvent) => {
+      if (switcherRef.current && !switcherRef.current.contains(e.target as Node)) {
+        setSwitcherOpen(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setSwitcherOpen(false);
+    };
+    window.addEventListener("mousedown", onDown);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("mousedown", onDown);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [switcherOpen]);
 
   const handleMinimize = () => {
     invokeCmd("win_minimize").catch(() => {});
@@ -125,6 +149,8 @@ export const Topbar: React.FC = () => {
     launcherUpdate?.state === "outdated" && (launcherPendingReady || settings.skip_version !== launcherLatest);
   const hasEngineUpdate = engineUpdate?.state === "outdated";
   const zh = settings.lang === "zh";
+  const canQuickSwitch = connected && models.length > 0;
+  const dotPulse = dotTone === "on" || dotTone === "warn";
 
   return (
     <header className="topbar" data-tauri-drag-region>
@@ -149,14 +175,120 @@ export const Topbar: React.FC = () => {
 
         <div className="topbar-divider" data-tauri-drag-region />
 
-        <div className="status-banner" title={statusLine} data-tauri-drag-region>
-          <span className={`status-dot ${dotTone}`} data-tauri-drag-region />
-          <span className="status-text" data-tauri-drag-region>
-            {statusLine}
-          </span>
-          <span className="status-url" data-tauri-drag-region>
-            {settings.upstream}
-          </span>
+        <div className="top-switcher-anchor" ref={switcherRef}>
+          <button
+            type="button"
+            id="btn-top-model-switcher"
+            className={`status-banner ${canQuickSwitch ? "clickable" : ""} ${busy || Boolean(loading) ? "busy" : ""} ${
+              switcherOpen ? "open" : ""
+            }`}
+            title={
+              canQuickSwitch
+                ? zh
+                  ? `${statusLine}（点击快速切换模型）`
+                  : `${statusLine} (Click to switch model)`
+                : statusLine
+            }
+            onClick={() => {
+              if (canQuickSwitch) setSwitcherOpen((v) => !v);
+            }}
+            aria-expanded={canQuickSwitch ? switcherOpen : undefined}
+          >
+            <span className={`status-dot ${dotTone} ${dotPulse ? "pulse" : ""}`} />
+            <span className="status-text">{statusLine}</span>
+            <span className="status-url">{settings.upstream}</span>
+            {canQuickSwitch && <span className="status-caret">▾</span>}
+          </button>
+
+          {switcherOpen && canQuickSwitch && (
+            <div className="top-switcher-popover" role="menu" aria-label={zh ? "快速切换模型" : "Quick Model Switcher"}>
+              <div className="top-switcher-head">
+                <span>{zh ? "快速切换模型" : "Quick Model Switcher"}</span>
+                <span className="tabular">{zh ? `${models.length} 个已配置` : `${models.length} configured`}</span>
+              </div>
+              <div className="top-switcher-list">
+                {models.map((m) => {
+                  const isLoaded = m.status?.value === "loaded";
+                  const isBusyThis = switchingModelId === m.id;
+                  const ctxVal = m.context_length || m.meta?.n_ctx;
+                  return (
+                    <div key={m.id} className={`top-switcher-item ${isLoaded ? "active" : ""}`}>
+                      <div style={{ minWidth: 0, flex: 1 }}>
+                        <div className="row-gap" style={{ gap: 6, flexWrap: "nowrap" }}>
+                          <span
+                            style={{
+                              fontSize: 12.5,
+                              fontWeight: 650,
+                              color: "var(--text-primary)",
+                              overflow: "hidden",
+                              textOverflow: "ellipsis",
+                              whiteSpace: "nowrap",
+                            }}
+                            title={m.id}
+                          >
+                            {modelDisplay(m.id)}
+                          </span>
+                          {isLoaded && <Chip tone="green">{zh ? "当前" : "Loaded"}</Chip>}
+                        </div>
+                        {ctxVal && (
+                          <div style={{ fontSize: 11, color: "var(--text-tertiary)", marginTop: 2 }}>
+                            ctx {fmtKt(ctxVal)}
+                          </div>
+                        )}
+                      </div>
+                      {isLoaded ? (
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-secondary"
+                          disabled={Boolean(switchingModelId)}
+                          onClick={async () => {
+                            await quickUnloadModel(m.id);
+                            setSwitcherOpen(false);
+                          }}
+                        >
+                          {isBusyThis ? "…" : zh ? "卸载" : "Unload"}
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-primary"
+                          disabled={Boolean(switchingModelId)}
+                          onClick={async () => {
+                            await quickSwitchModel(m.id);
+                            setSwitcherOpen(false);
+                          }}
+                        >
+                          {isBusyThis ? (zh ? "切换中…" : "Loading…") : zh ? "切换" : "Load"}
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+              <div className="top-switcher-foot">
+                <button
+                  type="button"
+                  className="btn btn-sm btn-ghost"
+                  onClick={() => {
+                    setSwitcherOpen(false);
+                    navigate("models");
+                  }}
+                >
+                  {zh ? "前往模型管理 →" : "Manage Models →"}
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-sm btn-ghost"
+                  onClick={() => {
+                    setSwitcherOpen(false);
+                    setConnectModalOpen(true);
+                  }}
+                >
+                  {zh ? "连接设置" : "Connection"}
+                </button>
+              </div>
+            </div>
+          )}
         </div>
 
         <div className="topbar-drag-spacer" data-tauri-drag-region />

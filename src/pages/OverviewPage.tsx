@@ -279,7 +279,10 @@ export const OverviewPage: React.FC = () => {
         <div className="kpi-card">
           <div className="kpi-head">
             <span className="kpi-label">
-              <span className="kpi-dot" style={{ background: "var(--accent)" }} />
+              <span
+                className={`kpi-dot ${serving && live.state === "generating" ? "pulse" : ""}`}
+                style={{ background: "var(--accent)", color: "var(--accent)" }}
+              />
               {t("ov.decode")}
             </span>
           </div>
@@ -294,7 +297,10 @@ export const OverviewPage: React.FC = () => {
         <div className="kpi-card">
           <div className="kpi-head">
             <span className="kpi-label">
-              <span className="kpi-dot" style={{ background: "var(--teal-bright)" }} />
+              <span
+                className={`kpi-dot ${serving && live.state === "reading" ? "pulse" : ""}`}
+                style={{ background: "var(--teal-bright)", color: "var(--teal-bright)" }}
+              />
               {t("ov.prefill")}
             </span>
           </div>
@@ -329,36 +335,59 @@ export const OverviewPage: React.FC = () => {
           </div>
         </div>
 
-        <div
-          className="kpi-card clickable"
-          role="button"
-          tabIndex={0}
-          onClick={() => navigate("svc")}
-          onKeyDown={(e) => {
-            if (e.key === "Enter" || e.key === " ") {
-              e.preventDefault();
-              navigate("svc");
-            }
-          }}
-        >
-          <div className="kpi-head">
-            <span className="kpi-label">
-              <span className="kpi-dot" style={{ background: "var(--green-bright)" }} />
-              {t("ov.todaySave")}
-            </span>
-            <span className="kpi-action">{zh ? "账单 →" : "Details →"}</span>
-          </div>
-          <div className="kpi-value" style={savings.today_reqs > 0 ? { color: "var(--green-text)" } : undefined}>
-            {savings.today_reqs > 0 ? `¥${fmtNum(savings.today_cost, 2)}` : "–"}
-          </div>
-          <div className="kpi-sub">
-            {savings.today_reqs > 0
-              ? `${t("ov.reqsToday")} ${savings.today_reqs}`
-              : zh
-              ? "今日暂无请求"
-              : "No requests today"}
-          </div>
-        </div>
+        {(() => {
+          const totalCost = savings.total_cost ?? savings.week_cost ?? 0;
+          const totalReqs = savings.total_reqs ?? savings.week_reqs ?? 0;
+          const hasToday = savings.today_reqs > 0;
+          const showAllTimePrimary = !hasToday && totalCost > 0;
+          return (
+            <div
+              className="kpi-card clickable"
+              role="button"
+              tabIndex={0}
+              onClick={() => navigate("svc")}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" || e.key === " ") {
+                  e.preventDefault();
+                  navigate("svc");
+                }
+              }}
+            >
+              <div className="kpi-head">
+                <span className="kpi-label">
+                  <span className="kpi-dot" style={{ background: "var(--green-bright)" }} />
+                  {showAllTimePrimary ? (zh ? "累计节省" : "All-Time Saved") : t("ov.todaySave")}
+                </span>
+                <span className="kpi-action">{zh ? "账单 →" : "Details →"}</span>
+              </div>
+              <div
+                className="kpi-value"
+                style={hasToday || showAllTimePrimary ? { color: "var(--green-text)" } : undefined}
+              >
+                {hasToday
+                  ? `¥${fmtNum(savings.today_cost, 2)}`
+                  : showAllTimePrimary
+                  ? `¥${fmtNum(totalCost, 2)}`
+                  : "–"}
+              </div>
+              <div className="kpi-sub">
+                {hasToday
+                  ? totalCost > savings.today_cost
+                    ? zh
+                      ? `今日 ${savings.today_reqs} 次 · 累计 ¥${fmtNum(totalCost, 2)}`
+                      : `${savings.today_reqs} today · Total ¥${fmtNum(totalCost, 2)}`
+                    : `${t("ov.reqsToday")} ${savings.today_reqs}`
+                  : showAllTimePrimary
+                  ? zh
+                    ? `今日暂无 · 历史累计 ${totalReqs.toLocaleString()} 次`
+                    : `0 today · ${totalReqs.toLocaleString()} all-time`
+                  : zh
+                  ? "今日暂无请求"
+                  : "No requests today"}
+              </div>
+            </div>
+          );
+        })()}
       </div>
 
       {/* 2. MoE Expert Placement — ALWAYS VISIBLE before & after running engine */}
@@ -490,6 +519,7 @@ export const OverviewPage: React.FC = () => {
               data={show ? decHist : []}
               color="var(--accent)"
               height={76}
+              live={serving}
               emptyText={sparkEmpty(dec !== null)}
             />
 
@@ -505,6 +535,7 @@ export const OverviewPage: React.FC = () => {
               data={show ? preHist : []}
               color="var(--teal)"
               height={76}
+              live={serving}
               emptyText={sparkEmpty(pre !== null)}
             />
           </div>
@@ -542,9 +573,10 @@ export const OverviewPage: React.FC = () => {
               <span className="kv-v tabular">{fmtKt(totals.generated_tokens ?? 0)}</span>
             </div>
             <div className="kv-row">
-              <span className="kv-k">{zh ? "近 7 日累计节省" : "7-Day API Savings"}</span>
+              <span className="kv-k">{zh ? "历史累计节省" : "All-Time API Savings"}</span>
               <span className="kv-v tabular" style={{ color: "var(--green-text)" }}>
-                ¥{fmtNum(savings.week_cost, 2)} ({savings.week_reqs} {zh ? "次请求" : "reqs"})
+                ¥{fmtNum(savings.total_cost ?? savings.week_cost, 2)} (
+                {(savings.total_reqs ?? savings.week_reqs).toLocaleString()} {zh ? "次请求" : "reqs"})
               </span>
             </div>
           </div>

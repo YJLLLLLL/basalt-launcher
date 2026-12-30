@@ -1,18 +1,27 @@
-import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { fmtNum, modelDisplay } from "./format";
 import { createTranslator } from "./i18n";
 import { invokeCmd, isTauriEnv, listenEvent } from "./tauri";
 import type {
   BootstrapPayload,
+  ChatMsg,
+  ConfirmOptions,
   DownloadProgress,
+  EngineCacheState,
   EngineDownloadProgress,
   EngineProcessState,
   EngineRepairProgress,
   EngineSnapshot,
+  EngineVersionInfo,
+  EnvCheckItem,
   HardwarePayload,
+  HubCacheState,
   LauncherDownloadProgress,
+  LocalModelFile,
   LogEntry,
   MonitorRequest,
   NavKey,
+  PortPidInfo,
   SavingsSummary,
   Settings,
   TabKey,
@@ -48,9 +57,29 @@ const TAB_OWNER: Record<TabKey, NavKey> = {
   set: "set",
 };
 
+const SALTY_SYSTEM =
+  "You are Salty, the assistant built into Basalt Launcher. Basalt is a high-performance MoE LLM inference engine. Be concise, precise, and helpful when explaining configuration, performance, and troubleshooting.";
+
 interface ToastItem {
   id: number;
   text: string;
+}
+
+export interface EngineRefreshResult {
+  ver: string;
+  vers: EngineVersionInfo[];
+  discovered?: { cwd: string; config: string; engine_dir: string; models_dir: string };
+}
+
+export interface ChatSendPayload {
+  text: string;
+  imageUrl: string | null;
+  model: string;
+  saltyMode: boolean;
+  thinking: boolean;
+  temperature: number;
+  topP: number;
+  maxTokens: number;
 }
 
 interface AppStoreValue {
@@ -62,6 +91,14 @@ interface AppStoreValue {
   settings: Settings;
   connected: boolean;
   engineProc: EngineProcessState;
+  engineCache: EngineCacheState;
+  localModels: LocalModelFile[];
+  localModelsLoaded: boolean;
+  hubCache: HubCacheState;
+  chatMessages: ChatMsg[];
+  chatBusyReqId: string | null;
+  switchingModelId: string | null;
+  confirmDialog: ConfirmOptions | null;
   snapshot: EngineSnapshot | null;
   lastSnapshot: EngineSnapshot | null;
   status: Record<string, unknown> | null;
@@ -88,10 +125,21 @@ interface AppStoreValue {
   navigate: (target: NavKey | TabKey, sub?: TabKey) => void;
   patchSettings: (patch: Partial<Settings>) => Promise<void>;
   toast: (text: string) => void;
+  confirm: (opts: ConfirmOptions) => Promise<boolean>;
+  resolveConfirm: (accepted: boolean) => void;
   clearLogs: () => void;
   clearEngineRepair: () => void;
   clearLauncherDownload: () => void;
   removeDownloadEntry: (id: string, filename?: string) => void;
+  refreshEngineCache: (opts?: { deep?: boolean; silent?: boolean }) => Promise<EngineRefreshResult>;
+  setEngineCfgObj: (next: Record<string, unknown> | null, dirty?: boolean) => void;
+  refreshLocalModels: (silent?: boolean) => Promise<LocalModelFile[]>;
+  patchHubCache: (patch: Partial<HubCacheState>) => void;
+  chatSend: (payload: ChatSendPayload) => Promise<void>;
+  chatStop: () => Promise<void>;
+  chatClear: () => void;
+  quickSwitchModel: (modelId: string) => Promise<boolean>;
+  quickUnloadModel: (modelId: string) => Promise<boolean>;
   setConnectModalOpen: (v: boolean) => void;
   setUpdateModalOpen: (v: boolean) => void;
   setCloseModalOpen: (v: boolean) => void;
@@ -136,15 +184,49 @@ const EMPTY_SAVINGS: SavingsSummary = {
   today_cache: 0,
   week_cost: 0,
   week_reqs: 0,
+  week_in: 0,
+  week_out: 0,
+  week_cache: 0,
   week_tokens: 0,
+  total_cost: 0,
+  total_reqs: 0,
+  total_in: 0,
+  total_out: 0,
+  total_cache: 0,
+  total_tokens: 0,
+  total_days: 0,
   days: [],
+};
+
+const EMPTY_ENGINE_CACHE: EngineCacheState = {
+  loaded: false,
+  loading: false,
+  versions: [],
+  activeVer: "",
+  portPid: null,
+  cfgPath: "",
+  cfgObj: null,
+  cfgErr: "",
+  cfgDirty: false,
+  checks: [],
+};
+
+const EMPTY_HUB_CACHE: HubCacheState = {
+  loaded: false,
+  query: "basalt",
+  limit: 30,
+  repos: [],
+  selectedRepo: "",
+  files: [],
+  probes: [],
+  storage: null,
 };
 
 const AppStore = createContext<AppStoreValue | null>(null);
 
 export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [ready, setReady] = useState(false);
-  const [version, setVersion] = useState("2.1.2");
+  const [version, setVersion] = useState("2.1.3");
   const [dataDir, setDataDir] = useState("");
   const [localMode, setLocalMode] = useState(true);
   const [lanIp, setLanIp] = useState("127.0.0.1");
@@ -159,6 +241,20 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     last_cmd: "",
     port_pid: null,
   });
+  const [engineCache, setEngineCache] = useState<EngineCacheState>(EMPTY_ENGINE_CACHE);
+  const engineReqSeqRef = useRef(0);
+  const [localModels, setLocalModels] = useState<LocalModelFile[]>([]);
+  const [localModelsLoaded, setLocalModelsLoaded] = useState(false);
+  const [hubCache, setHubCache] = useState<HubCacheState>(EMPTY_HUB_CACHE);
+  const [chatMessages, setChatMessages] = useState<ChatMsg[]>([]);
+  const [chatBusyReqId, setChatBusyReqId] = useState<string | null>(null);
+  const chatMessagesRef = useRef<ChatMsg[]>([]);
+  const chatActiveReqRef = useRef<string | null>(null);
+  const chatStartAtRef = useRef<number>(0);
+  chatMessagesRef.current = chatMessages;
+  const [switchingModelId, setSwitchingModelId] = useState<string | null>(null);
+  const [confirmDialog, setConfirmDialog] = useState<ConfirmOptions | null>(null);
+  const confirmResolverRef = useRef<((ok: boolean) => void) | null>(null);
   const [snapshot, setSnapshot] = useState<EngineSnapshot | null>(null);
   const [lastSnapshot, setLastSnapshot] = useState<EngineSnapshot | null>(null);
   const [status, setStatus] = useState<Record<string, unknown> | null>(null);
@@ -265,6 +361,101 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     [settings.lang, toast]
   );
 
+  const setEngineCfgObj = useCallback((next: Record<string, unknown> | null, dirty = true) => {
+    setEngineCache((prev) => ({
+      ...prev,
+      cfgObj: next,
+      cfgDirty: dirty,
+    }));
+  }, []);
+
+  const refreshEngineCache = useCallback(
+    async (opts?: { deep?: boolean; silent?: boolean }): Promise<EngineRefreshResult> => {
+      const deep = Boolean(opts?.deep);
+      const silent = Boolean(opts?.silent);
+      const seq = ++engineReqSeqRef.current;
+      setEngineCache((prev) => ({ ...prev, loading: true }));
+      try {
+        const [disc, cfg, env] = await Promise.all([
+          invokeCmd<{
+            versions: EngineVersionInfo[];
+            port_pid: PortPidInfo | null;
+            active_version?: string;
+            discovered?: { cwd: string; config: string; engine_dir: string; models_dir: string };
+          }>("engine_discover", { deep }),
+          invokeCmd<{ path: string; config: Record<string, unknown> | null; error: string }>(
+            "engine_read_config",
+            {}
+          ),
+          invokeCmd<{ checks: EnvCheckItem[] }>("engine_check_env"),
+        ]);
+        const vers = disc?.versions || [];
+        const detectedVer =
+          disc?.active_version || vers.find((v) => v.active)?.version || vers[0]?.version || "";
+        if (seq === engineReqSeqRef.current) {
+          setEngineCache((prev) => {
+            const keepUnsavedCfg = silent && prev.cfgDirty && prev.cfgObj !== null;
+            return {
+              loaded: true,
+              loading: false,
+              versions: vers,
+              activeVer: detectedVer,
+              portPid: disc?.port_pid || null,
+              cfgPath: cfg?.path || "",
+              cfgObj: keepUnsavedCfg ? prev.cfgObj : cfg?.config || null,
+              cfgErr: cfg?.error || "",
+              cfgDirty: keepUnsavedCfg ? prev.cfgDirty : false,
+              checks: env?.checks || [],
+            };
+          });
+        }
+        return { ver: detectedVer, vers, discovered: disc?.discovered };
+      } catch (e) {
+        if (seq === engineReqSeqRef.current) {
+          setEngineCache((prev) => ({ ...prev, loading: false }));
+        }
+        if (!silent) toast(String(e));
+        return { ver: "", vers: [] };
+      }
+    },
+    [toast]
+  );
+
+  const refreshLocalModels = useCallback(async (silent = false): Promise<LocalModelFile[]> => {
+    try {
+      const list = await invokeCmd<LocalModelFile[]>("list_local_models");
+      const arr = Array.isArray(list) ? list : [];
+      setLocalModels(arr);
+      setLocalModelsLoaded(true);
+      return arr;
+    } catch (e) {
+      setLocalModelsLoaded(true);
+      if (!silent) toast(String(e));
+      return [];
+    }
+  }, [toast]);
+
+  const patchHubCache = useCallback((patch: Partial<HubCacheState>) => {
+    setHubCache((prev) => ({ ...prev, ...patch }));
+  }, []);
+
+  const confirm = useCallback((opts: ConfirmOptions): Promise<boolean> => {
+    return new Promise((resolve) => {
+      if (confirmResolverRef.current) {
+        confirmResolverRef.current(false);
+      }
+      confirmResolverRef.current = resolve;
+      setConfirmDialog(opts);
+    });
+  }, []);
+
+  const resolveConfirm = useCallback((accepted: boolean) => {
+    const fn = confirmResolverRef.current;
+    confirmResolverRef.current = null;
+    setConfirmDialog(null);
+    if (fn) fn(accepted);
+  }, []);
+
   useEffect(() => {
     let alive = true;
     const unsubs: Array<() => void> = [];
@@ -273,7 +464,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       try {
         const boot = await invokeCmd<BootstrapPayload>("get_bootstrap");
         if (!alive) return;
-        setVersion(boot.version || "2.1.2");
+        setVersion(boot.version || "2.1.3");
         setDataDir(boot.data_dir || "");
         setLocalMode(boot.local_mode);
         setLanIp(boot.lan_ip || "127.0.0.1");
@@ -289,6 +480,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         if (boot.savings) setSavings(boot.savings);
         if (boot.hw) setHw(boot.hw);
         setReady(true);
+
+        // Silently warm up EnginePage & ModelsPage caches shortly after boot so tab switching is instant
+        if (boot.local_mode) {
+          window.setTimeout(() => {
+            if (!alive) return;
+            refreshEngineCache({ deep: false, silent: true }).catch(() => {});
+            refreshLocalModels(true).catch(() => {});
+          }, 500);
+        }
 
         // Check launcher updates fast & independently of engine state; check engine updates separately
         if (boot.settings.auto_check_update) {
@@ -413,6 +613,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               ? `已下载并自动写入配置：${p.filename}`
               : `下载完成：${p.filename}`
           );
+          refreshEngineCache({ deep: false, silent: true }).catch(() => {});
+          refreshLocalModels(true).catch(() => {});
         })
       );
       unsubs.push(
@@ -436,13 +638,65 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           setCloseModalOpen(true);
         })
       );
+      unsubs.push(
+        await listenEvent<{ id: string; data?: any; error?: string; done?: boolean; aborted?: boolean }>(
+          "chat-chunk",
+          (ev) => {
+            if (ev.id !== chatActiveReqRef.current) return;
+            if (ev.error) {
+              setChatMessages((prev) =>
+                prev.map((m) => (m.id === ev.id ? { ...m, content: m.content + `\n[Error] ${ev.error}` } : m))
+              );
+            }
+            if (ev.data) {
+              const choice = ev.data.choices?.[0];
+              const delta = choice?.delta || {};
+              const textPiece = typeof delta.content === "string" ? delta.content : "";
+              const reasonPiece =
+                typeof delta.reasoning_content === "string"
+                  ? delta.reasoning_content
+                  : typeof delta.reasoning === "string"
+                  ? delta.reasoning
+                  : "";
+              const timings = ev.data.timings;
+              const usage = ev.data.usage;
+              if (textPiece || reasonPiece || timings || usage) {
+                setChatMessages((prev) =>
+                  prev.map((m) => {
+                    if (m.id !== ev.id) return m;
+                    let meta = m.meta;
+                    if (timings?.predicted_per_second) {
+                      meta = `${fmtNum(timings.predicted_per_second, 1)} tok/s · ${
+                        timings.predicted_n || usage?.completion_tokens || 0
+                      } tok`;
+                    } else if (usage?.completion_tokens) {
+                      const dt = Math.max(0.05, (Date.now() - chatStartAtRef.current) / 1000);
+                      meta = `${fmtNum(usage.completion_tokens / dt, 1)} tok/s · ${usage.completion_tokens} tok`;
+                    }
+                    return {
+                      ...m,
+                      content: m.content + textPiece,
+                      reasoning: (m.reasoning || "") + reasonPiece,
+                      meta,
+                    };
+                  })
+                );
+              }
+            }
+            if (ev.done) {
+              chatActiveReqRef.current = null;
+              setChatBusyReqId(null);
+            }
+          }
+        )
+      );
     })();
 
     return () => {
       alive = false;
       unsubs.forEach((u) => u());
     };
-  }, [toast]);
+  }, [refreshEngineCache, refreshLocalModels, toast]);
 
   const navigate = useCallback((target: NavKey | TabKey, sub?: TabKey) => {
     if (target in NAV_TABS) {
@@ -491,6 +745,138 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   }, [settings.lang, toast]);
 
+  const quickSwitchModel = useCallback(
+    async (modelId: string): Promise<boolean> => {
+      const clean = modelId.trim();
+      if (!clean || switchingModelId) return false;
+      setSwitchingModelId(clean);
+      try {
+        const res = await invokeCmd<{ ok?: boolean; mode?: string; note?: string }>("model_switch", {
+          modelId: clean,
+        });
+        if (res?.mode === "restart") {
+          toast(
+            settings.lang === "zh"
+              ? `热切换受限，已自动设为启动模型并重启引擎加载 ${modelDisplay(clean)}`
+              : `Hot-swap unavailable; restarted engine with ${modelDisplay(clean)}`
+          );
+        } else {
+          toast(
+            settings.lang === "zh"
+              ? `已切换加载模型：${modelDisplay(clean)}`
+              : `Loaded ${modelDisplay(clean)}`
+          );
+        }
+        return true;
+      } catch (e) {
+        toast(String(e));
+        return false;
+      } finally {
+        setSwitchingModelId(null);
+      }
+    },
+    [settings.lang, switchingModelId, toast]
+  );
+
+  const quickUnloadModel = useCallback(
+    async (modelId: string): Promise<boolean> => {
+      const clean = modelId.trim();
+      if (!clean || switchingModelId) return false;
+      setSwitchingModelId(clean);
+      try {
+        await invokeCmd("api_post", { path: "/v1/unload", body: { model: clean } });
+        toast(settings.lang === "zh" ? `已卸载：${modelDisplay(clean)}` : `Unloaded ${modelDisplay(clean)}`);
+        return true;
+      } catch (e) {
+        toast(String(e));
+        return false;
+      } finally {
+        setSwitchingModelId(null);
+      }
+    },
+    [settings.lang, switchingModelId, toast]
+  );
+
+  const chatSend = useCallback(
+    async (payload: ChatSendPayload) => {
+      const txt = payload.text.trim();
+      if ((!txt && !payload.imageUrl) || chatActiveReqRef.current) return;
+      if (!connected || !payload.model) {
+        toast(settings.lang === "zh" ? "引擎未连接或未加载模型" : "Engine offline or no model loaded");
+        return;
+      }
+
+      const userMsg: ChatMsg = {
+        id: `u-${Date.now()}`,
+        role: "user",
+        content: txt,
+        imageUrl: payload.imageUrl || undefined,
+      };
+      const reqId = `a-${Date.now()}`;
+      const asstMsg: ChatMsg = { id: reqId, role: "assistant", content: "", reasoning: "" };
+
+      const history = [...chatMessagesRef.current, userMsg];
+      setChatMessages([...history, asstMsg]);
+      setChatBusyReqId(reqId);
+      chatActiveReqRef.current = reqId;
+      chatStartAtRef.current = Date.now();
+
+      const apiMessages: Array<Record<string, unknown>> = [];
+      if (payload.saltyMode) {
+        apiMessages.push({ role: "system", content: SALTY_SYSTEM });
+      }
+      for (const m of history) {
+        if (m.imageUrl) {
+          apiMessages.push({
+            role: m.role,
+            content: [
+              { type: "text", text: m.content || "Describe this image." },
+              { type: "image_url", image_url: { url: m.imageUrl } },
+            ],
+          });
+        } else {
+          apiMessages.push({ role: m.role, content: m.content });
+        }
+      }
+
+      const body: Record<string, unknown> = {
+        model: payload.model,
+        messages: apiMessages,
+        stream: true,
+        temperature: Number.isFinite(payload.temperature) ? payload.temperature : 0.7,
+        top_p: Number.isFinite(payload.topP) ? payload.topP : 0.95,
+        max_tokens: Number.isFinite(payload.maxTokens) ? payload.maxTokens : 2048,
+        chat_template_kwargs: { enable_thinking: payload.thinking },
+      };
+
+      try {
+        await invokeCmd("chat_stream_start", { requestId: reqId, body });
+      } catch (e) {
+        chatActiveReqRef.current = null;
+        setChatBusyReqId(null);
+        toast(String(e));
+      }
+    },
+    [connected, settings.lang, toast]
+  );
+
+  const chatStop = useCallback(async () => {
+    const reqId = chatActiveReqRef.current;
+    if (!reqId) return;
+    await invokeCmd("chat_stream_abort", { requestId: reqId }).catch(() => {});
+    chatActiveReqRef.current = null;
+    setChatBusyReqId(null);
+  }, []);
+
+  const chatClear = useCallback(() => {
+    if (chatActiveReqRef.current) {
+      invokeCmd("chat_stream_abort", { requestId: chatActiveReqRef.current }).catch(() => {});
+      chatActiveReqRef.current = null;
+      setChatBusyReqId(null);
+    }
+    setChatMessages([]);
+  }, []);
+
   const clearLogs = useCallback(() => setLogs([]), []);
   const clearEngineRepair = useCallback(() => setEngineRepair(null), []);
   const clearLauncherDownload = useCallback(() => setLauncherDownload(null), []);
@@ -520,6 +906,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     settings,
     connected,
     engineProc,
+    engineCache,
+    localModels,
+    localModelsLoaded,
+    hubCache,
+    chatMessages,
+    chatBusyReqId,
+    switchingModelId,
+    confirmDialog,
     snapshot,
     lastSnapshot,
     status,
@@ -546,10 +940,21 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     navigate,
     patchSettings,
     toast,
+    confirm,
+    resolveConfirm,
     clearLogs,
     clearEngineRepair,
     clearLauncherDownload,
     removeDownloadEntry,
+    refreshEngineCache,
+    setEngineCfgObj,
+    refreshLocalModels,
+    patchHubCache,
+    chatSend,
+    chatStop,
+    chatClear,
+    quickSwitchModel,
+    quickUnloadModel,
     setConnectModalOpen,
     setUpdateModalOpen,
     setCloseModalOpen,

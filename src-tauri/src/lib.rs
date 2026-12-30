@@ -11,11 +11,13 @@ use config::{
     save_prices, save_settings, set_autostart, PricesDoc, Settings, APP_VERSION,
 };
 use engine::{
-    active_engine_version, auto_add_model_to_config, auto_discover_engine, check_environment,
-    delete_engine_version, extract_port, fill_empty_engine_paths, get_lan_ip, list_local_docs,
-    model_vram_precheck, plan_memory, probe_port_pid, read_json_with_comments, read_local_doc,
-    resolve_active_engine_dir, reveal_in_explorer, run_basalt_doctor, run_shell_quiet,
-    scan_engine_versions, scan_local_models, set_boot_model, write_engine_config, EngineManager,
+    active_engine_version, auto_add_model_to_config, auto_discover_engine,
+    auto_discover_engine_with_opts, check_environment, delete_engine_version, extract_port,
+    fill_empty_engine_paths, get_lan_ip, list_local_docs, model_vram_precheck, plan_memory,
+    probe_port_pid, read_json_with_comments, read_local_doc, resolve_active_engine_dir,
+    reveal_in_explorer, run_basalt_doctor, run_shell_quiet, scan_engine_versions,
+    scan_engine_versions_with_opts, scan_local_models, set_boot_model, write_engine_config,
+    EngineManager,
 };
 use hardware::recommend_params;
 use http_proxy::{
@@ -431,11 +433,17 @@ async fn model_set_boot(model_id: String, state: State<'_, AppState>) -> Result<
 }
 
 #[tauri::command]
-async fn engine_discover(state: State<'_, AppState>) -> Result<Value, String> {
+async fn engine_discover(
+    deep: Option<bool>,
+    state: State<'_, AppState>,
+) -> Result<Value, String> {
     let cfg = state.get_settings();
     tokio::task::spawn_blocking(move || {
-        let disc = auto_discover_engine();
-        let versions = scan_engine_versions(&cfg);
+        let engine_dir_valid =
+            !cfg.engine_dir.trim().is_empty() && Path::new(cfg.engine_dir.trim()).is_dir();
+        let run_deep = deep.unwrap_or(false) || !engine_dir_valid;
+        let disc = auto_discover_engine_with_opts(run_deep);
+        let versions = scan_engine_versions_with_opts(&cfg, run_deep);
         let port = extract_port(&cfg.upstream).unwrap_or(8080);
         let port_pid = probe_port_pid(port);
         let local_ver = active_engine_version(&cfg);
@@ -458,7 +466,7 @@ async fn engine_read_config(path: Option<String>, state: State<'_, AppState>) ->
             .filter(|s| !s.trim().is_empty())
             .or_else(|| (!cfg.engine_config.trim().is_empty()).then(|| cfg.engine_config.clone()))
             .or_else(|| {
-                let d = auto_discover_engine();
+                let d = auto_discover_engine_with_opts(false);
                 (!d.config.is_empty()).then_some(d.config)
             });
         let Some(p) = target else {

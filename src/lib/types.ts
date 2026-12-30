@@ -238,7 +238,17 @@ export interface SavingsSummary {
   today_cache: number;
   week_cost: number;
   week_reqs: number;
+  week_in?: number;
+  week_out?: number;
+  week_cache?: number;
   week_tokens: number;
+  total_cost?: number;
+  total_reqs?: number;
+  total_in?: number;
+  total_out?: number;
+  total_cache?: number;
+  total_tokens?: number;
+  total_days?: number;
   days: Array<{
     date: string;
     label: string;
@@ -289,6 +299,26 @@ export interface EngineVersionInfo {
   has_cublas: boolean;
   active: boolean;
   newest: boolean;
+}
+
+export interface EnvCheckItem {
+  id: string;
+  ok: boolean;
+  warn: boolean;
+  detail: string;
+}
+
+export interface EngineCacheState {
+  loaded: boolean;
+  loading: boolean;
+  versions: EngineVersionInfo[];
+  activeVer: string;
+  portPid: PortPidInfo | null;
+  cfgPath: string;
+  cfgObj: Record<string, unknown> | null;
+  cfgErr: string;
+  cfgDirty: boolean;
+  checks: EnvCheckItem[];
 }
 
 export interface DownloadProgress {
@@ -402,3 +432,63 @@ export interface BootstrapPayload {
   savings: SavingsSummary;
   hw: HardwarePayload | null;
 }
+
+export interface ChatMsg {
+  id: string;
+  role: "user" | "assistant";
+  content: string;
+  reasoning?: string;
+  imageUrl?: string;
+  meta?: string;
+}
+
+export interface HubRepo {
+  id: string;
+  name: string;
+  author: string;
+  downloads: number;
+  likes: number;
+  source: string;
+  sources?: string[];
+  tags?: string[];
+  is_official?: boolean;
+  url?: string;
+}
+
+export interface HubFile {
+  name: string;
+  size: number;
+  url?: string;
+  source_key?: string;
+  source_label?: string;
+}
+
+export interface SourceProbe {
+  key: string;
+  label: string;
+  label_en: string;
+  ok: boolean;
+  ms: number | null;
+  error: string;
+}
+
+export interface HubCacheState {
+  loaded: boolean;
+  query: string;
+  limit: number;
+  repos: HubRepo[];
+  selectedRepo: string;
+  files: HubFile[];
+  probes: SourceProbe[];
+  storage: HubStorageInfo | null;
+}
+
+export interface ConfirmOptions {
+  title: string;
+  message: string;
+  detail?: string;
+  confirmText?: string;
+  cancelText?: string;
+  danger?: boolean;
+}
+
