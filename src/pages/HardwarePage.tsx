@@ -56,6 +56,7 @@ export const HardwarePage: React.FC = () => {
                   label={t("hw.vram")}
                   sub={`${fmtGiB(used)} / ${fmtGiB(total)}`}
                   color="var(--green-bright)"
+                  warn={used / total >= 0.9}
                 />
                 <RingGauge
                   pct={(g.util || 0) / 100}
@@ -68,6 +69,7 @@ export const HardwarePage: React.FC = () => {
                   valueText={g.temp !== null && g.temp !== undefined ? `${Math.round(g.temp)}°C` : "–"}
                   label={t("hw.temp")}
                   color="var(--orange-bright)"
+                  warn={Boolean(g.temp !== null && g.temp !== undefined && g.temp >= 78)}
                 />
                 <RingGauge
                   pct={pwrFrac}
@@ -123,6 +125,7 @@ export const HardwarePage: React.FC = () => {
                 frac={(gpus[0].mem_used || 0) / (gpus[0].mem_total || 1)}
                 color="var(--green-bright)"
                 height={8}
+                active={Boolean(snapshot?.live?.state === "generating" || snapshot?.live?.state === "reading")}
               />
             </div>
           )}

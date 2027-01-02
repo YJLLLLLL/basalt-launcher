@@ -75,17 +75,21 @@ const MOCK_SETTINGS: Settings = {
   hub_source: "auto",
 };
 
-// Realistic 576-cell (48x12) organic scattered Basalt MoE expert distribution (~77% VRAM, ~3% RAM, ~20% SSD)
+// Realistic 576-cell shallow->deep Basalt MoE expert distribution (~64% VRAM, ~6% RAM, ~30% SSD)
 const MOCK_TIER_576 = Array.from({ length: 576 }, (_, i) => {
+  const depth = i / 576; // 0 = shallow input layers, 1 = deep output layers
   const h = ((i * 2654435761) >>> 0) % 100;
-  if (h < 77) return 0; // VRAM
-  if (h < 80) return 2; // RAM
+  // Shallow layers stay hot in VRAM; middle transitions; deeper layers spill more to SSD while keeping hot VRAM pockets
+  const vramCut = Math.round(92 - depth * 54 + Math.sin(depth * Math.PI * 5) * 9);
+  const ramCut = Math.min(96, vramCut + (depth > 0.22 && depth < 0.85 ? 9 : 4));
+  if (h < vramCut) return 0; // VRAM
+  if (h < ramCut) return 2; // RAM
   return 3; // SSD
 });
 const MOCK_ROUTED_576 = Array.from({ length: 576 }, (_, i) => i % 23 === 0 || i % 41 === 3);
 
 const MOCK_BOOTSTRAP: BootstrapPayload = {
-  version: "2.1.3",
+  version: "2.1.4",
   data_dir: "D:\\Basalt\\basalt-launcher-data",
   local_mode: true,
   lan_ip: "192.168.1.24",
@@ -148,7 +152,7 @@ const MOCK_BOOTSTRAP: BootstrapPayload = {
         n_ctx: 131072,
         tok_s: 52.4,
         path: "/v1/chat/completions",
-        hit: { vram: 0.86, peer: 0.06, cpu: 0.08, lookups_s: 184 },
+        hit: { vram: 0.87, peer: 0, cpu: 0.13, lookups_s: 184 },
         drafts_offered: 240,
         drafts_accepted: 178,
         draft_len: 4.1,
@@ -164,7 +168,7 @@ const MOCK_BOOTSTRAP: BootstrapPayload = {
         n_ctx: 131072,
         tok_s: 49.1,
         path: "/v1/messages",
-        hit: { vram: 0.91, peer: 0.04, cpu: 0.05, lookups_s: 160 },
+        hit: { vram: 0.90, peer: 0, cpu: 0.10, lookups_s: 160 },
         drafts_offered: 120,
         drafts_accepted: 94,
         draft_len: 4.5,
@@ -427,11 +431,11 @@ export async function invokeCmd<T>(cmd: string, args?: Record<string, unknown>):
     } as unknown as T;
   }
   if (cmd === "check_launcher_only") {
-    return { state: "latest", local: "2.1.3", latest: "v2.1.3", release: null } as unknown as T;
+    return { state: "latest", local: "2.1.4", latest: "v2.1.4", release: null } as unknown as T;
   }
   if (cmd === "check_updates") {
     return {
-      launcher: { state: "latest", local: "2.1.3", latest: "v2.1.3", release: null },
+      launcher: { state: "latest", local: "2.1.4", latest: "v2.1.4", release: null },
       engine: {
         state: "outdated",
         local: "0.8.0",

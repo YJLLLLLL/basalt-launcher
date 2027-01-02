@@ -165,7 +165,7 @@ export const ModelsPage: React.FC = () => {
       </div>
 
       {busyId && (
-        <div className="update-banner">
+        <div className="update-banner loading-wave">
           <div className="row-gap">
             <Chip tone="blue">{zh ? "切换中" : "Switching"}</Chip>
             <span style={{ fontSize: 13, fontWeight: 600 }}>

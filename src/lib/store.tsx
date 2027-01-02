@@ -118,6 +118,7 @@ interface AppStoreValue {
   tab: TabKey;
   connectModalOpen: boolean;
   updateModalOpen: boolean;
+  engineUpdateModalOpen: boolean;
   closeModalOpen: boolean;
   closeModalEngineAlive: boolean;
   toasts: ToastItem[];
@@ -142,6 +143,7 @@ interface AppStoreValue {
   quickUnloadModel: (modelId: string) => Promise<boolean>;
   setConnectModalOpen: (v: boolean) => void;
   setUpdateModalOpen: (v: boolean) => void;
+  setEngineUpdateModalOpen: (v: boolean) => void;
   setCloseModalOpen: (v: boolean) => void;
   startEngine: () => Promise<void>;
   stopEngine: () => Promise<void>;
@@ -222,11 +224,29 @@ const EMPTY_HUB_CACHE: HubCacheState = {
   storage: null,
 };
 
+function parseSemVer(v?: string | null): [number, number, number] {
+  if (!v) return [0, 0, 0];
+  const nums = v
+    .split(/[^0-9]+/)
+    .filter(Boolean)
+    .map((x) => parseInt(x, 10) || 0);
+  return [nums[0] || 0, nums[1] || 0, nums[2] || 0];
+}
+
+function cmpSemVer(a?: string | null, b?: string | null): number {
+  const va = parseSemVer(a);
+  const vb = parseSemVer(b);
+  for (let i = 0; i < 3; i++) {
+    if (va[i] !== vb[i]) return va[i] > vb[i] ? 1 : -1;
+  }
+  return 0;
+}
+
 const AppStore = createContext<AppStoreValue | null>(null);
 
 export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [ready, setReady] = useState(false);
-  const [version, setVersion] = useState("2.1.3");
+  const [version, setVersion] = useState("2.1.4");
   const [dataDir, setDataDir] = useState("");
   const [localMode, setLocalMode] = useState(true);
   const [lanIp, setLanIp] = useState("127.0.0.1");
@@ -274,6 +294,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [tab, setTab] = useState<TabKey>("ov");
   const [connectModalOpen, setConnectModalOpen] = useState(false);
   const [updateModalOpen, setUpdateModalOpen] = useState(false);
+  const [engineUpdateModalOpen, setEngineUpdateModalOpen] = useState(false);
+  const autoEnginePopupShownRef = useRef(false);
   const [closeModalOpen, setCloseModalOpen] = useState(false);
   const [closeModalEngineAlive, setCloseModalEngineAlive] = useState(false);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
@@ -464,7 +486,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       try {
         const boot = await invokeCmd<BootstrapPayload>("get_bootstrap");
         if (!alive) return;
-        setVersion(boot.version || "2.1.3");
+        setVersion(boot.version || "2.1.4");
         setDataDir(boot.data_dir || "");
         setLocalMode(boot.local_mode);
         setLanIp(boot.lan_ip || "127.0.0.1");
@@ -697,6 +719,41 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       unsubs.forEach((u) => u());
     };
   }, [refreshEngineCache, refreshLocalModels, toast]);
+
+  useEffect(() => {
+    if (
+      !ready ||
+      !localMode ||
+      !settings.auto_check_update ||
+      !engineCache.loaded ||
+      autoEnginePopupShownRef.current ||
+      updateModalOpen
+    ) {
+      return;
+    }
+    if (engineUpdate?.state !== "outdated" || !engineUpdate.release || !engineUpdate.latest) return;
+    let skipped = false;
+    try {
+      skipped = window.localStorage.getItem("basalt_skip_engine_ver") === engineUpdate.latest;
+    } catch {
+      skipped = false;
+    }
+    const alreadyInstalledHealthy = engineCache.versions.some(
+      (v) => cmpSemVer(v.version, engineUpdate.latest) >= 0 && v.has_venv && v.has_cublas
+    );
+    if (!skipped && !alreadyInstalledHealthy) {
+      autoEnginePopupShownRef.current = true;
+      setEngineUpdateModalOpen(true);
+    }
+  }, [
+    ready,
+    localMode,
+    settings.auto_check_update,
+    engineUpdate,
+    engineCache.loaded,
+    engineCache.versions,
+    updateModalOpen,
+  ]);
 
   const navigate = useCallback((target: NavKey | TabKey, sub?: TabKey) => {
     if (target in NAV_TABS) {
@@ -933,6 +990,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     tab,
     connectModalOpen,
     updateModalOpen,
+    engineUpdateModalOpen,
     closeModalOpen,
     closeModalEngineAlive,
     toasts,
@@ -957,6 +1015,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     quickUnloadModel,
     setConnectModalOpen,
     setUpdateModalOpen,
+    setEngineUpdateModalOpen,
     setCloseModalOpen,
     startEngine,
     stopEngine,

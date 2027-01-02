@@ -1,6 +1,6 @@
 [package]
 name = "basalt-launcher"
-version = "2.1.3"
+version = "2.1.4"
 description = "Basalt Launcher — High-performance desktop console for the Basalt inference engine"
 authors = ["YJLLLLLL"]
 license = "MIT"

@@ -65,6 +65,20 @@
   font-variant-numeric: tabular-nums;
 }
 
+@keyframes ringWarnBreathe {
+  0%,
+  100% {
+    filter: drop-shadow(0 0 2px rgba(245, 158, 11, 0.25));
+  }
+  50% {
+    filter: drop-shadow(0 0 9px rgba(245, 158, 11, 0.65));
+  }
+}
+
+.ring-gauge-warn svg {
+  animation: ringWarnBreathe 2.2s ease-in-out infinite;
+}
+
 @media (max-width: 900px) {
   .ring-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -388,9 +402,7 @@
   max-width: 40px;
   border-radius: 7px 7px 3px 3px;
   transform-origin: bottom;
-  animation: barRise 360ms cubic-bezier(0.22, 1, 0.36, 1) both;
-  animation-delay: calc(var(--bar-i, 0) * 35ms);
-  transition: transform 160ms cubic-bezier(0.22, 1, 0.36, 1), filter 160ms ease, box-shadow 160ms ease;
+  transition: height 280ms cubic-bezier(0.22, 1, 0.36, 1), transform 160ms cubic-bezier(0.22, 1, 0.36, 1), filter 160ms ease, box-shadow 160ms ease;
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.38);
 }
 
@@ -592,6 +604,8 @@
 
 /* ---- Update Notice Banner ---- */
 .update-banner {
+  position: relative;
+  overflow: hidden;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -601,6 +615,26 @@
   border-radius: 12px;
   background: var(--accent-soft);
   border: 1px solid var(--border-card);
+}
+
+.update-banner.loading-wave {
+  border-color: rgba(14, 165, 233, 0.36);
+}
+
+.update-banner.loading-wave::after {
+  content: "";
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 38%;
+  pointer-events: none;
+  background: linear-gradient(
+    90deg,
+    transparent,
+    rgba(56, 189, 248, 0.24) 45%,
+    rgba(255, 255, 255, 0.48) 55%,
+    transparent
+  );
+  animation: statusSweepFast 1.5s linear infinite;
 }
 
 /* ---- Request Readable Turn Card ---- */
@@ -693,56 +727,142 @@
   text-decoration: underline;
 }
 
-/* ---- Apple Liquid Glass Crystal MoE Matrix (Light Optical Glass & Dark Smoked Crystal) ---- */
+/* ---- Apple Liquid Glass MoE Expert Topology (Light Crystal & Dark Smoked Sapphire) ---- */
+@keyframes moeFiberScan {
+  0% {
+    transform: translateX(-140%);
+    opacity: 0;
+  }
+  14% {
+    opacity: 1;
+  }
+  86% {
+    opacity: 1;
+  }
+  100% {
+    transform: translateX(460%);
+    opacity: 0;
+  }
+}
+
 .moe-die-shell {
-  border-radius: 14px;
-  background:
-    radial-gradient(110% 90% at 12% 0%, rgba(56, 189, 248, 0.11) 0%, rgba(255, 255, 255, 0) 56%),
-    radial-gradient(95% 85% at 88% 100%, rgba(99, 102, 241, 0.08) 0%, rgba(255, 255, 255, 0) 58%),
-    linear-gradient(168deg, rgba(250, 252, 255, 0.96) 0%, rgba(236, 243, 252, 0.92) 100%);
-  border: 1px solid rgba(148, 175, 212, 0.34);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.98),
-    inset 0 0 0 1px rgba(255, 255, 255, 0.45),
-    0 4px 16px rgba(15, 35, 70, 0.055);
-  overflow: hidden;
+  background: transparent;
+  border: none;
+  box-shadow: none;
+  border-radius: 0;
+  overflow: visible;
   color: var(--text-primary);
 }
 
 [data-theme="dark"] .moe-die-shell {
-  background:
-    radial-gradient(100% 85% at 15% 0%, rgba(46, 230, 166, 0.09) 0%, rgba(12, 16, 26, 0) 55%),
-    radial-gradient(95% 85% at 85% 100%, rgba(56, 189, 248, 0.09) 0%, rgba(12, 16, 26, 0) 58%),
-    linear-gradient(168deg, #141B29 0%, #0C111C 100%);
-  border: 1px solid rgba(186, 210, 240, 0.18);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.10),
-    0 8px 26px rgba(0, 0, 0, 0.36);
+  background: transparent;
+  border: none;
+  box-shadow: none;
 }
 
 .moe-die-top {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: 10px;
   flex-wrap: wrap;
-  padding: 10px 14px;
-  background: rgba(255, 255, 255, 0.62);
-  backdrop-filter: blur(12px);
-  border-bottom: 1px solid rgba(148, 175, 212, 0.22);
+  padding: 0 2px 9px;
+  background: transparent;
+  border-bottom: none;
   font-size: 12px;
 }
 
 [data-theme="dark"] .moe-die-top {
-  background: rgba(255, 255, 255, 0.035);
-  border-bottom: 1px solid rgba(186, 210, 240, 0.13);
+  background: transparent;
+  border-bottom: none;
 }
 
-.moe-die-ident {
+.moe-top-left {
   display: inline-flex;
   align-items: center;
-  gap: 7px;
+  gap: 8px;
   flex-wrap: wrap;
+  min-width: 0;
+}
+
+.moe-top-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.moe-view-seg {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  border-radius: 9px;
+  background: rgba(148, 175, 212, 0.18);
+  border: 1px solid rgba(148, 175, 212, 0.24);
+}
+
+[data-theme="dark"] .moe-view-seg {
+  background: rgba(255, 255, 255, 0.06);
+  border-color: rgba(186, 210, 240, 0.14);
+}
+
+.moe-view-btn {
+  border: 0;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  font-weight: 550;
+  padding: 3px 10px;
+  border-radius: 7px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 150ms ease, color 150ms ease, box-shadow 150ms ease;
+}
+
+.moe-view-btn:hover {
+  color: var(--text-primary);
+}
+
+.moe-view-btn.active {
+  background: rgba(255, 255, 255, 0.94);
+  color: var(--text-primary);
+  font-weight: 650;
+  box-shadow: 0 1px 4px rgba(15, 35, 70, 0.10);
+}
+
+[data-theme="dark"] .moe-view-btn.active {
+  background: rgba(255, 255, 255, 0.14);
+  color: #F8FAFC;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14);
+}
+
+.moe-sort-btn {
+  border: 1px solid rgba(148, 175, 212, 0.30);
+  background: rgba(255, 255, 255, 0.78);
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  font-weight: 600;
+  padding: 4px 10px;
+  border-radius: 8px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: border-color 140ms ease, color 140ms ease, background 140ms ease;
+}
+
+.moe-sort-btn:hover {
+  border-color: var(--accent);
+  color: var(--text-primary);
+  background: rgba(255, 255, 255, 0.96);
+}
+
+[data-theme="dark"] .moe-sort-btn {
+  background: rgba(255, 255, 255, 0.06);
+  border-color: rgba(186, 210, 240, 0.18);
+}
+
+[data-theme="dark"] .moe-sort-btn:hover {
+  background: rgba(255, 255, 255, 0.11);
+  color: #F8FAFC;
 }
 
 .moe-die-beacon {
@@ -755,12 +875,12 @@
 
 .moe-die-beacon.live {
   background: #0070F3;
-  box-shadow: 0 0 0 3px rgba(0, 112, 243, 0.22), 0 0 8px rgba(0, 112, 243, 0.55);
+  box-shadow: 0 0 0 3px rgba(0, 112, 243, 0.20), 0 0 8px rgba(0, 112, 243, 0.50);
 }
 
 [data-theme="dark"] .moe-die-beacon.live {
-  background: #2EE6A6;
-  box-shadow: 0 0 0 3px rgba(46, 230, 166, 0.22), 0 0 10px rgba(46, 230, 166, 0.65);
+  background: #34E8AA;
+  box-shadow: 0 0 0 3px rgba(52, 232, 170, 0.22), 0 0 10px rgba(52, 232, 170, 0.60);
 }
 
 .moe-die-tag {
@@ -796,9 +916,9 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 3px 10px;
+  padding: 2.5px 9px;
   border-radius: 999px;
-  background: rgba(255, 255, 255, 0.72);
+  background: rgba(255, 255, 255, 0.76);
   border: 1px solid rgba(148, 175, 212, 0.30);
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.9);
   color: var(--text-secondary);
@@ -813,14 +933,14 @@
 }
 
 .moe-inspect-pill {
-  background: rgba(255, 255, 255, 0.92);
+  background: rgba(255, 255, 255, 0.94);
   border-color: rgba(0, 98, 204, 0.28);
   box-shadow: 0 2px 6px rgba(15, 35, 70, 0.07);
 }
 
 [data-theme="dark"] .moe-inspect-pill {
-  background: rgba(18, 26, 40, 0.92);
-  border-color: rgba(84, 184, 255, 0.38);
+  background: rgba(18, 26, 40, 0.94);
+  border-color: rgba(84, 184, 255, 0.36);
 }
 
 .moe-inspect-clear {
@@ -841,32 +961,32 @@
 
 .moe-hot-text {
   color: #0062CC;
-  font-weight: 700;
+  font-weight: 650;
 }
 
 [data-theme="dark"] .moe-hot-text {
-  color: #5EEAD4;
+  color: #34E8AA;
 }
 
 .moe-die-controls {
-  padding: 10px 14px 4px;
+  padding: 0 0 10px;
   display: flex;
   flex-direction: column;
-  gap: 9px;
+  gap: 8px;
 }
 
 .moe-prop-rail {
   display: flex;
   width: 100%;
-  height: 6px;
+  height: 5.5px;
   gap: 2px;
   border-radius: 999px;
   overflow: hidden;
-  background: rgba(148, 175, 212, 0.22);
+  background: rgba(148, 175, 212, 0.20);
 }
 
 [data-theme="dark"] .moe-prop-rail {
-  background: rgba(186, 210, 240, 0.14);
+  background: rgba(186, 210, 240, 0.12);
 }
 
 .moe-prop-seg {
@@ -889,40 +1009,41 @@
 
 .moe-tier-tile {
   text-align: left;
-  padding: 7px 10px;
-  border-radius: 10px;
-  background: rgba(255, 255, 255, 0.72);
+  padding: 7px 11px;
+  border-radius: 11px;
+  background: rgba(255, 255, 255, 0.74);
   backdrop-filter: blur(10px);
   border: 1px solid rgba(148, 175, 212, 0.28);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.92), 0 1px 3px rgba(15, 35, 70, 0.04);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.92), 0 1px 3px rgba(15, 35, 70, 0.035);
   cursor: pointer;
   display: flex;
   flex-direction: column;
   gap: 2px;
-  transition: border-color 140ms ease, background 140ms ease, box-shadow 140ms ease, opacity 160ms ease;
+  transition: border-color 140ms ease, background 140ms ease, box-shadow 140ms ease, opacity 160ms ease, transform 140ms ease;
 }
 
 [data-theme="dark"] .moe-tier-tile {
   background: rgba(255, 255, 255, 0.045);
-  border: 1px solid rgba(186, 210, 240, 0.15);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(186, 210, 240, 0.14);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.07);
 }
 
 .moe-tier-tile:not(.empty):hover {
-  background: rgba(255, 255, 255, 0.94);
-  border-color: rgba(0, 98, 204, 0.34);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 1), 0 3px 10px rgba(15, 35, 70, 0.07);
+  background: rgba(255, 255, 255, 0.96);
+  border-color: rgba(0, 98, 204, 0.30);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 1), 0 3px 10px rgba(15, 35, 70, 0.065);
+  transform: translateY(-1px);
 }
 
 [data-theme="dark"] .moe-tier-tile:not(.empty):hover {
-  background: rgba(255, 255, 255, 0.085);
-  border-color: rgba(148, 196, 255, 0.38);
+  background: rgba(255, 255, 255, 0.08);
+  border-color: rgba(148, 196, 255, 0.34);
 }
 
 .moe-tier-tile.selected {
-  background: rgba(255, 255, 255, 0.96);
+  background: rgba(255, 255, 255, 0.98);
   border-color: var(--accent);
-  box-shadow: 0 0 0 2px var(--accent-soft), 0 2px 8px rgba(0, 98, 204, 0.12);
+  box-shadow: 0 0 0 2px var(--accent-soft), 0 2px 8px rgba(0, 98, 204, 0.11);
 }
 
 [data-theme="dark"] .moe-tier-tile.selected {
@@ -932,7 +1053,7 @@
 
 .moe-tier-tile.empty {
   cursor: default;
-  opacity: 0.56;
+  opacity: 0.52;
 }
 
 .moe-tier-head {
@@ -945,10 +1066,17 @@
 .moe-tier-label {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: 6px;
   font-size: 12px;
   font-weight: 600;
   color: var(--text-primary);
+}
+
+.moe-tier-swatch {
+  width: 9px;
+  height: 9px;
+  border-radius: 999px;
+  flex-shrink: 0;
 }
 
 .moe-tier-code {
@@ -982,12 +1110,158 @@
 
 .moe-die-stage {
   width: 100%;
-  padding: 4px 10px 10px;
+  padding: 2px 0 0;
+}
+
+.moe-canvas-wrap {
+  width: 100%;
 }
 
 .moe-die-canvas {
   display: block;
+  width: 100%;
   cursor: crosshair;
+}
+
+/* Quantum Neural Flow 2.0 view */
+.moe-flow-stage {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.moe-flow-fiber-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 4px;
+}
+
+.moe-fiber-lbl {
+  font-size: 10.5px;
+  font-weight: 550;
+  color: var(--text-tertiary);
+  white-space: nowrap;
+}
+
+.moe-flow-fiber {
+  position: relative;
+  flex: 1;
+  height: 7.5px;
+  border-radius: 999px;
+  overflow: hidden;
+  display: flex;
+  background: rgba(148, 175, 212, 0.16);
+  cursor: crosshair;
+}
+
+[data-theme="dark"] .moe-flow-fiber {
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.moe-fiber-scan {
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 22%;
+  pointer-events: none;
+  background: linear-gradient(
+    90deg,
+    rgba(0, 112, 243, 0) 0%,
+    rgba(255, 255, 255, 0.92) 50%,
+    rgba(0, 112, 243, 0) 100%
+  );
+  animation: moeFiberScan 3.4s cubic-bezier(0.42, 0, 0.25, 1) infinite;
+}
+
+[data-theme="dark"] .moe-fiber-scan {
+  background: linear-gradient(
+    90deg,
+    rgba(52, 232, 170, 0) 0%,
+    rgba(220, 255, 244, 0.85) 50%,
+    rgba(52, 232, 170, 0) 100%
+  );
+}
+
+.moe-fiber-scan.warn {
+  background: linear-gradient(
+    90deg,
+    rgba(245, 158, 11, 0) 0%,
+    rgba(254, 243, 199, 0.92) 50%,
+    rgba(245, 158, 11, 0) 100%
+  );
+}
+
+.moe-flow-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 14px;
+  padding: 0 4px;
+}
+
+.moe-fiber-wrap {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1;
+  min-width: 190px;
+}
+
+.moe-dormant-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--text-tertiary);
+  white-space: nowrap;
+}
+
+.moe-dormant-chip {
+  padding: 1.5px 7px;
+  border-radius: 6px;
+  font-size: 10.5px;
+  font-weight: 550;
+  color: var(--text-tertiary);
+  border: 1px solid rgba(148, 175, 212, 0.28);
+  background: rgba(255, 255, 255, 0.45);
+}
+
+[data-theme="dark"] .moe-dormant-chip {
+  border-color: rgba(186, 210, 240, 0.14);
+  background: rgba(255, 255, 255, 0.04);
+}
+
+.moe-hw-summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 10.5px;
+  color: var(--text-tertiary);
+  white-space: nowrap;
+}
+
+.moe-hw-pill {
+  padding: 1.5px 7px;
+  border-radius: 6px;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  border: 1px solid rgba(148, 175, 212, 0.28);
+  background: rgba(255, 255, 255, 0.52);
+}
+
+[data-theme="dark"] .moe-hw-pill {
+  border-color: rgba(186, 210, 240, 0.16);
+  background: rgba(255, 255, 255, 0.05);
+}
+
+/* Silicon Floorplan Wafer 2.0 view */
+.moe-wafer-stage {
+  position: relative;
+  width: 100%;
+  border-radius: 12px;
+  overflow: hidden;
 }
 
 /* ---- Update Preview & Auto-Repair Stepper ---- */

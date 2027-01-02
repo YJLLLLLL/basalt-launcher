@@ -5,10 +5,18 @@ import { fmtKt, fmtNum } from "../lib/format";
 import { useApp } from "../lib/store";
 
 export const SlotsPage: React.FC = () => {
-  const { snapshot, settings, patchSettings, t } = useApp();
-  const slots = snapshot?.slots || [];
-  const engTotal = snapshot?.live?.slots?.total || snapshot?.engine?.batch_slots || slots.length;
+  const { snapshot, lastSnapshot, hw, settings, patchSettings, t } = useApp();
+  const M = snapshot || lastSnapshot;
+  const slots = M?.slots || [];
+  const engTotal = M?.live?.slots?.total || M?.engine?.batch_slots || slots.length;
   const want = Math.max(settings.slots, engTotal, slots.length);
+  const gpusCount = (M?.hardware?.gpus?.length ? M.hardware.gpus.length : hw?.data?.gpus?.length) || 1;
+  const tierArr = Array.isArray(M?.experts_map?.tier) ? M!.experts_map!.tier! : [];
+  const tierCounts = [0, 0, 0, 0];
+  for (const tv of tierArr) {
+    if (tv >= 0 && tv <= 3) tierCounts[tv]++;
+  }
+  const cpuIsSsd = tierCounts[2] === 0 && tierCounts[3] > 0;
 
   return (
     <div className="page-container">
@@ -132,11 +140,20 @@ export const SlotsPage: React.FC = () => {
                     <span className="kv-k">{t("slots.lookups")}</span>
                     <span className="kv-v tabular">
                       {hit
-                        ? `${t("ov.tier.vram")} ${Math.round((hit.vram || 0) * 100)}% · ${t("ov.tier.peer")} ${Math.round(
-                            (hit.peer || 0) * 100
-                          )}% · ${t("ov.tier.ram")} ${Math.round((hit.cpu || 0) * 100)}%${
-                            hit.lookups_s ? ` · ${hit.lookups_s}/s` : ""
-                          }`
+                        ? (() => {
+                            const showPeer = gpusCount >= 2 || (hit.peer || 0) > 0.005;
+                            const parts = [`${t("ov.tier.vram")} ${Math.round((hit.vram || 0) * 100)}%`];
+                            if (showPeer) {
+                              parts.push(`${t("ov.tier.peer")} ${Math.round((hit.peer || 0) * 100)}%`);
+                            }
+                            parts.push(
+                              `${cpuIsSsd ? (settings.lang === "zh" ? "固态盘" : "SSD") : t("ov.tier.ram")} ${Math.round(
+                                (hit.cpu || 0) * 100
+                              )}%`
+                            );
+                            if (hit.lookups_s) parts.push(`${hit.lookups_s}/s`);
+                            return parts.join(" · ");
+                          })()
                         : settings.lang === "zh"
                         ? "尚无专家查找记录"
                         : "No lookups yet"}
@@ -146,8 +163,10 @@ export const SlotsPage: React.FC = () => {
                     <SegBar
                       segments={[
                         { frac: hit.vram || 0, color: "var(--green-bright)" },
-                        { frac: hit.peer || 0, color: "var(--accent)" },
-                        { frac: hit.cpu || 0, color: "var(--orange-bright)" },
+                        ...(gpusCount >= 2 || (hit.peer || 0) > 0.005
+                          ? [{ frac: hit.peer || 0, color: "var(--accent)" }]
+                          : []),
+                        { frac: hit.cpu || 0, color: cpuIsSsd ? "#8B5CF6" : "var(--orange-bright)" },
                       ]}
                     />
                   ) : (

@@ -1,7 +1,9 @@
-import React, { useState } from "react";
+import React, { useMemo, useState } from "react";
 import { fmtBytes, fmtSpeed } from "../lib/format";
 import { useApp } from "../lib/store";
 import { invokeCmd } from "../lib/tauri";
+import type { EngineVersionInfo } from "../lib/types";
+import { Icon } from "./Icons";
 import { MarkdownView } from "./MarkdownView";
 
 export const Card: React.FC<{
@@ -396,6 +398,454 @@ export const UpdateModal: React.FC = () => {
                   ? "下载更新"
                   : "Download Update"}
               </button>
+            )}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+interface EngineRepairRes {
+  ok: boolean;
+  path: string;
+  repaired_venv?: boolean;
+  repaired_cublas?: boolean;
+  has_venv?: boolean;
+  has_cublas?: boolean;
+  log?: string;
+  error?: string;
+}
+
+interface EngineInstallRes {
+  path: string;
+  repair?: EngineRepairRes;
+  restarted?: boolean;
+  was_running?: boolean;
+}
+
+function parseVerNums(v?: string | null): [number, number, number] {
+  if (!v) return [0, 0, 0];
+  const nums = v
+    .split(/[^0-9]+/)
+    .filter(Boolean)
+    .map((x) => parseInt(x, 10) || 0);
+  return [nums[0] || 0, nums[1] || 0, nums[2] || 0];
+}
+
+function cmpVerNums(a?: string | null, b?: string | null): number {
+  const va = parseVerNums(a);
+  const vb = parseVerNums(b);
+  for (let i = 0; i < 3; i++) {
+    if (va[i] !== vb[i]) return va[i] > vb[i] ? 1 : -1;
+  }
+  return 0;
+}
+
+function missingDeps(v: EngineVersionInfo, zh: boolean): string[] {
+  const miss: string[] = [];
+  if (!v.has_venv) miss.push(zh ? "Python 依赖环境 (.venv)" : "Python .venv");
+  if (!v.has_cublas) miss.push(zh ? "CUDA 13 cuBLAS 运行库" : "CUDA 13 cuBLAS");
+  return miss;
+}
+
+export const EngineUpdateModal: React.FC = () => {
+  const {
+    engineUpdate,
+    engineUpdateModalOpen,
+    setEngineUpdateModalOpen,
+    engineDownload,
+    engineCache,
+    engineProc,
+    connected,
+    settings,
+    clearEngineRepair,
+    refreshEngineCache,
+    checkEngineUpdate,
+    toast,
+    t,
+  } = useApp();
+
+  const [installingEng, setInstallingEng] = useState(false);
+  const [repairingEng, setRepairingEng] = useState(false);
+  const [installOutcome, setInstallOutcome] = useState<EngineInstallRes | null>(null);
+  const [installErr, setInstallErr] = useState("");
+
+  const zh = settings.lang === "zh";
+  const rel = engineUpdate?.release || null;
+  const latestTag = engineUpdate?.latest || rel?.tag || "";
+  const { versions, activeVer } = engineCache;
+
+  const activeItem = useMemo(() => versions.find((v) => v.active) || null, [versions]);
+  const localLatestHit = useMemo(() => {
+    if (!latestTag) return null;
+    return versions.find((v) => cmpVerNums(v.version, latestTag) >= 0) || null;
+  }, [versions, latestTag]);
+  const localLatestMiss = localLatestHit ? missingDeps(localLatestHit, zh) : [];
+  const verdict =
+    activeItem && latestTag && cmpVerNums(activeItem.version, latestTag) >= 0
+      ? "up_to_date"
+      : localLatestHit
+      ? "newer_local"
+      : "outdated";
+
+  const isRunning =
+    engineProc.state === "running" || engineProc.state === "starting" || engineProc.state === "ready" || connected;
+  const dlActive =
+    installingEng ||
+    repairingEng ||
+    engineDownload?.state === "downloading" ||
+    engineDownload?.state === "unzipping" ||
+    engineDownload?.state === "repairing";
+  const dlFrac =
+    engineDownload && engineDownload.total > 0 ? Math.min(1, engineDownload.done / engineDownload.total) : 0;
+
+  const stageIdx = useMemo(() => {
+    if (installOutcome) return installOutcome.repair?.ok ? 4 : 3;
+    if (!dlActive) return -1;
+    if (repairingEng) return 2;
+    const st = engineDownload?.stage || "dl";
+    if (st === "dl") return 0;
+    if (st === "unzip") return 1;
+    if (st === "repair_uv" || st === "repair_venv" || st === "repair_cublas") return 2;
+    if (st === "repair_doctor") return 3;
+    if (st === "repair_done" || st === "done") return 4;
+    return 2;
+  }, [dlActive, engineDownload?.stage, installOutcome, repairingEng]);
+
+  const destPreviewDir = useMemo(() => {
+    const base =
+      activeItem?.path.replace(/[\\/][^\\/]+$/, "") ||
+      settings.engine_cwd ||
+      "D:\\Basalt";
+    const verClean = (rel?.tag || latestTag || "").replace(/^v/, "");
+    return verClean ? `${base}\\basalt-v${verClean}` : base;
+  }, [activeItem?.path, latestTag, rel?.tag, settings.engine_cwd]);
+
+  React.useEffect(() => {
+    if (engineUpdateModalOpen) {
+      setInstallOutcome(null);
+      setInstallErr("");
+    }
+  }, [engineUpdateModalOpen, rel?.tag]);
+
+  if (!engineUpdateModalOpen || !rel) return null;
+
+  const handleInstall = async () => {
+    setInstallingEng(true);
+    setInstallOutcome(null);
+    setInstallErr("");
+    clearEngineRepair();
+    try {
+      const res = await invokeCmd<EngineInstallRes>("download_engine_release", {
+        release: rel,
+        autoRepair: true,
+      });
+      setInstallOutcome(res);
+      if (res?.repair?.ok) {
+        toast(
+          res.restarted
+            ? zh
+              ? `已更新到 ${latestTag}、自动配置环境并重启引擎`
+              : `Updated to ${latestTag}, repaired env, and restarted`
+            : zh
+            ? `已安装 ${latestTag} 并完成环境配置与自检`
+            : `Installed & configured ${latestTag}`
+        );
+      } else {
+        toast(
+          zh
+            ? `已解压 ${latestTag}，但环境自检存在告警，请查看详情`
+            : `Extracted ${latestTag}, but environment check reported warnings`
+        );
+      }
+      const { ver } = await refreshEngineCache({ deep: false, silent: false });
+      await checkEngineUpdate(false, ver || undefined);
+    } catch (e) {
+      const msg = String(e);
+      setInstallErr(msg);
+      toast(msg);
+    } finally {
+      setInstallingEng(false);
+    }
+  };
+
+  const handleRepairLocal = async () => {
+    if (!localLatestHit || dlActive) return;
+    setRepairingEng(true);
+    setInstallOutcome(null);
+    setInstallErr("");
+    clearEngineRepair();
+    try {
+      const res = await invokeCmd<EngineRepairRes>("repair_engine_env", {
+        path: localLatestHit.path,
+        switchAfter: true,
+      });
+      setInstallOutcome({ path: localLatestHit.path, repair: res });
+      if (res?.ok) {
+        toast(
+          zh
+            ? `${localLatestHit.name} 环境修复成功，已设为当前使用引擎`
+            : `Repaired and activated ${localLatestHit.name}`
+        );
+      } else {
+        toast(
+          zh
+            ? `修复过程遇到异常：${res?.error || "请查看下方修复日志排查"}`
+            : `Repair finished with issues: ${res?.error || "check log below"}`
+        );
+      }
+      const { ver } = await refreshEngineCache({ deep: false, silent: false });
+      await checkEngineUpdate(false, ver || undefined);
+    } catch (e) {
+      const msg = String(e);
+      setInstallErr(msg);
+      toast(msg);
+    } finally {
+      setRepairingEng(false);
+    }
+  };
+
+  const handleCancel = async () => {
+    try {
+      await invokeCmd("cancel_engine_download");
+      toast(zh ? "已取消引擎下载" : "Engine download cancelled");
+    } catch (e) {
+      toast(String(e));
+    }
+  };
+
+  const handleSkip = () => {
+    try {
+      window.localStorage.setItem("basalt_skip_engine_ver", rel.tag);
+    } catch {
+      // ignore storage failures
+    }
+    setEngineUpdateModalOpen(false);
+    toast(
+      zh
+        ? `已忽略引擎 ${rel.tag} 自动提醒（仍可在引擎页手动检查更新）`
+        : `Skipped engine ${rel.tag} popup (still available on Engine page)`
+    );
+  };
+
+  return (
+    <div
+      className="modal-backdrop"
+      onClick={() => {
+        if (!dlActive) setEngineUpdateModalOpen(false);
+      }}
+    >
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label="Basalt Engine Update"
+        className="modal-card"
+        style={{ maxWidth: 660 }}
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="row-between">
+          <div className="row-gap">
+            <div className="modal-title">
+              {zh ? "发现 Basalt 引擎新版本" : "Basalt Engine Update"}
+            </div>
+            <Chip tone="blue">
+              v{activeVer || "–"} → {rel.tag}
+            </Chip>
+          </div>
+          {rel.published && <Chip tone="gray">{rel.published.slice(0, 10)}</Chip>}
+        </div>
+
+        <div className="modal-meta-grid">
+          <div>
+            <div style={{ color: "var(--text-tertiary)", marginBottom: 2 }}>
+              {zh ? "安装包" : "Package"}
+            </div>
+            <div className="mono" style={{ fontWeight: 600, wordBreak: "break-all" }}>
+              {engineUpdate?.asset_name || "basalt-windows-x64.zip"}
+            </div>
+          </div>
+          <div>
+            <div style={{ color: "var(--text-tertiary)", marginBottom: 2 }}>
+              {zh ? "体积" : "Size"}
+            </div>
+            <div className="tabular" style={{ fontWeight: 600 }}>
+              {engineUpdate?.asset_size ? fmtBytes(engineUpdate.asset_size) : zh ? "未知" : "Unknown"}
+            </div>
+          </div>
+          <div>
+            <div style={{ color: "var(--text-tertiary)", marginBottom: 2 }}>
+              {zh ? "安装目录（保留旧版）" : "Install Dir (keeps old)"}
+            </div>
+            <div className="mono" style={{ fontWeight: 600, wordBreak: "break-all" }}>
+              {destPreviewDir}
+            </div>
+          </div>
+        </div>
+
+        <div>
+          <div className="row-between" style={{ marginBottom: 6 }}>
+            <span style={{ fontSize: 13, fontWeight: 700, color: "var(--text-primary)" }}>
+              {zh ? "本次更新内容" : "What's New"}
+            </span>
+            {rel.url && (
+              <a
+                href={rel.url}
+                target="_blank"
+                rel="noreferrer"
+                className="md-link"
+                style={{ fontSize: 12 }}
+              >
+                {zh ? "在 GitHub 查看完整说明 ↗" : "View on GitHub ↗"}
+              </a>
+            )}
+          </div>
+          <div className="modal-notes-box">
+            {rel.body ? (
+              <MarkdownView text={rel.body} />
+            ) : (
+              <div style={{ color: "var(--text-secondary)", fontSize: 13 }}>
+                {zh ? "上游 Release 未附带文字更新说明，可点击右上角在 GitHub 查看提交记录。" : "No release notes text attached."}
+              </div>
+            )}
+          </div>
+        </div>
+
+        <div>
+          <div style={{ fontSize: 12, fontWeight: 650, color: "var(--text-secondary)", marginBottom: 6 }}>
+            {zh
+              ? "全自动升级流程（旧版本目录将保留，随时可回切）："
+              : "Automated upgrade pipeline (previous version preserved for rollback):"}
+          </div>
+          <div className="pipeline-steps">
+            {[
+              zh ? "1. 镜像下载" : "1. Download",
+              zh ? "2. 解压标记" : "2. Extract",
+              zh ? "3. 配 .venv/cuBLAS" : "3. .venv & cuBLAS",
+              zh ? "4. 自检并切换" : "4. Verify & Switch",
+            ].map((lbl, idx) => {
+              const cls =
+                installErr && stageIdx === idx
+                  ? "error"
+                  : stageIdx > idx
+                  ? "done"
+                  : stageIdx === idx && dlActive
+                  ? "active"
+                  : "";
+              return (
+                <div key={lbl} className={`pipeline-step ${cls}`}>
+                  <span>{cls === "done" ? "✓" : cls === "active" ? "●" : cls === "error" ? "!" : "○"}</span>
+                  <span>{lbl}</span>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+
+        {dlActive && (
+          <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+            <div className="row-between" style={{ fontSize: 12.5, fontWeight: 600 }}>
+              <span>
+                {repairingEng || engineDownload?.state === "repairing"
+                  ? engineDownload?.detail || (zh ? "正在自动配置 .venv 与 CUDA 13 cuBLAS…" : "Configuring .venv & cuBLAS…")
+                  : engineDownload?.stage === "unzip"
+                  ? zh
+                    ? "正在解压新版引擎并写入版本号…"
+                    : "Extracting archive…"
+                  : zh
+                  ? "正在下载引擎安装包（国内镜像优先）…"
+                  : "Downloading engine archive…"}
+              </span>
+              <span className="tabular mono">
+                {engineDownload?.stage === "dl" && !repairingEng
+                  ? `${fmtBytes(engineDownload.done)} / ${fmtBytes(engineDownload.total)} · ${fmtSpeed(engineDownload.speed)}`
+                  : engineDownload?.stage === "unzip"
+                  ? `${Math.round(dlFrac * 100)}%`
+                  : ""}
+              </span>
+            </div>
+            <MeterBar
+              frac={repairingEng || engineDownload?.state === "repairing" ? 0.82 : dlFrac}
+              active={dlActive}
+              color="var(--accent)"
+              height={8}
+            />
+          </div>
+        )}
+
+        {installErr && (
+          <div style={{ fontSize: 12.5, color: "var(--red-text)", fontWeight: 600 }}>{installErr}</div>
+        )}
+
+        {installOutcome && (
+          <div
+            style={{
+              padding: "10px 12px",
+              borderRadius: 9,
+              background: installOutcome.repair?.ok ? "var(--green-soft)" : "var(--orange-soft)",
+              fontSize: 12.5,
+              display: "flex",
+              flexDirection: "column",
+              gap: 6,
+            }}
+          >
+            <strong style={{ color: installOutcome.repair?.ok ? "var(--green-text)" : "var(--orange-text)" }}>
+              {installOutcome.repair?.ok
+                ? installOutcome.restarted
+                  ? zh
+                    ? "升级完成：已自动配置 .venv / cuBLAS、通过 basalt doctor 自检并重启引擎！"
+                    : "Upgrade complete: .venv/cuBLAS verified and engine restarted!"
+                  : zh
+                  ? "升级完成：已自动配置 .venv / cuBLAS、通过 basalt doctor 自检并设为当前引擎！"
+                  : "Upgrade complete: .venv/cuBLAS verified and activated!"
+                : zh
+                ? "引擎已解压切换，但自动修复存在告警，请查看下方日志："
+                : "Engine extracted, but auto-repair reported issues:"}
+            </strong>
+            {installOutcome.repair?.log && (
+              <pre className="code-block" style={{ maxHeight: 130, overflowY: "auto" }}>
+                {installOutcome.repair.log}
+              </pre>
+            )}
+          </div>
+        )}
+
+        <div className="modal-footer" style={{ justifyContent: "space-between" }}>
+          <div>
+            {!dlActive && !installOutcome && verdict === "outdated" && (
+              <button type="button" className="btn btn-secondary" onClick={handleSkip}>
+                {zh ? "忽略此版本" : "Skip Version"}
+              </button>
+            )}
+          </div>
+          <div className="row-gap">
+            {dlActive && !repairingEng ? (
+              <button type="button" className="btn btn-danger" onClick={handleCancel}>
+                {t("common.cancel")}
+              </button>
+            ) : dlActive ? null : (
+              <>
+                <button type="button" className="btn btn-secondary" onClick={() => setEngineUpdateModalOpen(false)}>
+                  {installOutcome ? t("common.close") : zh ? "暂不更新" : "Not Now"}
+                </button>
+                {!installOutcome &&
+                  (verdict === "newer_local" && localLatestHit && localLatestMiss.length > 0 ? (
+                    <button type="button" className="btn btn-primary" onClick={handleRepairLocal}>
+                      {zh ? `一键修复已下载的 ${latestTag} 并切换` : `Repair Local ${latestTag} & Switch`}
+                    </button>
+                  ) : (
+                    <button type="button" className="btn btn-primary" onClick={handleInstall}>
+                      <Icon name="download" size={14} />
+                      {isRunning
+                        ? zh
+                          ? `停止引擎并升级到 ${rel.tag}`
+                          : `Stop & Upgrade to ${rel.tag}`
+                        : zh
+                        ? `确认下载并自动配置 ${rel.tag}`
+                        : `Download & Auto-Setup ${rel.tag}`}
+                    </button>
+                  ))}
+              </>
             )}
           </div>
         </div>

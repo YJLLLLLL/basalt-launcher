@@ -1,8 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { Icon } from "../components/Icons";
-import { MarkdownView } from "../components/MarkdownView";
 import { Card, Chip, MeterBar, Segmented, Switch } from "../components/Ui";
-import { fmtBytes, fmtSpeed } from "../lib/format";
+import { fmtBytes } from "../lib/format";
 import { useApp } from "../lib/store";
 import { invokeCmd, isTauriEnv, pickPathDialog } from "../lib/tauri";
 import type { EngineVersionInfo } from "../lib/types";
@@ -32,13 +31,6 @@ interface RepairResult {
   doctor?: DoctorResult;
   log?: string;
   error?: string;
-}
-
-interface InstallResult {
-  path: string;
-  repair?: RepairResult;
-  restarted?: boolean;
-  was_running?: boolean;
 }
 
 function parseVer(v?: string | null): [number, number, number] {
@@ -77,6 +69,8 @@ export const EnginePage: React.FC = () => {
     engineUpdate,
     engineDownload,
     engineRepair,
+    engineUpdateModalOpen,
+    setEngineUpdateModalOpen,
     clearEngineRepair,
     patchSettings,
     startEngine,
@@ -101,12 +95,8 @@ export const EnginePage: React.FC = () => {
   const effectivePortPid = portPid || engineProc.port_pid;
   const [saving, setSaving] = useState(false);
 
-  // Engine updates, preview modal & repair state
+  // Engine updates state
   const [checkingUpd, setCheckingUpd] = useState(false);
-  const [installingEng, setInstallingEng] = useState(false);
-  const [installOutcome, setInstallOutcome] = useState<InstallResult | null>(null);
-  const [installErr, setInstallErr] = useState("");
-  const [releaseModalOpen, setReleaseModalOpen] = useState(false);
 
   // Standalone repair state
   const [repairingPath, setRepairingPath] = useState<string | null>(null);
@@ -172,9 +162,7 @@ export const EnginePage: React.FC = () => {
       if (res?.state === "outdated" && res.release) {
         const alreadyOnDisk = versions.some((v) => cmpVer(v.version, res.latest) >= 0);
         if (!alreadyOnDisk) {
-          setInstallOutcome(null);
-          setInstallErr("");
-          setReleaseModalOpen(true);
+          setEngineUpdateModalOpen(true);
         }
       }
     } finally {
@@ -183,53 +171,11 @@ export const EnginePage: React.FC = () => {
   };
 
   const openUpdatePreview = () => {
-    setInstallOutcome(null);
-    setInstallErr("");
-    setReleaseModalOpen(true);
-  };
-
-  const handleInstallEngine = async () => {
-    if (!engineUpdate?.release) return;
-    setInstallingEng(true);
-    setInstallOutcome(null);
-    setInstallErr("");
-    clearEngineRepair();
-    try {
-      const res = await invokeCmd<InstallResult>("download_engine_release", {
-        release: engineUpdate.release,
-        autoRepair: true,
-      });
-      setInstallOutcome(res);
-      if (res?.repair?.ok) {
-        toast(
-          res.restarted
-            ? zh
-              ? `已更新到 ${engineUpdate.latest}、自动配置环境并重启引擎`
-              : `Updated to ${engineUpdate.latest}, repaired env, and restarted`
-            : zh
-            ? `已安装 ${engineUpdate.latest} 并完成环境配置与自检`
-            : `Installed & configured ${engineUpdate.latest}`
-        );
-      } else {
-        toast(
-          zh
-            ? `已解压 ${engineUpdate.latest}，但环境自检存在告警，请查看详情`
-            : `Extracted ${engineUpdate.latest}, but environment check reported warnings`
-        );
-      }
-      const { ver } = await loadAll();
-      await checkEngineUpdate(false, ver || undefined);
-    } catch (e) {
-      const msg = String(e);
-      setInstallErr(msg);
-      toast(msg);
-    } finally {
-      setInstallingEng(false);
-    }
+    setEngineUpdateModalOpen(true);
   };
 
   const handleRepairVersion = async (v: EngineVersionInfo, switchAfter = false) => {
-    if (repairingPath || installingEng) return;
+    if (repairingPath || dlActive) return;
     setRepairingPath(v.path);
     setLastRepairResult(null);
     clearEngineRepair();
@@ -270,15 +216,6 @@ export const EnginePage: React.FC = () => {
       toast(msg);
     } finally {
       setRepairingPath(null);
-    }
-  };
-
-  const handleCancelEngineDownload = async () => {
-    try {
-      await invokeCmd("cancel_engine_download");
-      toast(zh ? "已取消引擎下载" : "Engine download cancelled");
-    } catch (e) {
-      toast(String(e));
     }
   };
 
@@ -450,35 +387,10 @@ export const EnginePage: React.FC = () => {
   const isRunning =
     engineProc.state === "running" || engineProc.state === "starting" || engineProc.state === "ready" || connected;
   const dlActive =
-    installingEng ||
     engineDownload?.state === "downloading" ||
     engineDownload?.state === "unzipping" ||
     engineDownload?.state === "repairing";
-  const dlFrac =
-    engineDownload && engineDownload.total > 0 ? Math.min(1, engineDownload.done / engineDownload.total) : 0;
-
-  // Step status helper for the 4-stage update modal stepper
-  const stageIdx = useMemo(() => {
-    if (installOutcome) return installOutcome.repair?.ok ? 4 : 3;
-    if (!dlActive) return -1;
-    const st = engineDownload?.stage || "dl";
-    if (st === "dl") return 0;
-    if (st === "unzip") return 1;
-    if (st === "repair_uv" || st === "repair_venv" || st === "repair_cublas") return 2;
-    if (st === "repair_doctor") return 3;
-    if (st === "repair_done" || st === "done") return 4;
-    return 2;
-  }, [dlActive, engineDownload?.stage, installOutcome]);
-
   const localLatestMiss = localLatestHit ? missingList(localLatestHit, zh) : [];
-  const destPreviewDir = useMemo(() => {
-    const base =
-      activeItem?.path.replace(/[\\/][^\\/]+$/, "") ||
-      settings.engine_cwd ||
-      "D:\\Basalt";
-    const verClean = (engineUpdate?.release?.tag || latestTag || "").replace(/^v/, "");
-    return verClean ? `${base}\\basalt-v${verClean}` : base;
-  }, [activeItem?.path, engineUpdate?.release?.tag, latestTag, settings.engine_cwd]);
 
   return (
     <div className="page-container">
@@ -851,7 +763,7 @@ export const EnginePage: React.FC = () => {
         )}
 
         {/* Live Repair Progress Panel (for any version currently repairing or just finished) */}
-        {(repairingPath || engineRepair || lastRepairResult) && !releaseModalOpen && (
+        {(repairingPath || engineRepair || lastRepairResult) && !engineUpdateModalOpen && (
           <div
             style={{
               padding: "12px 14px",
@@ -1239,235 +1151,6 @@ export const EnginePage: React.FC = () => {
           </div>
         )}
       </Card>
-
-      {/* Engine Update Preview, Formatted Release Notes & Auto-Repair Installer Modal */}
-      {releaseModalOpen && engineUpdate?.release && (
-        <div
-          className="modal-backdrop"
-          onClick={() => {
-            if (!dlActive) setReleaseModalOpen(false);
-          }}
-        >
-          <div
-            role="dialog"
-            aria-modal="true"
-            aria-label="Basalt Engine Update"
-            className="modal-card"
-            style={{ maxWidth: 660 }}
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="row-between">
-              <div className="row-gap">
-                <div className="modal-title">
-                  {zh ? "Basalt 引擎更新预览" : "Basalt Engine Update"}
-                </div>
-                <Chip tone="blue">
-                  v{activeVer || "–"} → {engineUpdate.release.tag}
-                </Chip>
-              </div>
-              {engineUpdate.release.published && (
-                <Chip tone="gray">{engineUpdate.release.published.slice(0, 10)}</Chip>
-              )}
-            </div>
-
-            {/* Metadata Grid */}
-            <div className="modal-meta-grid">
-              <div>
-                <div style={{ color: "var(--text-tertiary)", marginBottom: 2 }}>
-                  {zh ? "安装包" : "Package"}
-                </div>
-                <div className="mono" style={{ fontWeight: 600, wordBreak: "break-all" }}>
-                  {engineUpdate.asset_name || "basalt-windows-x64.zip"}
-                </div>
-              </div>
-              <div>
-                <div style={{ color: "var(--text-tertiary)", marginBottom: 2 }}>
-                  {zh ? "体积" : "Size"}
-                </div>
-                <div className="tabular" style={{ fontWeight: 600 }}>
-                  {engineUpdate.asset_size ? fmtBytes(engineUpdate.asset_size) : zh ? "未知" : "Unknown"}
-                </div>
-              </div>
-              <div>
-                <div style={{ color: "var(--text-tertiary)", marginBottom: 2 }}>
-                  {zh ? "安装目录（保留旧版）" : "Install Dir (keeps old)"}
-                </div>
-                <div className="mono" style={{ fontWeight: 600, wordBreak: "break-all" }}>
-                  {destPreviewDir}
-                </div>
-              </div>
-            </div>
-
-            {/* Formatted Release Notes ("更新了什么") */}
-            <div>
-              <div className="row-between" style={{ marginBottom: 6 }}>
-                <span style={{ fontSize: 13, fontWeight: 700, color: "var(--text-primary)" }}>
-                  {zh ? "本次更新内容" : "What's New"}
-                </span>
-                {engineUpdate.release.url && (
-                  <a
-                    href={engineUpdate.release.url}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="md-link"
-                    style={{ fontSize: 12 }}
-                  >
-                    {zh ? "在 GitHub 查看完整说明 ↗" : "View on GitHub ↗"}
-                  </a>
-                )}
-              </div>
-              <div className="modal-notes-box">
-                {engineUpdate.release.body ? (
-                  <MarkdownView text={engineUpdate.release.body} />
-                ) : (
-                  <div style={{ color: "var(--text-secondary)", fontSize: 13 }}>
-                    {zh ? "上游 Release 未附带文字更新说明，可点击右上角在 GitHub 查看提交记录。" : "No release notes text attached."}
-                  </div>
-                )}
-              </div>
-            </div>
-
-            {/* 4-Stage Automated Pipeline Stepper */}
-            <div>
-              <div style={{ fontSize: 12, fontWeight: 650, color: "var(--text-secondary)", marginBottom: 6 }}>
-                {zh
-                  ? "全自动升级流程（旧版本目录将保留，随时可回切）："
-                  : "Automated upgrade pipeline (previous version preserved for rollback):"}
-              </div>
-              <div className="pipeline-steps">
-                {[
-                  zh ? "1. 镜像下载" : "1. Download",
-                  zh ? "2. 解压标记" : "2. Extract",
-                  zh ? "3. 配 .venv/cuBLAS" : "3. .venv & cuBLAS",
-                  zh ? "4. 自检并切换" : "4. Verify & Switch",
-                ].map((lbl, idx) => {
-                  const cls =
-                    installErr && stageIdx === idx
-                      ? "error"
-                      : stageIdx > idx
-                      ? "done"
-                      : stageIdx === idx && dlActive
-                      ? "active"
-                      : "";
-                  return (
-                    <div key={lbl} className={`pipeline-step ${cls}`}>
-                      <span>{cls === "done" ? "✓" : cls === "active" ? "●" : cls === "error" ? "!" : "○"}</span>
-                      <span>{lbl}</span>
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-
-            {/* Live Progress / Outcome Inside Modal */}
-            {dlActive && engineDownload && (
-              <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-                <div className="row-between" style={{ fontSize: 12.5, fontWeight: 600 }}>
-                  <span>
-                    {engineDownload.state === "repairing"
-                      ? engineDownload.detail || (zh ? "正在自动配置 .venv 与 CUDA 13 cuBLAS…" : "Configuring .venv & cuBLAS…")
-                      : engineDownload.stage === "unzip"
-                      ? zh
-                        ? "正在解压新版引擎并写入版本号…"
-                        : "Extracting archive…"
-                      : zh
-                      ? "正在下载引擎安装包（国内镜像优先）…"
-                      : "Downloading engine archive…"}
-                  </span>
-                  <span className="tabular mono">
-                    {engineDownload.stage === "dl"
-                      ? `${fmtBytes(engineDownload.done)} / ${fmtBytes(engineDownload.total)} · ${fmtSpeed(engineDownload.speed)}`
-                      : engineDownload.stage === "unzip"
-                      ? `${Math.round(dlFrac * 100)}%`
-                      : ""}
-                  </span>
-                </div>
-                <MeterBar
-                  frac={engineDownload.state === "repairing" ? 0.82 : dlFrac}
-                  active={dlActive}
-                  color="var(--accent)"
-                  height={8}
-                />
-              </div>
-            )}
-
-            {installErr && (
-              <div style={{ fontSize: 12.5, color: "var(--red-text)", fontWeight: 600 }}>{installErr}</div>
-            )}
-
-            {installOutcome && (
-              <div
-                style={{
-                  padding: "10px 12px",
-                  borderRadius: 9,
-                  background: installOutcome.repair?.ok ? "var(--green-soft)" : "var(--orange-soft)",
-                  fontSize: 12.5,
-                  display: "flex",
-                  flexDirection: "column",
-                  gap: 6,
-                }}
-              >
-                <strong style={{ color: installOutcome.repair?.ok ? "var(--green-text)" : "var(--orange-text)" }}>
-                  {installOutcome.repair?.ok
-                    ? installOutcome.restarted
-                      ? zh
-                        ? "升级完成：已自动配置 .venv / cuBLAS、通过 basalt doctor 自检并重启引擎！"
-                        : "Upgrade complete: .venv/cuBLAS verified and engine restarted!"
-                      : zh
-                      ? "升级完成：已自动配置 .venv / cuBLAS、通过 basalt doctor 自检并设为当前引擎！"
-                      : "Upgrade complete: .venv/cuBLAS verified and activated!"
-                    : zh
-                    ? "引擎已解压切换，但自动修复存在告警，请查看下方日志："
-                    : "Engine extracted, but auto-repair reported issues:"}
-                </strong>
-                {installOutcome.repair?.log && (
-                  <pre className="code-block" style={{ maxHeight: 130, overflowY: "auto" }}>
-                    {installOutcome.repair.log}
-                  </pre>
-                )}
-              </div>
-            )}
-
-            <div className="modal-footer">
-              {dlActive ? (
-                <button type="button" className="btn btn-danger" onClick={handleCancelEngineDownload}>
-                  {t("common.cancel")}
-                </button>
-              ) : (
-                <>
-                  <button type="button" className="btn btn-secondary" onClick={() => setReleaseModalOpen(false)}>
-                    {installOutcome ? t("common.close") : zh ? "暂不更新" : "Not Now"}
-                  </button>
-                  {!installOutcome &&
-                    (verdict === "newer_local" && localLatestHit && localLatestMiss.length > 0 ? (
-                      <button
-                        type="button"
-                        className="btn btn-primary"
-                        onClick={() => {
-                          setReleaseModalOpen(false);
-                          handleRepairVersion(localLatestHit, true);
-                        }}
-                      >
-                        {zh ? `一键修复已下载的 ${latestTag} 并切换` : `Repair Local ${latestTag} & Switch`}
-                      </button>
-                    ) : (
-                      <button type="button" className="btn btn-primary" onClick={handleInstallEngine}>
-                        <Icon name="download" size={14} />
-                        {isRunning
-                          ? zh
-                            ? `停止引擎并升级到 ${engineUpdate.release.tag}`
-                            : `Stop & Upgrade to ${engineUpdate.release.tag}`
-                          : zh
-                          ? `确认下载并自动配置 ${engineUpdate.release.tag}`
-                          : `Download & Auto-Setup ${engineUpdate.release.tag}`}
-                      </button>
-                    ))}
-                </>
-              )}
-            </div>
-          </div>
-        </div>
-      )}
     </div>
   );
 };

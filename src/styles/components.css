@@ -512,6 +512,88 @@
   text-overflow: ellipsis;
 }
 
+.kpi-card-rich {
+  overflow: hidden;
+  padding: 13px 15px 11px;
+  gap: 5px;
+}
+
+.kpi-card-rich::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 2px;
+  opacity: 0;
+  transition: opacity 220ms ease;
+  pointer-events: none;
+}
+
+.kpi-card-rich.kpi-live-accent {
+  border-color: rgba(16, 185, 129, 0.34);
+  box-shadow: 0 2px 14px rgba(16, 185, 129, 0.10), var(--shadow-card);
+}
+
+.kpi-card-rich.kpi-live-accent::before {
+  opacity: 1;
+  background: linear-gradient(90deg, transparent, var(--accent), #34D399, transparent);
+}
+
+.kpi-card-rich.kpi-live-teal {
+  border-color: rgba(14, 165, 233, 0.36);
+  box-shadow: 0 2px 14px rgba(14, 165, 233, 0.11), var(--shadow-card);
+}
+
+.kpi-card-rich.kpi-live-teal::before {
+  opacity: 1;
+  background: linear-gradient(90deg, transparent, #38BDF8, var(--teal-bright), transparent);
+}
+
+.kpi-peak-tag {
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--text-tertiary);
+  white-space: nowrap;
+}
+
+.kpi-visual-foot {
+  margin-top: auto;
+  padding-top: 6px;
+}
+
+.kpi-mini-bars {
+  height: 44px;
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  align-items: end;
+  gap: 4px;
+  padding: 6px 2px 2px;
+}
+
+.kpi-mini-bar {
+  width: 100%;
+  min-height: 4px;
+  border-radius: 3.5px 3.5px 2px 2px;
+  background: linear-gradient(180deg, var(--green-bright) 0%, color-mix(in srgb, var(--green-bright) 60%, transparent) 100%);
+  opacity: 0.78;
+  transition: height 280ms cubic-bezier(0.22, 1, 0.36, 1), opacity 140ms ease, transform 140ms ease;
+}
+
+.kpi-mini-bar.zero {
+  background: var(--track-bg);
+  opacity: 0.5;
+}
+
+.kpi-card:hover .kpi-mini-bar:not(.zero) {
+  opacity: 0.96;
+}
+
+.kpi-mini-bar:not(.zero):hover {
+  transform: translateY(-2px);
+  opacity: 1;
+}
+
 /* ---- Buttons (Apple HIG Pill & Rounded Controls) ---- */
 .btn {
   display: inline-flex;
@@ -1187,10 +1269,97 @@
   }
 }
 
-/* Smooth GPU page entrance */
+/* Subtle crisp page switch (no vertical jump / pseudo-refresh feel) */
+@keyframes pageCrispIn {
+  from {
+    opacity: 0.94;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
 .page-container,
 .chat-layout {
-  animation: pageEnter 170ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: pageCrispIn 95ms ease-out both;
+}
+
+@keyframes statusRadarSmall {
+  0% {
+    transform: scale(1);
+    opacity: 0.62;
+  }
+  70%,
+  100% {
+    transform: scale(2.05);
+    opacity: 0;
+  }
+}
+
+@keyframes statusPingPong {
+  0% {
+    transform: translateX(-80%) skewX(-18deg);
+  }
+  50% {
+    transform: translateX(210%) skewX(-18deg);
+  }
+  100% {
+    transform: translateX(-80%) skewX(-18deg);
+  }
+}
+
+@keyframes statusSweepFast {
+  0% {
+    transform: translateX(-115%) skewX(-18deg);
+  }
+  100% {
+    transform: translateX(295%) skewX(-18deg);
+  }
+}
+
+@keyframes statusSweepStream {
+  0% {
+    transform: translateX(-125%) skewX(-20deg);
+  }
+  100% {
+    transform: translateX(305%) skewX(-20deg);
+  }
+}
+
+@keyframes statusIdleGlint {
+  0%,
+  55% {
+    transform: translateX(-120%) skewX(-20deg);
+    opacity: 0;
+  }
+  65% {
+    opacity: 0.72;
+  }
+  100% {
+    transform: translateX(310%) skewX(-20deg);
+    opacity: 0;
+  }
+}
+
+@keyframes statusRailSlide {
+  0% {
+    transform: translateX(-100%);
+  }
+  50% {
+    transform: translateX(185%);
+  }
+  100% {
+    transform: translateX(-100%);
+  }
+}
+
+@keyframes statusRailFlow {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(260%);
+  }
 }
 
 /* Live radar pulse ring on Topbar status dot & Overview KPI dots */
@@ -1199,7 +1368,6 @@
   position: relative;
 }
 
-.status-dot.pulse::after,
 .kpi-dot.pulse::after {
   content: "";
   position: absolute;
@@ -1210,17 +1378,75 @@
   animation: radarPulse 2.1s cubic-bezier(0.18, 0.89, 0.32, 1) infinite;
 }
 
-.status-dot.on {
-  color: var(--green-bright);
-}
-.status-dot.warn {
-  color: var(--orange-bright);
-}
-.status-dot.err {
-  color: var(--red-bright);
+.status-dot.pulse::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  background: currentColor;
+  pointer-events: none;
+  animation: statusRadarSmall 1.95s cubic-bezier(0.18, 0.89, 0.32, 1) infinite;
 }
 
-/* Subtle glass sweep inside Topbar status capsule during active inference */
+.status-dot.on {
+  background: var(--green-bright);
+  color: var(--green-bright);
+  box-shadow: 0 0 0 3px var(--green-soft);
+}
+.status-dot.reading {
+  background: #0EA5E9;
+  color: #0EA5E9;
+  box-shadow: 0 0 0 3px rgba(14, 165, 233, 0.18);
+}
+.status-dot.loading {
+  background: #3B82F6;
+  color: #3B82F6;
+  box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.18);
+}
+.status-dot.warn {
+  background: var(--orange-bright);
+  color: var(--orange-bright);
+  box-shadow: 0 0 0 3px var(--orange-soft);
+}
+.status-dot.err {
+  background: var(--red-bright);
+  color: var(--red-bright);
+  box-shadow: 0 0 0 3px var(--red-soft);
+}
+
+/* Live throughput pill inside Topbar status capsule */
+.status-rate {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 999px;
+  color: #047857;
+  background: rgba(16, 185, 129, 0.13);
+  border: 1px solid rgba(16, 185, 129, 0.28);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+[data-theme="dark"] .status-rate {
+  color: #34E8AA;
+  background: rgba(52, 232, 170, 0.14);
+  border-color: rgba(52, 232, 170, 0.30);
+}
+
+.status-rate.reading {
+  color: #0369A1;
+  background: rgba(14, 165, 233, 0.12);
+  border-color: rgba(14, 165, 233, 0.28);
+}
+
+[data-theme="dark"] .status-rate.reading {
+  color: #38BDF8;
+  background: rgba(56, 189, 248, 0.14);
+  border-color: rgba(56, 189, 248, 0.30);
+}
+
+/* 6-State Topbar liquid-glass kinetic status capsule */
 .top-switcher-anchor {
   position: relative;
   min-width: 0;
@@ -1230,6 +1456,12 @@
 
 .status-banner {
   position: relative;
+  isolation: isolate;
+}
+
+.status-banner > * {
+  position: relative;
+  z-index: 2;
 }
 
 .status-banner.clickable {
@@ -1248,32 +1480,255 @@
   box-shadow: 0 2px 12px rgba(0, 0, 0, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.12);
 }
 
-.status-banner.busy::after {
-  content: "";
-  position: absolute;
-  top: 0;
-  bottom: 0;
-  left: 0;
-  width: 36%;
-  background: linear-gradient(
-    90deg,
-    transparent,
-    rgba(245, 158, 11, 0.16) 45%,
-    rgba(255, 255, 255, 0.42) 52%,
-    transparent
-  );
+/* Shared beam and bottom rail layers */
+.status-banner::before,
+.status-banner::after {
   pointer-events: none;
-  animation: glassSweep 2.8s ease-in-out infinite;
+  z-index: 1;
 }
 
-[data-theme="dark"] .status-banner.busy::after {
+/* 1. Starting engine: reciprocating amber beam + sliding bottom rail */
+.status-banner.state-starting {
+  background: rgba(255, 250, 235, 0.88);
+  border-color: rgba(245, 158, 11, 0.42);
+  box-shadow: 0 0 0 1px rgba(245, 158, 11, 0.10), inset 0 1px 0 rgba(255, 255, 255, 0.85);
+}
+
+[data-theme="dark"] .status-banner.state-starting {
+  background: rgba(245, 158, 11, 0.10);
+  border-color: rgba(251, 191, 36, 0.38);
+}
+
+.status-banner.state-starting::after {
+  content: "";
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 44%;
   background: linear-gradient(
     90deg,
     transparent,
-    rgba(56, 189, 248, 0.16) 45%,
-    rgba(255, 255, 255, 0.16) 52%,
+    rgba(245, 158, 11, 0.28) 45%,
+    rgba(255, 255, 255, 0.62) 55%,
     transparent
   );
+  animation: statusPingPong 1.85s ease-in-out infinite;
+}
+
+.status-banner.state-starting::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  height: 2px;
+  width: 42%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, transparent, #F59E0B, #FDE68A, transparent);
+  animation: statusRailSlide 1.6s ease-in-out infinite;
+}
+
+/* 2. Loading model weights: indigo -> sky continuous wave */
+.status-banner.state-loading {
+  background: rgba(239, 246, 255, 0.90);
+  border-color: rgba(59, 130, 246, 0.38);
+  box-shadow: 0 0 12px rgba(59, 130, 246, 0.10), inset 0 1px 0 rgba(255, 255, 255, 0.90);
+}
+
+[data-theme="dark"] .status-banner.state-loading {
+  background: rgba(59, 130, 246, 0.12);
+  border-color: rgba(96, 165, 250, 0.40);
+}
+
+.status-banner.state-loading::after {
+  content: "";
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 42%;
+  background: linear-gradient(
+    90deg,
+    transparent,
+    rgba(99, 102, 241, 0.24) 36%,
+    rgba(56, 189, 248, 0.34) 55%,
+    transparent
+  );
+  animation: statusSweepFast 1.5s linear infinite;
+}
+
+.status-banner.state-loading::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  height: 2px;
+  width: 44%;
+  background: linear-gradient(90deg, transparent, #6366F1, #38BDF8, transparent);
+  animation: statusRailFlow 1.45s linear infinite;
+}
+
+/* 3. Prefill / reading prompt: fast aurora cyan wavefront */
+.status-banner.state-reading {
+  background: rgba(236, 250, 255, 0.92);
+  border-color: rgba(14, 165, 233, 0.46);
+  box-shadow: 0 0 14px rgba(14, 165, 233, 0.16), inset 0 1px 0 rgba(255, 255, 255, 0.92);
+}
+
+[data-theme="dark"] .status-banner.state-reading {
+  background: rgba(14, 165, 233, 0.14);
+  border-color: rgba(56, 189, 248, 0.48);
+  box-shadow: 0 0 16px rgba(56, 189, 248, 0.18), inset 0 1px 0 rgba(255, 255, 255, 0.10);
+}
+
+.status-banner.state-reading::after {
+  content: "";
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 48%;
+  background: linear-gradient(
+    90deg,
+    transparent,
+    rgba(14, 165, 233, 0.30) 44%,
+    rgba(255, 255, 255, 0.68) 54%,
+    transparent
+  );
+  animation: statusSweepFast 1.25s cubic-bezier(0.35, 0, 0.2, 1) infinite;
+}
+
+.status-banner.state-reading::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  height: 2px;
+  width: 48%;
+  background: linear-gradient(90deg, transparent, #0EA5E9, #BAE6FD, transparent);
+  animation: statusRailFlow 1.1s linear infinite;
+}
+
+/* 4. Generating / decode: luminous emerald continuous dual-tone liquid stream */
+.status-banner.state-generating {
+  background: rgba(236, 253, 245, 0.92);
+  border-color: rgba(16, 185, 129, 0.46);
+  box-shadow: 0 0 14px rgba(16, 185, 129, 0.16), inset 0 1px 0 rgba(255, 255, 255, 0.92);
+}
+
+[data-theme="dark"] .status-banner.state-generating {
+  background: rgba(16, 185, 129, 0.14);
+  border-color: rgba(52, 232, 170, 0.46);
+  box-shadow: 0 0 16px rgba(52, 232, 170, 0.16), inset 0 1px 0 rgba(255, 255, 255, 0.10);
+}
+
+.status-banner.state-generating::after {
+  content: "";
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 44%;
+  background: linear-gradient(
+    90deg,
+    transparent,
+    rgba(16, 185, 129, 0.28) 42%,
+    rgba(255, 255, 255, 0.70) 52%,
+    rgba(52, 211, 153, 0.24) 64%,
+    transparent
+  );
+  animation: statusSweepStream 1.55s linear infinite;
+}
+
+.status-banner.state-generating::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  height: 2px;
+  width: 46%;
+  background: linear-gradient(90deg, transparent, #10B981, #A7F3D0, transparent);
+  animation: statusRailFlow 1.35s linear infinite;
+}
+
+/* 5. Ready standby: serene crisp glass with subtle slow specular glint */
+.status-banner.state-ready {
+  border-color: rgba(16, 185, 129, 0.24);
+}
+
+[data-theme="dark"] .status-banner.state-ready {
+  border-color: rgba(52, 232, 170, 0.24);
+}
+
+.status-banner.state-ready::after {
+  content: "";
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 34%;
+  background: linear-gradient(
+    90deg,
+    transparent,
+    rgba(255, 255, 255, 0.55) 50%,
+    transparent
+  );
+  animation: statusIdleGlint 5.6s ease-in-out infinite;
+}
+
+[data-theme="dark"] .status-banner.state-ready::after {
+  background: linear-gradient(
+    90deg,
+    transparent,
+    rgba(255, 255, 255, 0.14) 50%,
+    transparent
+  );
+}
+
+/* 6. Stopping / Error / Offline */
+.status-banner.state-stopping {
+  background: rgba(255, 247, 237, 0.88);
+  border-color: rgba(249, 115, 22, 0.42);
+}
+
+[data-theme="dark"] .status-banner.state-stopping {
+  background: rgba(249, 115, 22, 0.12);
+  border-color: rgba(251, 146, 60, 0.40);
+}
+
+.status-banner.state-error {
+  background: rgba(254, 242, 242, 0.88);
+  border-color: rgba(239, 68, 68, 0.36);
+}
+
+[data-theme="dark"] .status-banner.state-error {
+  background: rgba(239, 68, 68, 0.11);
+  border-color: rgba(248, 113, 113, 0.38);
+}
+
+[data-theme="dark"] .status-banner.state-starting::after {
+  background: linear-gradient(
+    90deg,
+    transparent,
+    rgba(251, 191, 36, 0.24) 46%,
+    rgba(254, 243, 199, 0.20) 56%,
+    transparent
+  );
+}
+
+[data-theme="dark"] .status-banner.state-reading::after {
+  background: linear-gradient(
+    90deg,
+    transparent,
+    rgba(56, 189, 248, 0.26) 44%,
+    rgba(224, 242, 254, 0.20) 54%,
+    transparent
+  );
+}
+
+[data-theme="dark"] .status-banner.state-generating::after {
+  background: linear-gradient(
+    90deg,
+    transparent,
+    rgba(52, 232, 170, 0.26) 42%,
+    rgba(209, 250, 229, 0.20) 52%,
+    rgba(16, 185, 129, 0.18) 64%,
+    transparent
+  );
+}
+
+.status-banner.state-offline {
+  opacity: 0.92;
 }
 
 .status-caret {

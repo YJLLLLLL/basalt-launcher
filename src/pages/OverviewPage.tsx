@@ -1,7 +1,7 @@
 import React from "react";
 import { ExpertHexMap, Sparkline } from "../components/Charts";
 import { Icon } from "../components/Icons";
-import { Card, Chip, SegBar } from "../components/Ui";
+import { Card, Chip, MeterBar, SegBar } from "../components/Ui";
 import { fmtGiB, fmtKt, fmtNum, modelDisplay } from "../lib/format";
 import { useApp } from "../lib/store";
 import type { MonitorRequest } from "../lib/types";
@@ -14,6 +14,7 @@ export const OverviewPage: React.FC = () => {
     lastSnapshot,
     monitor,
     savings,
+    hw,
     settings,
     launcherUpdate,
     setConnectModalOpen,
@@ -28,7 +29,6 @@ export const OverviewPage: React.FC = () => {
   const live = M?.live || {};
   const best = M?.best || {};
   const eng = M?.engine || {};
-  const totals = M?.totals || {};
   const hist = M?.history || {};
   const models = M?.models || [];
   const em = M?.experts_map || {};
@@ -142,6 +142,59 @@ export const OverviewPage: React.FC = () => {
     if (tv >= 0 && tv <= 3) tierCounts[tv]++;
   }
 
+  const gpus = (M?.hardware?.gpus?.length ? M.hardware.gpus : hw?.data?.gpus) || [];
+
+  let totalLookupsS: number | null = null;
+  let liveHitRates: { vram: number; peer: number; ram: number; ssd: number } | null = null;
+  const activeHitSlots = (M?.slots || []).filter((s) => s.is_processing && s.hit);
+  if (serving && activeHitSlots.length > 0) {
+    let wSum = 0;
+    let hv = 0;
+    let hp = 0;
+    let hc = 0;
+    let lSum = 0;
+    let hasLookups = false;
+    for (const s of activeHitSlots) {
+      const hit = s.hit!;
+      const ls = typeof hit.lookups_s === "number" && hit.lookups_s > 0 ? hit.lookups_s : 0;
+      if (ls > 0) {
+        lSum += ls;
+        hasLookups = true;
+      }
+      const w = ls > 0 ? ls : 1;
+      wSum += w;
+      hv += (hit.vram || 0) * w;
+      hp += (hit.peer || 0) * w;
+      hc += (hit.cpu || 0) * w;
+    }
+    if (hasLookups) totalLookupsS = lSum;
+    if (wSum > 0) {
+      let vR = hv / wSum;
+      let pR = hp / wSum;
+      const cpuR = hc / wSum;
+      if (gpus.length < 2 && tierCounts[1] === 0 && pR > 0) {
+        vR += pR;
+        pR = 0;
+      }
+      let ramR = cpuR;
+      let ssdR = 0;
+      if (tierCounts[2] === 0 && tierCounts[3] > 0) {
+        ramR = 0;
+        ssdR = cpuR;
+      } else if (tierCounts[3] > 0 && r0 && typeof r0.ssd_share === "number" && r0.ssd_share > 0) {
+        ssdR = Math.min(cpuR, r0.ssd_share);
+        ramR = Math.max(0, cpuR - ssdR);
+      } else if (tierCounts[2] > 0 && tierCounts[3] > 0) {
+        const offSum = tierCounts[2] + tierCounts[3];
+        ssdR = cpuR * (tierCounts[3] / offSum);
+        ramR = Math.max(0, cpuR - ssdR);
+      }
+      liveHitRates = { vram: vR, peer: pR, ram: ramR, ssd: ssdR };
+    }
+  } else if (hasRate) {
+    liveHitRates = { vram: vFrac, peer: pFrac, ram: cFrac, ssd: sFrac };
+  }
+
   let expertSummaryRight: React.ReactNode = null;
   if (!show) {
     expertSummaryRight = (
@@ -204,11 +257,22 @@ export const OverviewPage: React.FC = () => {
 
   const decHist = hist.tok_s || [];
   const preHist = hist.prefill_tok_s_mean || [];
-  const sparkEmpty = (hasVal: boolean) => {
-    if (!show) return zh ? "未加载模型 · 加载后展示 60 秒速度曲线" : "Load a model to record 60s throughput";
-    if (hasVal) return zh ? "近 60 秒无新采样 · 当前速率见右上" : "Idle over last 60s · last rate above";
-    return zh ? "尚无请求 · 发送一条请求后显示速度曲线" : "Waiting for requests to plot throughput";
-  };
+  const ramTotalBytes = M?.hardware?.ram_total ?? hw?.data?.ram_total ?? null;
+  const ramUsedBytes = M?.hardware?.ram_used ?? hw?.data?.ram_used ?? null;
+
+  const slotList = M?.slots || [];
+  const maxKvFrac = slotList.reduce((mx, s) => {
+    const f = s.n_ctx && s.n_ctx > 0 ? Math.min(1, (s.ctx_used || 0) / s.n_ctx) : 0;
+    return Math.max(mx, f);
+  }, 0);
+  const kvLoadFrac = maxKvFrac > 0.01 ? maxKvFrac : activeSlots / Math.max(1, totalSlots);
+
+  const recentDays = (savings.days || []).slice(-7);
+  const miniBars =
+    recentDays.length > 0
+      ? recentDays
+      : Array.from({ length: 7 }, (_, i) => ({ date: "", label: `D${i + 1}`, cost: 0, reqs: 0, in_tok: 0, out_tok: 0 }));
+  const miniBarMax = Math.max(...miniBars.map((d) => d.cost || 0), 0.01);
 
   return (
     <div className="page-container">
@@ -274,9 +338,13 @@ export const OverviewPage: React.FC = () => {
         </div>
       )}
 
-      {/* 1. Standalone 4-Column Bento KPI Cards (Zero Card-in-Card Nesting) */}
+      {/* 1. One-Screen 4-Column Rich Bento KPI Cards (Sparklines + KV Load + 7-Day Savings Fused) */}
       <div className="kpi-grid">
-        <div className="kpi-card">
+        <div
+          className={`kpi-card kpi-card-rich ${
+            serving && live.state === "generating" ? "kpi-live-accent" : ""
+          }`}
+        >
           <div className="kpi-head">
             <span className="kpi-label">
               <span
@@ -285,16 +353,34 @@ export const OverviewPage: React.FC = () => {
               />
               {t("ov.decode")}
             </span>
+            {bestDec ? (
+              <span className="kpi-peak-tag tabular">
+                {zh ? `峰值 ${fmtNum(bestDec, 1)}` : `Peak ${fmtNum(bestDec, 1)}`}
+              </span>
+            ) : null}
           </div>
           <div className="kpi-value" style={dec !== null ? { color: "var(--accent-text)" } : undefined}>
             {dec !== null ? `${fmtNum(dec, 1)} tok/s` : "–"}
           </div>
-          <div className="kpi-sub">
-            {bestDec ? `${t("ov.best")} ${fmtNum(bestDec, 1)} tok/s` : show ? (zh ? "尚无生成样本" : "No decode yet") : zh ? "等待引擎运行" : "Awaiting engine"}
+          <div className="kpi-visual-foot">
+            <Sparkline
+              compact
+              showHover
+              unit="tok/s"
+              data={show ? decHist : []}
+              color="var(--accent)"
+              height={44}
+              live={serving && live.state === "generating"}
+              emptyText={zh ? "等待生成采样 · 60s" : "Awaiting decode · 60s"}
+            />
           </div>
         </div>
 
-        <div className="kpi-card">
+        <div
+          className={`kpi-card kpi-card-rich ${
+            serving && live.state === "reading" ? "kpi-live-teal" : ""
+          }`}
+        >
           <div className="kpi-head">
             <span className="kpi-label">
               <span
@@ -303,20 +389,48 @@ export const OverviewPage: React.FC = () => {
               />
               {t("ov.prefill")}
             </span>
+            {bestPre ? (
+              <span className="kpi-peak-tag tabular">
+                {zh ? `峰值 ${fmtNum(bestPre, 0)}` : `Peak ${fmtNum(bestPre, 0)}`}
+              </span>
+            ) : null}
           </div>
           <div className="kpi-value" style={pre !== null ? { color: "var(--teal-text)" } : undefined}>
             {pre !== null ? `${preApprox ? "~" : ""}${fmtNum(pre, 0)} tok/s` : "–"}
           </div>
-          <div className="kpi-sub">
-            {bestPre ? `${t("ov.best")} ${fmtNum(bestPre, 0)} tok/s` : show ? (zh ? "尚无预填样本" : "No prefill yet") : zh ? "等待引擎运行" : "Awaiting engine"}
+          <div className="kpi-visual-foot">
+            <Sparkline
+              compact
+              showHover
+              unit="tok/s"
+              data={show ? preHist : []}
+              color="var(--teal)"
+              height={44}
+              live={serving && live.state === "reading"}
+              emptyText={zh ? "等待预填采样 · 60s" : "Awaiting prefill · 60s"}
+            />
           </div>
         </div>
 
-        <div className="kpi-card">
+        <div className="kpi-card kpi-card-rich">
           <div className="kpi-head">
             <span className="kpi-label">
               <span className="kpi-dot" style={{ background: "var(--indigo)" }} />
               {t("ov.ctxLen")}
+            </span>
+            <span className="kpi-peak-tag tabular">
+              {activeSlots} / {totalSlots} ·{" "}
+              {live.state === "generating"
+                ? t("top.generating")
+                : live.state === "reading"
+                ? t("top.reading")
+                : serving
+                ? zh
+                  ? "空闲"
+                  : "Idle"
+                : zh
+                ? "待机"
+                : "Off"}
             </span>
           </div>
           <div className="kpi-value">
@@ -331,7 +445,21 @@ export const OverviewPage: React.FC = () => {
               ? zh
                 ? "已达弹性 KV 上限"
                 : "At elastic ceiling"
-              : `${t("ov.activeSlots")} ${activeSlots} / ${totalSlots}`}
+              : zh
+              ? "槽位上下文实时水位"
+              : "Live slot context load"}
+          </div>
+          <div className="kpi-visual-foot" style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+            <MeterBar
+              frac={kvLoadFrac}
+              color="var(--indigo)"
+              height={6}
+              active={serving && activeSlots > 0}
+            />
+            <div className="row-between" style={{ fontSize: 10.5, color: "var(--text-tertiary)" }}>
+              <span>{maxKvFrac > 0.01 ? (zh ? "峰值 KV 占用" : "Peak KV") : zh ? "并发活跃率" : "Slot Load"}</span>
+              <span className="mono tabular">{Math.round(kvLoadFrac * 100)}%</span>
+            </div>
           </div>
         </div>
 
@@ -342,7 +470,7 @@ export const OverviewPage: React.FC = () => {
           const showAllTimePrimary = !hasToday && totalCost > 0;
           return (
             <div
-              className="kpi-card clickable"
+              className="kpi-card kpi-card-rich clickable"
               role="button"
               tabIndex={0}
               onClick={() => navigate("svc")}
@@ -379,18 +507,33 @@ export const OverviewPage: React.FC = () => {
                     : `${t("ov.reqsToday")} ${savings.today_reqs}`
                   : showAllTimePrimary
                   ? zh
-                    ? `今日暂无 · 历史累计 ${totalReqs.toLocaleString()} 次`
+                    ? `今日暂无 · 累计 ${totalReqs.toLocaleString()} 次`
                     : `0 today · ${totalReqs.toLocaleString()} all-time`
                   : zh
                   ? "今日暂无请求"
                   : "No requests today"}
+              </div>
+              <div className="kpi-visual-foot">
+                <div className="kpi-mini-bars" aria-label={zh ? "近 7 日节省微图" : "7-day savings"}>
+                  {miniBars.map((d, idx) => {
+                    const hPct = d.cost > 0 ? Math.max(14, Math.round((d.cost / miniBarMax) * 100)) : 10;
+                    return (
+                      <div
+                        key={d.date || idx}
+                        className={`kpi-mini-bar ${d.cost > 0 ? "" : "zero"}`}
+                        style={{ height: `${hPct}%` }}
+                        title={`${d.date || d.label}: ¥${fmtNum(d.cost || 0, 2)} (${d.reqs || 0}${zh ? " 次" : " req"})`}
+                      />
+                    );
+                  })}
+                </div>
               </div>
             </div>
           );
         })()}
       </div>
 
-      {/* 2. MoE Expert Placement — ALWAYS VISIBLE before & after running engine */}
+      {/* 2. MoE Expert Placement — Hardware-Aware Liquid Flow 4.0 */}
       <Card
         title={t("ov.expertsTitle")}
         subtitle={
@@ -407,6 +550,25 @@ export const OverviewPage: React.FC = () => {
             totalExperts={totalExperts}
             lang={settings.lang}
             theme={settings.theme}
+            telemetry={{
+              state: serving ? String(live.state || "ready") : "idle",
+              tokS: dec,
+              prefillTokS: pre,
+              hitRates: liveHitRates,
+              lookupsS: totalLookupsS,
+              spillBytes: eng.spill?.bytes ?? null,
+              hardware: {
+                gpuCount: gpus.length,
+                primaryGpuName: gpus[0]?.name || "",
+                vramTotalBytes: gpus[0]?.mem_total ?? null,
+                peerGpuName: gpus[1]?.name || "",
+                pcieLabel: gpus[0]?.pcie_gen
+                  ? `PCIe Gen${gpus[0].pcie_gen} x${gpus[0].pcie_width || 16}`
+                  : "",
+                ramTotalBytes,
+                ramUsedBytes,
+              },
+            }}
           />
         ) : hasRate ? (
           <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
@@ -424,10 +586,12 @@ export const OverviewPage: React.FC = () => {
                 <span className="legend-dot" style={{ background: "#10B981" }} />
                 {t("ov.tier.vram")} {Math.round(vFrac * 100)}%
               </span>
-              <span>
-                <span className="legend-dot" style={{ background: "#1E88F5" }} />
-                {t("ov.tier.peer")} {Math.round(pFrac * 100)}%
-              </span>
+              {gpus.length >= 2 || pFrac > 0.005 ? (
+                <span>
+                  <span className="legend-dot" style={{ background: "#1E88F5" }} />
+                  {t("ov.tier.peer")} {Math.round(pFrac * 100)}%
+                </span>
+              ) : null}
               <span>
                 <span className="legend-dot" style={{ background: "#E88B14" }} />
                 {t("ov.tier.ram")} {Math.round(cFrac * 100)}%
@@ -469,10 +633,12 @@ export const OverviewPage: React.FC = () => {
                   <span className="legend-dot" style={{ background: "#10B981" }} />
                   {t("ov.tier.vram")}
                 </span>
-                <span>
-                  <span className="legend-dot" style={{ background: "#1E88F5" }} />
-                  {t("ov.tier.peer")}
-                </span>
+                {gpus.length >= 2 && (
+                  <span>
+                    <span className="legend-dot" style={{ background: "#1E88F5" }} />
+                    {t("ov.tier.peer")}
+                  </span>
+                )}
                 <span>
                   <span className="legend-dot" style={{ background: "#E88B14" }} />
                   {t("ov.tier.ram")}
@@ -499,89 +665,6 @@ export const OverviewPage: React.FC = () => {
           </div>
         )}
       </Card>
-
-      {/* 3. Throughput Trends & Session Totals */}
-      <div className="grid-2">
-        <Card
-          title={t("ov.trendTitle")}
-          subtitle={stale ? `${t("ov.trendSub")} · ${zh ? "上一轮" : "Last run"}` : t("ov.trendSub")}
-        >
-          <div className="chart-box">
-            <div className="row-between">
-              <span style={{ fontSize: 12.5, fontWeight: 650, color: "var(--text-secondary)" }}>
-                {t("ov.decode")}
-              </span>
-              <span className="tabular" style={{ fontSize: 12.5, fontWeight: 700, color: "var(--accent-text)" }}>
-                {dec !== null ? `${fmtNum(dec, 1)} tok/s` : "–"}
-              </span>
-            </div>
-            <Sparkline
-              data={show ? decHist : []}
-              color="var(--accent)"
-              height={76}
-              live={serving}
-              emptyText={sparkEmpty(dec !== null)}
-            />
-
-            <div className="row-between" style={{ marginTop: 8 }}>
-              <span style={{ fontSize: 12.5, fontWeight: 650, color: "var(--text-secondary)" }}>
-                {t("ov.prefill")}
-              </span>
-              <span className="tabular" style={{ fontSize: 12.5, fontWeight: 700, color: "var(--teal-text)" }}>
-                {pre !== null ? `${preApprox ? "~" : ""}${fmtNum(pre, 0)} tok/s` : "–"}
-              </span>
-            </div>
-            <Sparkline
-              data={show ? preHist : []}
-              color="var(--teal)"
-              height={76}
-              live={serving}
-              emptyText={sparkEmpty(pre !== null)}
-            />
-          </div>
-        </Card>
-
-        <Card title={t("ov.totalsTitle")}>
-          <div className="kv-list">
-            <div className="kv-row">
-              <span className="kv-k">{t("ov.activeSlots")}</span>
-              <span className="kv-v tabular">
-                {activeSlots} / {totalSlots} ·{" "}
-                {live.state === "generating"
-                  ? t("top.generating")
-                  : live.state === "reading"
-                  ? t("top.reading")
-                  : serving
-                  ? zh
-                    ? "空闲待命"
-                    : "Idle"
-                  : zh
-                  ? "未服务"
-                  : "Inactive"}
-              </span>
-            </div>
-            <div className="kv-row">
-              <span className="kv-k">{t("ov.totalReqs")}</span>
-              <span className="kv-v tabular">{totals.requests ?? 0}</span>
-            </div>
-            <div className="kv-row">
-              <span className="kv-k">{t("ov.totalIn")}</span>
-              <span className="kv-v tabular">{fmtKt(totals.prompt_tokens ?? 0)}</span>
-            </div>
-            <div className="kv-row">
-              <span className="kv-k">{t("ov.totalOut")}</span>
-              <span className="kv-v tabular">{fmtKt(totals.generated_tokens ?? 0)}</span>
-            </div>
-            <div className="kv-row">
-              <span className="kv-k">{zh ? "历史累计节省" : "All-Time API Savings"}</span>
-              <span className="kv-v tabular" style={{ color: "var(--green-text)" }}>
-                ¥{fmtNum(savings.total_cost ?? savings.week_cost, 2)} (
-                {(savings.total_reqs ?? savings.week_reqs).toLocaleString()} {zh ? "次请求" : "reqs"})
-              </span>
-            </div>
-          </div>
-        </Card>
-      </div>
     </div>
   );
 };

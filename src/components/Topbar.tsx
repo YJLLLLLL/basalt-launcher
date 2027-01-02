@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import appIconUrl from "../assets/app-icon.png";
-import { fmtKt, modelDisplay } from "../lib/format";
+import { fmtKt, fmtNum, modelDisplay } from "../lib/format";
 import { useApp } from "../lib/store";
 import { invokeCmd, listenEvent } from "../lib/tauri";
 import { Icon } from "./Icons";
@@ -23,6 +23,7 @@ export const Topbar: React.FC = () => {
     quickUnloadModel,
     setConnectModalOpen,
     setUpdateModalOpen,
+    setEngineUpdateModalOpen,
     startEngine,
     stopEngine,
   } = useApp();
@@ -91,20 +92,23 @@ export const Topbar: React.FC = () => {
   const loaded = models.find((m) => m.status?.value === "loaded");
   const loading = models.find((m) => m.status?.value === "loading" || m.status?.value === "starting");
   const liveState = snapshot?.live?.state || "idle";
-  const busy = liveState === "reading" || liveState === "generating";
   const weightsIn = loaded
     ? true
     : loading || models.length > 0
     ? false
     : ["ready", "reading", "generating"].includes(liveState);
 
-  let dotTone: "on" | "warn" | "err" | "gray" = "err";
+  let bannerState: "stopping" | "starting" | "loading" | "reading" | "generating" | "ready" | "error" | "offline" =
+    "offline";
+  let dotTone: "on" | "reading" | "loading" | "warn" | "err" | "gray" = "err";
   let statusLine = t("top.unreachable");
 
   if (engineProc.state === "stopping") {
+    bannerState = "stopping";
     dotTone = "warn";
     statusLine = t("top.stopping");
   } else if ((engineProc.state === "starting" || engineProc.state === "running") && !weightsIn) {
+    bannerState = "starting";
     dotTone = "warn";
     const sec = engineProc.started_at ? Math.max(0, Math.floor(Date.now() / 1000 - engineProc.started_at)) : 0;
     statusLine = `${t("top.starting")} · ${sec}s`;
@@ -120,25 +124,45 @@ export const Topbar: React.FC = () => {
     const ctxStr = ctx ? ` · ctx ${Number(ctx).toLocaleString()}` : "";
 
     if (loading) {
-      dotTone = "warn";
+      bannerState = "loading";
+      dotTone = "loading";
       statusLine = `${t("top.loading")} · ${name}`;
     } else if (weightsIn) {
-      dotTone = busy ? "warn" : "on";
-      const phase =
-        liveState === "reading"
-          ? ` · ${t("top.reading")}`
-          : liveState === "generating"
-          ? ` · ${t("top.generating")}`
-          : "";
-      statusLine = `${t("top.ready")} · ${name}${ctxStr}${phase}`;
+      if (liveState === "reading") {
+        bannerState = "reading";
+        dotTone = "reading";
+        statusLine = `${t("top.ready")} · ${name}${ctxStr} · ${t("top.reading")}`;
+      } else if (liveState === "generating") {
+        bannerState = "generating";
+        dotTone = "on";
+        statusLine = `${t("top.ready")} · ${name}${ctxStr} · ${t("top.generating")}`;
+      } else {
+        bannerState = "ready";
+        dotTone = "on";
+        statusLine = `${t("top.ready")} · ${name}${ctxStr}`;
+      }
     } else {
+      bannerState = "error";
       dotTone = "err";
       statusLine = `${t("top.unloaded")} · ${name}`;
     }
+  } else if (engineProc.state === "failed") {
+    bannerState = "error";
+    dotTone = "err";
+    statusLine = settings.lang === "zh" ? "启动失败" : "Engine failed";
   } else if (engineProc.state === "idle" && localMode) {
+    bannerState = "offline";
     dotTone = "gray";
     statusLine = t("top.unreachable");
   }
+
+  const prefillLive =
+    typeof snapshot?.live?.prefill_tok_s_mean === "number" && snapshot.live.prefill_tok_s_mean > 0
+      ? snapshot.live.prefill_tok_s_mean
+      : typeof snapshot?.live?.prefill_tok_s === "number" && snapshot.live.prefill_tok_s > 0
+      ? snapshot.live.prefill_tok_s
+      : 0;
+  const decodeLive = typeof snapshot?.live?.tok_s === "number" && snapshot.live.tok_s > 0 ? snapshot.live.tok_s : 0;
 
   const engineRunning =
     engineProc.state === "starting" || engineProc.state === "running" || engineProc.state === "ready" || connected;
@@ -150,7 +174,12 @@ export const Topbar: React.FC = () => {
   const hasEngineUpdate = engineUpdate?.state === "outdated";
   const zh = settings.lang === "zh";
   const canQuickSwitch = connected && models.length > 0;
-  const dotPulse = dotTone === "on" || dotTone === "warn";
+  const dotPulse =
+    bannerState === "ready" ||
+    bannerState === "generating" ||
+    bannerState === "reading" ||
+    bannerState === "starting" ||
+    bannerState === "loading";
 
   return (
     <header className="topbar" data-tauri-drag-region>
@@ -179,7 +208,7 @@ export const Topbar: React.FC = () => {
           <button
             type="button"
             id="btn-top-model-switcher"
-            className={`status-banner ${canQuickSwitch ? "clickable" : ""} ${busy || Boolean(loading) ? "busy" : ""} ${
+            className={`status-banner state-${bannerState} ${canQuickSwitch ? "clickable" : ""} ${
               switcherOpen ? "open" : ""
             }`}
             title={
@@ -196,6 +225,12 @@ export const Topbar: React.FC = () => {
           >
             <span className={`status-dot ${dotTone} ${dotPulse ? "pulse" : ""}`} />
             <span className="status-text">{statusLine}</span>
+            {bannerState === "generating" && decodeLive > 0 && (
+              <span className="status-rate tabular">{fmtNum(decodeLive, 1)} tok/s</span>
+            )}
+            {bannerState === "reading" && prefillLive > 0 && (
+              <span className="status-rate reading tabular">{fmtNum(prefillLive, 0)} tok/s</span>
+            )}
             <span className="status-url">{settings.upstream}</span>
             {canQuickSwitch && <span className="status-caret">▾</span>}
           </button>
@@ -300,10 +335,13 @@ export const Topbar: React.FC = () => {
             type="button"
             id="btn-top-engine-update"
             className="btn btn-sm btn-glass"
-            onClick={() => navigate("eng")}
+            onClick={() => {
+              if (engineUpdate?.release) setEngineUpdateModalOpen(true);
+              else navigate("eng");
+            }}
             title={
               zh
-                ? `发现 Basalt 引擎新版本 ${engineUpdate?.latest}，点击前往更新`
+                ? `发现 Basalt 引擎新版本 ${engineUpdate?.latest}，点击查看更新并安装`
                 : `Basalt Engine ${engineUpdate?.latest} available`
             }
           >

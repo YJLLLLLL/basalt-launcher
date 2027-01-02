@@ -2,7 +2,7 @@ import React from "react";
 import { Sidebar } from "./components/Sidebar";
 import { Subbar } from "./components/Subbar";
 import { Topbar } from "./components/Topbar";
-import { CloseModal, ConfirmModal, ConnectModal, ToastHost, UpdateModal } from "./components/Ui";
+import { CloseModal, ConfirmModal, ConnectModal, EngineUpdateModal, ToastHost, UpdateModal } from "./components/Ui";
 import { AppProvider, useApp } from "./lib/store";
 import { BenchmarkPage } from "./pages/BenchmarkPage";
 import { ChatPage } from "./pages/ChatPage";
@@ -71,6 +71,7 @@ const Shell: React.FC = () => {
       </div>
       <ConnectModal />
       <UpdateModal />
+      <EngineUpdateModal />
       <CloseModal />
       <ConfirmModal />
       <ToastHost />

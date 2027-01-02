@@ -238,9 +238,26 @@ export const ChatPage: React.FC = () => {
                 ) : (
                   <div>{m.content}</div>
                 )}
-                {m.role === "assistant" && (m.meta || (m.content && !isStreamingThis)) && (
+                {m.role === "assistant" && (isStreamingThis || m.meta || m.content) && (
                   <div className="chat-bubble-footer">
-                    <span className="chat-meta">{m.meta || (zh ? "已完成" : "Done")}</span>
+                    {isStreamingThis ? (
+                      <span
+                        className="chat-meta"
+                        style={{ display: "inline-flex", alignItems: "center", gap: 6, color: "var(--green-text)", fontWeight: 600 }}
+                      >
+                        <span
+                          className="kpi-dot pulse"
+                          style={{ background: "var(--green-bright)", color: "var(--green-bright)", width: 6.5, height: 6.5 }}
+                        />
+                        {snapshot?.live?.tok_s && snapshot.live.tok_s > 0
+                          ? `${zh ? "正在生成" : "Generating"} · ${snapshot.live.tok_s.toFixed(1)} tok/s`
+                          : zh
+                          ? "正在生成…"
+                          : "Generating…"}
+                      </span>
+                    ) : (
+                      <span className="chat-meta">{m.meta || (zh ? "已完成" : "Done")}</span>
+                    )}
                     {m.content && !isStreamingThis && (
                       <button
                         type="button"
