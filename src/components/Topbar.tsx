@@ -131,11 +131,11 @@ export const Topbar: React.FC = () => {
       if (liveState === "reading") {
         bannerState = "reading";
         dotTone = "reading";
-        statusLine = `${t("top.ready")} · ${name}${ctxStr} · ${t("top.reading")}`;
+        statusLine = `${t("top.reading")} · ${name}${ctxStr}`;
       } else if (liveState === "generating") {
         bannerState = "generating";
         dotTone = "on";
-        statusLine = `${t("top.ready")} · ${name}${ctxStr} · ${t("top.generating")}`;
+        statusLine = `${t("top.generating")} · ${name}${ctxStr}`;
       } else {
         bannerState = "ready";
         dotTone = "on";
@@ -155,6 +155,41 @@ export const Topbar: React.FC = () => {
     dotTone = "gray";
     statusLine = t("top.unreachable");
   }
+
+  // Smooth 900ms sticky hold on generating/reading so brief SSE micro-pauses never snap-reset Topbar liquid flow
+  const [heldActiveState, setHeldActiveState] = useState<"generating" | "reading" | null>(null);
+  const holdTimerRef = useRef<number | null>(null);
+  useEffect(() => {
+    if (bannerState === "generating" || bannerState === "reading") {
+      if (holdTimerRef.current !== null) {
+        window.clearTimeout(holdTimerRef.current);
+        holdTimerRef.current = null;
+      }
+      setHeldActiveState(bannerState);
+    } else if (bannerState === "ready") {
+      if (heldActiveState !== null && holdTimerRef.current === null) {
+        holdTimerRef.current = window.setTimeout(() => {
+          holdTimerRef.current = null;
+          setHeldActiveState(null);
+        }, 900);
+      }
+    } else {
+      if (holdTimerRef.current !== null) {
+        window.clearTimeout(holdTimerRef.current);
+        holdTimerRef.current = null;
+      }
+      setHeldActiveState(null);
+    }
+  }, [bannerState, heldActiveState]);
+
+  useEffect(() => {
+    return () => {
+      if (holdTimerRef.current !== null) window.clearTimeout(holdTimerRef.current);
+    };
+  }, []);
+
+  const visualBannerState =
+    bannerState === "ready" && heldActiveState ? heldActiveState : bannerState;
 
   const prefillLive =
     typeof snapshot?.live?.prefill_tok_s_mean === "number" && snapshot.live.prefill_tok_s_mean > 0
@@ -208,7 +243,7 @@ export const Topbar: React.FC = () => {
           <button
             type="button"
             id="btn-top-model-switcher"
-            className={`status-banner state-${bannerState} ${canQuickSwitch ? "clickable" : ""} ${
+            className={`status-banner state-${visualBannerState} ${canQuickSwitch ? "clickable" : ""} ${
               switcherOpen ? "open" : ""
             }`}
             title={
@@ -225,10 +260,10 @@ export const Topbar: React.FC = () => {
           >
             <span className={`status-dot ${dotTone} ${dotPulse ? "pulse" : ""}`} />
             <span className="status-text">{statusLine}</span>
-            {bannerState === "generating" && decodeLive > 0 && (
+            {visualBannerState === "generating" && decodeLive > 0 && (
               <span className="status-rate tabular">{fmtNum(decodeLive, 1)} tok/s</span>
             )}
-            {bannerState === "reading" && prefillLive > 0 && (
+            {visualBannerState === "reading" && prefillLive > 0 && (
               <span className="status-rate reading tabular">{fmtNum(prefillLive, 0)} tok/s</span>
             )}
             <span className="status-url">{settings.upstream}</span>

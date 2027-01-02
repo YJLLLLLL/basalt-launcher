@@ -372,9 +372,9 @@ export const BarChart: React.FC<{
 };
 
 /* ============================================================================
-   MoE Expert Placement — Precision Photonic Die Instrument
-   1) Liquid Flow 6.0: Recessed Optical Chamber + Spectrometer Grating + Impact Flash + Hardware-Textured Bays
-   2) Hex Lattice 3.0: 3D Chamfered Proud Silicon Chips vs Recessed Quartz Wells + Live Diagonal Photonic Scan
+   MoE Expert Placement — Precision Photonic Die Instrument (v6.1 / v3.1)
+   1) Liquid Flow 6.1: Zero-stutter persistent particle pool + lerped fibers + momentum inertia
+   2) Hex Lattice 3.1: 3D proud silicon chips + focused amethyst elevation + zero overlapping rings
    ============================================================================ */
 
 type MoeViewMode = "flow" | "wafer";
@@ -386,12 +386,20 @@ interface TierPalette {
   pulseRgb: string;
   baseRgb: string;
   gratingFill: string;
-  // 3D Crystal Facet colors (zero per-cell gradient allocations!)
-  hexBody: string;
-  hexTopCap: string;
-  hexLightBevel: string;
-  hexDarkBevel: string;
-  hexStroke: string;
+  // Translucent machined optical glass cell stops: quiet standby (normal) / routed crystal (hot) / focused
+  glassTop: string;
+  glassMid: string;
+  glassBot: string;
+  glassGlowRgb: string;
+  glassRim: string;
+  glassHotTop: string;
+  glassHotMid: string;
+  glassHotBot: string;
+  glassHotRim: string;
+  glassFocusTop: string;
+  glassFocusMid: string;
+  glassFocusBot: string;
+  glassFocusRim: string;
   swatchFill: string;
   swatchGlow: string;
   text: string;
@@ -407,69 +415,101 @@ const TIER_INFO = [
 
 const TIER_PALETTES: Record<"light" | "dark", readonly TierPalette[]> = {
   light: [
-    // 0: VRAM — Cut Tourmaline Laser Teal-Emerald
+    // 0: VRAM — Optical Emerald-Teal Glass
     {
       solid: "#0D9488",
       rgb: "13, 148, 136",
       pulseRgb: "16, 185, 129",
       baseRgb: "13, 148, 136",
       gratingFill: "rgba(13, 148, 136, 0.90)",
-      hexBody: "#0F9D8D",
-      hexTopCap: "#22BEA7",
-      hexLightBevel: "rgba(218, 255, 248, 0.62)",
-      hexDarkBevel: "rgba(6, 78, 71, 0.34)",
-      hexStroke: "rgba(11, 108, 99, 0.48)",
+      glassTop: "rgba(45, 212, 191, 0.30)",
+      glassMid: "rgba(13, 148, 136, 0.44)",
+      glassBot: "rgba(15, 118, 110, 0.56)",
+      glassGlowRgb: "110, 248, 224",
+      glassRim: "rgba(13, 148, 136, 0.38)",
+      glassHotTop: "rgba(45, 212, 191, 0.86)",
+      glassHotMid: "rgba(16, 172, 152, 0.92)",
+      glassHotBot: "rgba(13, 132, 122, 0.96)",
+      glassHotRim: "rgba(10, 118, 108, 0.54)",
+      glassFocusTop: "rgba(52, 224, 198, 0.88)",
+      glassFocusMid: "rgba(16, 176, 156, 0.94)",
+      glassFocusBot: "rgba(11, 124, 114, 0.98)",
+      glassFocusRim: "rgba(8, 110, 100, 0.58)",
       swatchFill: "#0D9488",
       swatchGlow: "rgba(13, 148, 136, 0.36)",
       text: "#0F766E",
       bar: "linear-gradient(90deg, #0D9488, #10B981)",
     },
-    // 1: Peer — Ice Cobalt Sapphire Crystal
+    // 1: Peer — Optical Ice Sapphire Glass
     {
       solid: "#2563EB",
       rgb: "37, 99, 235",
       pulseRgb: "59, 130, 246",
       baseRgb: "37, 99, 235",
       gratingFill: "rgba(37, 99, 235, 0.86)",
-      hexBody: "#2B6CE6",
-      hexTopCap: "#528FF7",
-      hexLightBevel: "rgba(224, 242, 255, 0.60)",
-      hexDarkBevel: "rgba(23, 56, 148, 0.34)",
-      hexStroke: "rgba(29, 78, 216, 0.46)",
+      glassTop: "rgba(96, 165, 250, 0.28)",
+      glassMid: "rgba(59, 130, 246, 0.42)",
+      glassBot: "rgba(37, 99, 235, 0.54)",
+      glassGlowRgb: "165, 212, 255",
+      glassRim: "rgba(37, 99, 235, 0.36)",
+      glassHotTop: "rgba(96, 165, 250, 0.86)",
+      glassHotMid: "rgba(59, 130, 246, 0.92)",
+      glassHotBot: "rgba(29, 78, 216, 0.96)",
+      glassHotRim: "rgba(29, 78, 216, 0.52)",
+      glassFocusTop: "rgba(110, 175, 252, 0.88)",
+      glassFocusMid: "rgba(59, 130, 246, 0.94)",
+      glassFocusBot: "rgba(29, 78, 216, 0.98)",
+      glassFocusRim: "rgba(24, 66, 173, 0.56)",
       swatchFill: "#2563EB",
       swatchGlow: "rgba(37, 99, 235, 0.34)",
       text: "#1D4ED8",
       bar: "linear-gradient(90deg, #1D4ED8, #3B82F6)",
     },
-    // 2: RAM — Brushed Champagne Gold Silicon
+    // 2: RAM — Optical Champagne Amber Glass
     {
       solid: "#D97706",
       rgb: "217, 119, 6",
       pulseRgb: "245, 158, 11",
       baseRgb: "217, 119, 6",
       gratingFill: "rgba(217, 119, 6, 0.86)",
-      hexBody: "#DC820E",
-      hexTopCap: "#F3A932",
-      hexLightBevel: "rgba(255, 246, 214, 0.66)",
-      hexDarkBevel: "rgba(138, 62, 6, 0.34)",
-      hexStroke: "rgba(180, 83, 9, 0.44)",
+      glassTop: "rgba(251, 191, 36, 0.28)",
+      glassMid: "rgba(245, 158, 11, 0.40)",
+      glassBot: "rgba(217, 119, 6, 0.50)",
+      glassGlowRgb: "254, 232, 154",
+      glassRim: "rgba(180, 83, 9, 0.34)",
+      glassHotTop: "rgba(252, 205, 72, 0.86)",
+      glassHotMid: "rgba(245, 158, 11, 0.92)",
+      glassHotBot: "rgba(217, 119, 6, 0.96)",
+      glassHotRim: "rgba(180, 83, 9, 0.50)",
+      glassFocusTop: "rgba(252, 210, 82, 0.90)",
+      glassFocusMid: "rgba(245, 158, 11, 0.94)",
+      glassFocusBot: "rgba(194, 96, 8, 0.98)",
+      glassFocusRim: "rgba(158, 82, 6, 0.54)",
       swatchFill: "#D97706",
       swatchGlow: "rgba(217, 119, 6, 0.34)",
       text: "#B45309",
       bar: "linear-gradient(90deg, #B45309, #F59E0B)",
     },
-    // 3: SSD — Recessed Matte Smoked Quartz-Violet + Electric Amethyst Pulses
+    // 3: SSD — Clear Pale Frosted Amethyst Quartz (passive) -> Vivid Royal Amethyst Optical Glass (focused)
     {
       solid: "#7C3AED",
       rgb: "124, 58, 237",
       pulseRgb: "124, 58, 237",
       baseRgb: "116, 106, 156",
       gratingFill: "rgba(116, 106, 156, 0.46)",
-      hexBody: "rgba(132, 124, 168, 0.30)",
-      hexTopCap: "rgba(118, 110, 154, 0.22)",
-      hexLightBevel: "rgba(255, 255, 255, 0.45)",
-      hexDarkBevel: "rgba(56, 48, 86, 0.20)",
-      hexStroke: "rgba(110, 100, 148, 0.32)",
+      glassTop: "rgba(167, 139, 250, 0.11)",
+      glassMid: "rgba(139, 92, 246, 0.15)",
+      glassBot: "rgba(124, 58, 237, 0.19)",
+      glassGlowRgb: "196, 181, 253",
+      glassRim: "rgba(124, 58, 237, 0.22)",
+      glassHotTop: "rgba(167, 139, 250, 0.22)",
+      glassHotMid: "rgba(139, 92, 246, 0.28)",
+      glassHotBot: "rgba(124, 58, 237, 0.34)",
+      glassHotRim: "rgba(124, 58, 237, 0.34)",
+      glassFocusTop: "rgba(167, 139, 250, 0.84)",
+      glassFocusMid: "rgba(124, 58, 237, 0.92)",
+      glassFocusBot: "rgba(91, 33, 182, 0.96)",
+      glassFocusRim: "rgba(83, 39, 184, 0.54)",
       swatchFill: "#7C3AED",
       swatchGlow: "rgba(124, 58, 237, 0.32)",
       text: "#6D28D9",
@@ -477,69 +517,101 @@ const TIER_PALETTES: Record<"light" | "dark", readonly TierPalette[]> = {
     },
   ],
   dark: [
-    // 0: VRAM — Laser Mint-Teal Die
+    // 0: VRAM — Deep Optical Laser-Teal Sapphire Glass
     {
       solid: "#2DD4BF",
       rgb: "45, 212, 191",
       pulseRgb: "52, 232, 170",
       baseRgb: "45, 212, 191",
       gratingFill: "rgba(45, 212, 191, 0.90)",
-      hexBody: "#128A7B",
-      hexTopCap: "#2AD6BE",
-      hexLightBevel: "rgba(186, 255, 244, 0.56)",
-      hexDarkBevel: "rgba(4, 34, 32, 0.52)",
-      hexStroke: "rgba(94, 234, 212, 0.42)",
+      glassTop: "rgba(45, 212, 191, 0.22)",
+      glassMid: "rgba(20, 184, 166, 0.32)",
+      glassBot: "rgba(13, 148, 136, 0.42)",
+      glassGlowRgb: "115, 250, 228",
+      glassRim: "rgba(94, 234, 212, 0.32)",
+      glassHotTop: "rgba(52, 232, 170, 0.78)",
+      glassHotMid: "rgba(20, 184, 166, 0.86)",
+      glassHotBot: "rgba(11, 118, 110, 0.94)",
+      glassHotRim: "rgba(110, 248, 224, 0.58)",
+      glassFocusTop: "rgba(64, 238, 182, 0.84)",
+      glassFocusMid: "rgba(20, 188, 170, 0.90)",
+      glassFocusBot: "rgba(11, 122, 112, 0.96)",
+      glassFocusRim: "rgba(110, 248, 224, 0.64)",
       swatchFill: "#2DD4BF",
       swatchGlow: "rgba(45, 212, 191, 0.44)",
       text: "#5EEAD4",
       bar: "linear-gradient(90deg, #14B8A6, #34E8AA)",
     },
-    // 1: Peer — Ice Cobalt Die
+    // 1: Peer — Deep Optical Sapphire Glass
     {
       solid: "#60A5FA",
       rgb: "96, 165, 250",
       pulseRgb: "96, 165, 250",
       baseRgb: "96, 165, 250",
       gratingFill: "rgba(96, 165, 250, 0.88)",
-      hexBody: "#2563C8",
-      hexTopCap: "#5FA3FA",
-      hexLightBevel: "rgba(210, 232, 255, 0.52)",
-      hexDarkBevel: "rgba(10, 24, 62, 0.52)",
-      hexStroke: "rgba(147, 197, 253, 0.40)",
+      glassTop: "rgba(96, 165, 250, 0.20)",
+      glassMid: "rgba(59, 130, 246, 0.30)",
+      glassBot: "rgba(37, 99, 235, 0.40)",
+      glassGlowRgb: "180, 222, 255",
+      glassRim: "rgba(147, 197, 253, 0.30)",
+      glassHotTop: "rgba(125, 184, 255, 0.78)",
+      glassHotMid: "rgba(59, 130, 246, 0.86)",
+      glassHotBot: "rgba(29, 78, 216, 0.94)",
+      glassHotRim: "rgba(180, 222, 255, 0.56)",
+      glassFocusTop: "rgba(135, 192, 255, 0.84)",
+      glassFocusMid: "rgba(59, 130, 246, 0.90)",
+      glassFocusBot: "rgba(29, 78, 216, 0.96)",
+      glassFocusRim: "rgba(180, 222, 255, 0.62)",
       swatchFill: "#60A5FA",
       swatchGlow: "rgba(96, 165, 250, 0.44)",
       text: "#93C5FD",
       bar: "linear-gradient(90deg, #3B82F6, #60A5FA)",
     },
-    // 2: RAM — Champagne Titanium Die
+    // 2: RAM — Deep Optical Champagne Amber Glass
     {
       solid: "#FBBF24",
       rgb: "251, 191, 36",
       pulseRgb: "251, 191, 36",
       baseRgb: "251, 191, 36",
       gratingFill: "rgba(251, 191, 36, 0.86)",
-      hexBody: "#B6720B",
-      hexTopCap: "#F4B932",
-      hexLightBevel: "rgba(255, 244, 200, 0.56)",
-      hexDarkBevel: "rgba(56, 28, 4, 0.52)",
-      hexStroke: "rgba(253, 230, 138, 0.38)",
+      glassTop: "rgba(251, 191, 36, 0.20)",
+      glassMid: "rgba(245, 158, 11, 0.30)",
+      glassBot: "rgba(180, 83, 9, 0.38)",
+      glassGlowRgb: "254, 240, 170",
+      glassRim: "rgba(253, 230, 138, 0.30)",
+      glassHotTop: "rgba(252, 211, 77, 0.78)",
+      glassHotMid: "rgba(245, 158, 11, 0.86)",
+      glassHotBot: "rgba(180, 83, 9, 0.94)",
+      glassHotRim: "rgba(254, 240, 170, 0.56)",
+      glassFocusTop: "rgba(253, 218, 92, 0.84)",
+      glassFocusMid: "rgba(245, 158, 11, 0.90)",
+      glassFocusBot: "rgba(180, 83, 9, 0.96)",
+      glassFocusRim: "rgba(254, 240, 170, 0.62)",
       swatchFill: "#FBBF24",
       swatchGlow: "rgba(251, 191, 36, 0.44)",
       text: "#FDE68A",
       bar: "linear-gradient(90deg, #D97706, #FBBF24)",
     },
-    // 3: SSD — Recessed Dark Obsidian-Quartz Well + Electric Amethyst Pulses
+    // 3: SSD — Dark Smoked Amethyst Quartz (passive) -> Luminous Royal Amethyst Optical Glass (focused)
     {
       solid: "#A78BFA",
       rgb: "167, 139, 250",
       pulseRgb: "167, 139, 250",
       baseRgb: "136, 126, 182",
       gratingFill: "rgba(136, 126, 182, 0.42)",
-      hexBody: "rgba(104, 96, 148, 0.24)",
-      hexTopCap: "rgba(72, 66, 108, 0.26)",
-      hexLightBevel: "rgba(196, 181, 253, 0.16)",
-      hexDarkBevel: "rgba(4, 6, 14, 0.56)",
-      hexStroke: "rgba(167, 139, 250, 0.22)",
+      glassTop: "rgba(167, 139, 250, 0.085)",
+      glassMid: "rgba(139, 92, 246, 0.125)",
+      glassBot: "rgba(109, 40, 217, 0.165)",
+      glassGlowRgb: "196, 181, 253",
+      glassRim: "rgba(167, 139, 250, 0.20)",
+      glassHotTop: "rgba(167, 139, 250, 0.18)",
+      glassHotMid: "rgba(139, 92, 246, 0.25)",
+      glassHotBot: "rgba(109, 40, 217, 0.32)",
+      glassHotRim: "rgba(196, 181, 253, 0.34)",
+      glassFocusTop: "rgba(196, 181, 253, 0.78)",
+      glassFocusMid: "rgba(139, 92, 246, 0.88)",
+      glassFocusBot: "rgba(91, 33, 182, 0.95)",
+      glassFocusRim: "rgba(216, 180, 254, 0.60)",
       swatchFill: "#A78BFA",
       swatchGlow: "rgba(167, 139, 250, 0.42)",
       text: "#C4B5FD",
@@ -584,14 +656,25 @@ interface CascadeStrand {
   anchorFrac: number;
 }
 
+interface VisualStrand {
+  tier: number;
+  curBinPos: number;
+  targetBinIdx: number;
+  curAnchorFrac: number;
+  targetAnchorFrac: number;
+}
+
 interface CascadeParticle {
   tier: number;
-  binIdx: number;
+  binPos: number;
+  targetBinIdx: number;
   anchorFrac: number;
+  targetAnchorFrac: number;
   dir: "down" | "up";
   t: number;
   speed: number;
   tail: number;
+  retire: boolean;
 }
 
 interface PortRipple {
@@ -606,13 +689,6 @@ interface PromoArc {
   from: number;
   to: number;
   count: number;
-  age: number;
-  dur: number;
-}
-
-interface HexFlash {
-  idx: number;
-  tier: number;
   age: number;
   dur: number;
 }
@@ -632,7 +708,6 @@ interface BayRect {
 const STORAGE_VIEW_KEY = "basalt_moe_view_v2";
 const STORAGE_SORT_KEY = "basalt_moe_sort_v2";
 
-// Precomputed pointy-top unit hexagon vertices (angles -90, -30, 30, 90, 150, 210 deg)
 const HEX_UNIT_COS = [0, 0.8660254, 0.8660254, 0, -0.8660254, -0.8660254];
 const HEX_UNIT_SIN = [-1, -0.5, 0.5, 1, 0.5, -0.5];
 
@@ -698,18 +773,54 @@ function fmtSpillLabel(bytes?: number | null): string {
   return `${Math.round(mib)} MB`;
 }
 
-function chooseHexCols(n: number, availW: number): number {
-  if (n <= 16) return Math.min(n, 8);
-  const ideal = Math.round(Math.sqrt(n * 3.0));
-  const maxByWidth = Math.max(12, Math.floor((availW - 44) / 14));
-  return Math.max(12, Math.min(48, ideal, maxByWidth));
+function fmtLookupsRate(lps?: number | null): string {
+  if (!lps || !Number.isFinite(lps) || lps <= 0) return "";
+  if (lps >= 10000) return `${(lps / 1000).toFixed(1)}k/s`;
+  if (lps >= 1000) return `${Math.round(lps).toLocaleString()}/s`;
+  return `${Math.round(lps)}/s`;
 }
 
-function tracePointyHex(ctx: CanvasRenderingContext2D, cx: number, cy: number, r: number) {
+function chooseHexCols(n: number, availW: number): number {
+  if (n <= 16) return Math.min(n, 8);
+  const maxByWidth = Math.max(12, Math.floor((availW - 44) / 14));
+  const base = Math.max(12, Math.min(48, maxByWidth, Math.round(Math.sqrt(n * 3.05))));
+  const minC = Math.max(12, base - 6);
+  const maxC = Math.min(48, maxByWidth, base + 6);
+  let bestCols = base;
+  let bestScore = Infinity;
+  for (let c = maxC; c >= minC; c--) {
+    const rows = Math.ceil(n / c);
+    const wasteFrac = (rows * c - n) / Math.max(1, c);
+    const score = wasteFrac + Math.abs(c - base) * 0.045;
+    if (score < bestScore) {
+      bestScore = score;
+      bestCols = c;
+    }
+  }
+  return bestCols;
+}
+
+function traceRoundedPointyHex(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  r: number,
+  cornerFrac = 0.22
+) {
+  const frac = Math.min(0.42, Math.max(0.06, cornerFrac));
   ctx.beginPath();
-  ctx.moveTo(cx + r * HEX_UNIT_COS[0], cy + r * HEX_UNIT_SIN[0]);
-  for (let k = 1; k < 6; k++) {
-    ctx.lineTo(cx + r * HEX_UNIT_COS[k], cy + r * HEX_UNIT_SIN[k]);
+  for (let k = 0; k < 6; k++) {
+    const pIdx = (k + 5) % 6;
+    const nIdx = (k + 1) % 6;
+    const vx = cx + r * HEX_UNIT_COS[k];
+    const vy = cy + r * HEX_UNIT_SIN[k];
+    const ax = vx + (cx + r * HEX_UNIT_COS[pIdx] - vx) * frac;
+    const ay = vy + (cy + r * HEX_UNIT_SIN[pIdx] - vy) * frac;
+    const bx = vx + (cx + r * HEX_UNIT_COS[nIdx] - vx) * frac;
+    const by = vy + (cy + r * HEX_UNIT_SIN[nIdx] - vy) * frac;
+    if (k === 0) ctx.moveTo(ax, ay);
+    else ctx.lineTo(ax, ay);
+    ctx.quadraticCurveTo(vx, vy, bx, by);
   }
   ctx.closePath();
 }
@@ -752,7 +863,6 @@ export const ExpertHexMap: React.FC<{
   const [hoverBayTier, setHoverBayTier] = React.useState<number | null>(null);
   const [hoverBinIdx, setHoverBinIdx] = React.useState<number | null>(null);
   const [hoverHexIdx, setHoverHexIdx] = React.useState<number | null>(null);
-  const [hexResizeTick, setHexResizeTick] = React.useState(0);
 
   const flowWrapRef = useRef<HTMLDivElement>(null);
   const flowCanvasRef = useRef<HTMLCanvasElement>(null);
@@ -852,7 +962,6 @@ export const ExpertHexMap: React.FC<{
   const ramStandby = !activeTierIds.includes(2) && Boolean(ramTotalLabel);
   const ssdIdle = !activeTierIds.includes(3);
 
-  // Per-tier concise hardware label for bay subtitles
   const tierHwTags = useMemo<[string, string, string, string]>(() => {
     const gpuShort = shortGpuName(hwMeta?.primaryGpuName);
     const vramGiB = fmtGiBCompact(hwMeta?.vramTotalBytes);
@@ -907,7 +1016,7 @@ export const ExpertHexMap: React.FC<{
     return bins;
   }, [tier, routed, n]);
 
-  // Representative S-curve strands linking REAL grating bins -> bottom bays
+  // Target S-curve strands linking REAL grating bins -> bottom bays
   const cascadeStrands = useMemo<CascadeStrand[]>(() => {
     const out: CascadeStrand[] = [];
     const bLen = gratingBins.length;
@@ -930,102 +1039,83 @@ export const ExpertHexMap: React.FC<{
     return out;
   }, [gratingBins, activeTierIds]);
 
-  // Which bins have physical optical coupler pins attached
   const strandBinSet = useMemo(() => {
     const s = new Set<number>();
     for (const sd of cascadeStrands) s.add(sd.binIdx);
     return s;
   }, [cascadeStrands]);
 
-  // Real-time impact energy buffers (grating crystal flash + bay intake ripples)
+  // Persistent animation buffers — NEVER wiped on SSE ticks!
+  const visualStrandsRef = useRef<VisualStrand[]>([]);
+  const particlesRef = useRef<CascadeParticle[]>([]);
+  const particlesInitRef = useRef(false);
   const binImpactRef = useRef<Float32Array>(new Float32Array(72));
   const binImpactTierRef = useRef<Int8Array>(new Int8Array(72));
   const portRipplesRef = useRef<PortRipple[]>([]);
+  const flowMomentumRef = useRef(0.25);
+  const lastActiveMsRef = useRef(0);
+  const strandCursorRef = useRef<[number, number, number, number]>([0, 0, 0, 0]);
 
-  // Real snapshot-diff detection -> Promotion Arcs & Hex Flashes
+  // Real snapshot-diff detection -> Promotion Arcs (Cascade) + Contained Per-Cell Shimmer (Hex Lattice)
   const prevTierRef = useRef<number[] | null>(null);
   const promosRef = useRef<PromoArc[]>([]);
-  const hexFlashesRef = useRef<HexFlash[]>([]);
+  const cellFlashRef = useRef<Float32Array>(new Float32Array(0));
+  const hexWakeRef = useRef<() => void>(() => {});
 
   useEffect(() => {
+    if (cellFlashRef.current.length !== n) {
+      cellFlashRef.current = new Float32Array(n);
+    }
     const prev = prevTierRef.current;
     if (prev && prev.length === n && n > 0) {
       const promoPairs = new Map<string, number>();
-      const newFlashes: HexFlash[] = [];
+      const changed: number[] = [];
       for (let i = 0; i < n; i++) {
         const oldT = prev[i];
         const newT = tier[i];
         if (oldT !== newT && oldT >= 0 && oldT <= 3 && newT >= 0 && newT <= 3) {
-          if (newFlashes.length < 64) {
-            newFlashes.push({ idx: i, tier: newT, age: 0, dur: 1.6 });
-          }
+          changed.push(i);
           if (oldT > newT) {
             const key = `${oldT}->${newT}`;
             promoPairs.set(key, (promoPairs.get(key) || 0) + 1);
           }
         }
       }
-      if (newFlashes.length > 0) {
-        hexFlashesRef.current = [...hexFlashesRef.current.slice(-48), ...newFlashes];
+      // Subtle contained in-cell shimmer (capped cleanly so bulk 1,800+ migrations stay elegant, ZERO giant overlapping rings!)
+      if (changed.length > 0) {
+        const step = Math.max(1, Math.floor(changed.length / 24));
+        const peak = changed.length > 40 ? 0.55 : 0.85;
+        for (let k = 0; k < changed.length; k += step) {
+          cellFlashRef.current[changed[k]] = peak;
+        }
+        hexWakeRef.current();
       }
       promoPairs.forEach((cnt, key) => {
         const [fStr, tStr] = key.split("->");
-        promosRef.current.push({
-          from: Number(fStr),
-          to: Number(tStr),
-          count: Math.max(1, Math.round(cnt * eachExpert)),
-          age: 0,
-          dur: 2.4,
-        });
+        const fromT = Number(fStr);
+        const toT = Number(tStr);
+        const expDelta = Math.max(1, Math.round(cnt * eachExpert));
+        // Coalesce if an active arc for the same pair is still early in flight
+        const existing = promosRef.current.find((pr) => pr.from === fromT && pr.to === toT && pr.age < 0.8);
+        if (existing) {
+          existing.count += expDelta;
+          existing.age = Math.min(existing.age, 0.25);
+        } else {
+          promosRef.current.push({
+            from: fromT,
+            to: toT,
+            count: expDelta,
+            age: 0,
+            dur: 2.3,
+          });
+        }
       });
-      if (promosRef.current.length > 6) {
-        promosRef.current = promosRef.current.slice(-6);
+      if (promosRef.current.length > 4) {
+        promosRef.current = promosRef.current.slice(-4);
       }
     }
     prevTierRef.current = tier.slice();
   }, [tier, n, eachExpert]);
-
-  // Seed particles & initial impact glow so first rendered frame already feels alive!
-  const particlesRef = useRef<CascadeParticle[]>([]);
-  useEffect(() => {
-    const seeded: CascadeParticle[] = [];
-    const byTier = new Map<number, CascadeStrand[]>();
-    for (const s of cascadeStrands) {
-      const list = byTier.get(s.tier) || [];
-      list.push(s);
-      byTier.set(s.tier, list);
-    }
-    const imp = new Float32Array(Math.max(72, gratingBins.length));
-    const impTier = new Int8Array(Math.max(72, gratingBins.length));
-    const baseSpeeds = [0.70, 0.50, 0.35, 0.20];
-    for (const ti of activeTierIds) {
-      const strands = byTier.get(ti);
-      if (!strands || strands.length === 0) continue;
-      const weight = hasLiveHit ? hitRates[ti] : tierFracs[ti];
-      const count = Math.max(2, Math.min(22, Math.round(weight * 26)));
-      for (let k = 0; k < count; k++) {
-        const st = strands[k % strands.length];
-        const initT = (k / count + ti * 0.19) % 1;
-        seeded.push({
-          tier: ti,
-          binIdx: st.binIdx,
-          anchorFrac: st.anchorFrac,
-          dir: k % 3 === 0 ? "down" : "up",
-          t: initT,
-          speed: baseSpeeds[ti] * (0.86 + (k % 4) * 0.08),
-          tail: ti === 0 ? 0.18 : 0.13,
-        });
-        // Prime initial spectrometer peaks for particles near arrival
-        if (k % 3 !== 0 && initT > 0.72 && st.binIdx < imp.length) {
-          imp[st.binIdx] = Math.max(imp[st.binIdx], (initT - 0.72) * 3.1);
-          impTier[st.binIdx] = ti;
-        }
-      }
-    }
-    particlesRef.current = seeded;
-    binImpactRef.current = imp;
-    binImpactTierRef.current = impTier;
-  }, [cascadeStrands, activeTierIds, hitRates, tierFracs, hasLiveHit, gratingBins.length]);
 
   // Flow hit-test geometry ref
   const flowGeometryRef = useRef<{
@@ -1036,7 +1126,7 @@ export const ExpertHexMap: React.FC<{
     gratingW: number;
     gratingH: number;
     bays: BayRect[];
-  }>({ cssW: 0, H: 272, gratingX: 14, gratingY: 28, gratingW: 0, gratingH: 28, bays: [] });
+  }>({ cssW: 0, H: 272, gratingX: 14, gratingY: 26, gratingW: 0, gratingH: 28, bays: [] });
 
   const flowStateRef = useRef({
     isDark,
@@ -1086,12 +1176,129 @@ export const ExpertHexMap: React.FC<{
   };
 
   // ============================================================================
-  // Precision Photonic Chamber 6.0 — Liquid Flow Animation & Render Loop
+  // Precision Photonic Chamber 6.1 — Persistent Zero-Stutter 60fps Liquid Flow
   // ============================================================================
   useEffect(() => {
     if (view !== "flow") return;
     let rafId = 0;
     let lastTs = performance.now();
+
+    const baseSpeeds = [0.76, 0.56, 0.40, 0.32];
+
+    const reconcileTopology = (st: typeof flowStateRef.current, dt: number) => {
+      // 1. Smoothly reconcile visual strands in-place so background fibers NEVER jump on SSE ticks
+      const prevVis = visualStrandsRef.current;
+      const nextVis: VisualStrand[] = [];
+      const perTierIdx = [0, 0, 0, 0];
+      const prevByTier: VisualStrand[][] = [[], [], [], []];
+      for (const vs of prevVis) {
+        if (vs.tier >= 0 && vs.tier <= 3) prevByTier[vs.tier].push(vs);
+      }
+      const lerpAlpha = Math.min(1, dt * 5.2);
+
+      for (const target of st.cascadeStrands) {
+        const ti = target.tier;
+        const idx = perTierIdx[ti]++;
+        const old = prevByTier[ti][idx];
+        if (old) {
+          old.targetBinIdx = target.binIdx;
+          old.targetAnchorFrac = target.anchorFrac;
+          old.curBinPos += (target.binIdx - old.curBinPos) * lerpAlpha;
+          old.curAnchorFrac += (target.anchorFrac - old.curAnchorFrac) * lerpAlpha;
+          nextVis.push(old);
+        } else {
+          nextVis.push({
+            tier: ti,
+            curBinPos: target.binIdx,
+            targetBinIdx: target.binIdx,
+            curAnchorFrac: target.anchorFrac,
+            targetAnchorFrac: target.anchorFrac,
+          });
+        }
+      }
+      visualStrandsRef.current = nextVis;
+
+      // 2. Reconcile persistent particle pool WITHOUT EVER resetting live particles!
+      const byTier: CascadeStrand[][] = [[], [], [], []];
+      for (const sd of st.cascadeStrands) {
+        if (sd.tier >= 0 && sd.tier <= 3) byTier[sd.tier].push(sd);
+      }
+      const activeSet = new Set(st.activeTierIds);
+      const pool = particlesRef.current.filter((p) => activeSet.has(p.tier) && byTier[p.tier].length > 0);
+
+      // First-time seed distributes phases evenly across [0, 1) so initial frame is already richly alive
+      if (!particlesInitRef.current && st.cascadeStrands.length > 0) {
+        particlesInitRef.current = true;
+        const imp = binImpactRef.current;
+        const impTier = binImpactTierRef.current;
+        for (const ti of st.activeTierIds) {
+          const strands = byTier[ti];
+          if (!strands.length) continue;
+          const weight = st.hasLiveHit ? st.hitRates[ti] : st.tierFracs[ti];
+          const count = Math.max(3, Math.min(22, Math.round(weight * 26)));
+          for (let k = 0; k < count; k++) {
+            const sd = strands[k % strands.length];
+            const initT = (k / count + ti * 0.17) % 1;
+            const dir: "down" | "up" = k % 4 === 0 ? "down" : "up";
+            pool.push({
+              tier: ti,
+              binPos: sd.binIdx,
+              targetBinIdx: sd.binIdx,
+              anchorFrac: sd.anchorFrac,
+              targetAnchorFrac: sd.anchorFrac,
+              dir,
+              t: initT,
+              speed: baseSpeeds[ti] * (0.88 + (k % 4) * 0.08),
+              tail: ti === 0 ? 0.19 : 0.14,
+              retire: false,
+            });
+            if (dir === "up" && initT > 0.76 && sd.binIdx < imp.length) {
+              imp[sd.binIdx] = Math.max(imp[sd.binIdx], (initT - 0.76) * 3.2);
+              impTier[sd.binIdx] = ti;
+            }
+          }
+        }
+        particlesRef.current = pool;
+        return;
+      }
+
+      // Incremental zero-jank count reconciliation on subsequent frames
+      for (const ti of st.activeTierIds) {
+        const strands = byTier[ti];
+        if (!strands.length) continue;
+        const weight = st.hasLiveHit ? st.hitRates[ti] : st.tierFracs[ti];
+        // Quantize to steps of 2 so tiny 1-2% hitRate noise never churns particles
+        const targetCnt = Math.max(3, Math.min(22, Math.round((weight * 26) / 2) * 2));
+        const liveOfTier = pool.filter((p) => p.tier === ti && !p.retire);
+
+        if (liveOfTier.length < targetCnt) {
+          const addN = targetCnt - liveOfTier.length;
+          for (let a = 0; a < addN; a++) {
+            const cur = strandCursorRef.current[ti]++;
+            const sd = strands[cur % strands.length];
+            pool.push({
+              tier: ti,
+              binPos: sd.binIdx,
+              targetBinIdx: sd.binIdx,
+              anchorFrac: sd.anchorFrac,
+              targetAnchorFrac: sd.anchorFrac,
+              dir: cur % 4 === 0 ? "down" : "up",
+              t: (a / Math.max(1, addN)) * 0.25, // enter smoothly from origin
+              speed: baseSpeeds[ti] * (0.88 + (cur % 4) * 0.08),
+              tail: ti === 0 ? 0.19 : 0.14,
+              retire: false,
+            });
+          }
+        } else if (liveOfTier.length > targetCnt + 2) {
+          // Gently retire excess particles once they finish their current flight
+          const excess = liveOfTier.length - targetCnt;
+          for (let r = 0; r < excess; r++) {
+            liveOfTier[r].retire = true;
+          }
+        }
+      }
+      particlesRef.current = pool;
+    };
 
     const draw = (ts: number) => {
       const dt = Math.min(0.05, Math.max(0.001, (ts - lastTs) * 0.001));
@@ -1112,6 +1319,17 @@ export const ExpertHexMap: React.FC<{
       }
 
       const st = flowStateRef.current;
+
+      // Sticky 950ms active hold + smooth momentum inertia (eliminates stop-start stuttering on SSE micro-gaps!)
+      if (st.isActive) lastActiveMsRef.current = ts;
+      const stickyActive = st.isActive || (lastActiveMsRef.current > 0 && ts - lastActiveMsRef.current < 950);
+      const targetMom = st.isPrefill ? 1.25 : stickyActive ? 1.0 : 0.26;
+      const momRate = targetMom > flowMomentumRef.current ? 4.8 : 1.4;
+      flowMomentumRef.current += (targetMom - flowMomentumRef.current) * Math.min(1, dt * momRate);
+      const momentum = flowMomentumRef.current;
+
+      reconcileTopology(st, dt);
+
       const H = 272;
       const dpr = Math.min(2.5, window.devicePixelRatio || 1);
       const targetW = Math.round(cssW * dpr);
@@ -1132,7 +1350,6 @@ export const ExpertHexMap: React.FC<{
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx.clearRect(0, 0, cssW, H);
 
-      // Outer Machined Recessed Optical Chamber frame
       const chX = 1;
       const chY = 1;
       const chW = cssW - 2;
@@ -1141,7 +1358,7 @@ export const ExpertHexMap: React.FC<{
       const gratingX = chX + padX;
       const gratingW = chW - padX * 2;
       const gratingY = 26;
-      const gratingH = 28; // top 8px relief crown + bottom 20px crystal prism bars
+      const gratingH = 28;
       const bayH = 70;
       const bayY = chY + chH - bayH - 11;
       const bayGap = st.activeTierIds.length >= 4 ? 8 : 11;
@@ -1177,10 +1394,10 @@ export const ExpertHexMap: React.FC<{
       const focusTier = st.hoverBayTier !== null ? st.hoverBayTier : st.selectedTier;
 
       const slotPitch = gratingW / bLen;
-      const binCenterX = (bi: number) => gratingX + (bi + 0.5) * slotPitch;
+      const binCenterX = (bPos: number) => gratingX + (bPos + 0.5) * slotPitch;
       const bayAnchorX = (bay: BayRect, frac: number) => bay.x + 22 + frac * Math.max(1, bay.w - 44);
 
-      // 1. Recessed Optical Glass Chamber Substrate + Ambient Volumetric Bloom
+      // 1. Recessed Optical Glass Chamber Substrate + Volumetric Blooms
       ctx.save();
       roundRectPath(ctx, chX, chY, chW, chH, 13);
       ctx.clip();
@@ -1198,7 +1415,6 @@ export const ExpertHexMap: React.FC<{
       ctx.fillStyle = chBg;
       ctx.fillRect(chX, chY, chW, chH);
 
-      // Volumetric ambient optical scatter blooms anchored above active bays (subtle photonic depth!)
       for (const b of bays) {
         const pal = st.palettes[b.id];
         const strength = st.hasLiveHit ? Math.max(0.18, b.hit) : Math.max(0.18, b.frac);
@@ -1222,7 +1438,6 @@ export const ExpertHexMap: React.FC<{
         ctx.fillRect(chX, gratingY + gratingH, chW, bayY - gratingY - gratingH + 24);
       }
 
-      // Precision Leica/Oscilloscope focal plane hairlines & micro-crosshair ticks
       const sy = gratingY + gratingH + 4;
       const dy = bayY - 2;
       const midSpan = dy - sy;
@@ -1235,7 +1450,6 @@ export const ExpertHexMap: React.FC<{
         ctx.lineTo(gratingX + gratingW, ly);
         ctx.stroke();
       }
-      // Subtle '+' optical fiducials on focal planes
       ctx.strokeStyle = st.isDark ? "rgba(186, 210, 240, 0.13)" : "rgba(100, 116, 139, 0.16)";
       ctx.lineWidth = 0.8;
       for (let gx = gratingX + 40; gx < gratingX + gratingW - 24; gx += 76) {
@@ -1247,8 +1461,6 @@ export const ExpertHexMap: React.FC<{
         ctx.lineTo(gx, cyMid + 2.5);
         ctx.stroke();
       }
-
-      // Left & right machined vernier edge ticks
       ctx.strokeStyle = st.isDark ? "rgba(148, 163, 184, 0.20)" : "rgba(100, 116, 139, 0.22)";
       ctx.lineWidth = 0.8;
       for (let k = 0; k <= 8; k++) {
@@ -1262,22 +1474,18 @@ export const ExpertHexMap: React.FC<{
         ctx.stroke();
       }
 
-      // Subtle top recessed bevel shadow inside chamber
       const topShadow = ctx.createLinearGradient(0, chY, 0, chY + 14);
       topShadow.addColorStop(0, st.isDark ? "rgba(0, 0, 0, 0.34)" : "rgba(15, 23, 42, 0.055)");
       topShadow.addColorStop(1, "rgba(0, 0, 0, 0)");
       ctx.fillStyle = topShadow;
       ctx.fillRect(chX, chY, chW, 14);
+      ctx.restore();
 
-      ctx.restore(); // end chamber clip
-
-      // Outer chamber machined hairline frame + corner optical brackets
       roundRectPath(ctx, chX, chY, chW, chH, 13);
       ctx.strokeStyle = st.isDark ? "rgba(186, 210, 240, 0.16)" : "rgba(148, 175, 212, 0.34)";
       ctx.lineWidth = 1;
       ctx.stroke();
 
-      // Corner optical micro-reticles on chamber
       ctx.save();
       ctx.strokeStyle = st.isDark ? "rgba(45, 212, 191, 0.40)" : "rgba(13, 148, 136, 0.38)";
       ctx.lineWidth = 1.2;
@@ -1299,7 +1507,7 @@ export const ExpertHexMap: React.FC<{
       ctx.stroke();
       ctx.restore();
 
-      // 2. Top Scale Captions (100% model-agnostic)
+      // 2. Top Scale Captions
       ctx.save();
       ctx.font = '600 9.5px "SF Mono", ui-monospace, -apple-system, sans-serif';
       ctx.textBaseline = "middle";
@@ -1349,71 +1557,72 @@ export const ExpertHexMap: React.FC<{
       }
       ctx.restore();
 
-      // 3. Dual-Pass Optical Glass Fibers (Soft Sheath + Crisp Photonic Core)
+      // 3. Smoothly Lerped Optical Fibers + Subtle Continuous Traveling Current Shimmer
       const midY = (sy + dy) * 0.52;
-      for (let i = 0; i < st.cascadeStrands.length; i++) {
-        const sd = st.cascadeStrands[i];
-        const bay = bayMap.get(sd.tier);
-        if (!bay) continue;
-        const pal = st.palettes[sd.tier];
-        const sx = binCenterX(sd.binIdx);
-        const dx = bayAnchorX(bay, sd.anchorFrac);
+      const visStrands = visualStrandsRef.current;
+      const dashFlowOffset = now * (48 * momentum);
 
-        const dimByBay = focusTier !== null && focusTier !== sd.tier;
-        const dimByBin = hoveredBin !== null && hoveredBin.idx !== sd.binIdx;
+      for (let i = 0; i < visStrands.length; i++) {
+        const vs = visStrands[i];
+        const bay = bayMap.get(vs.tier);
+        if (!bay) continue;
+        const pal = st.palettes[vs.tier];
+        const sx = binCenterX(vs.curBinPos);
+        const dx = bayAnchorX(bay, vs.curAnchorFrac);
+
+        const dimByBay = focusTier !== null && focusTier !== vs.tier;
+        const dimByBin = hoveredBin !== null && hoveredBin.idx !== vs.targetBinIdx;
         const isHot =
-          (hoveredBin !== null && hoveredBin.idx === sd.binIdx) ||
-          (focusTier !== null && focusTier === sd.tier && hoveredBin === null);
+          (hoveredBin !== null && hoveredBin.idx === vs.targetBinIdx) ||
+          (focusTier !== null && focusTier === vs.tier && hoveredBin === null);
 
         ctx.save();
+        ctx.beginPath();
+        ctx.moveTo(sx, sy);
+        ctx.bezierCurveTo(sx, midY, dx, midY, dx, dy);
+
         if (isHot) {
-          // Volumetric sheath
           ctx.strokeStyle = `rgba(${pal.pulseRgb}, ${st.isDark ? 0.16 : 0.12})`;
           ctx.lineWidth = 4.2;
-          ctx.beginPath();
-          ctx.moveTo(sx, sy);
-          ctx.bezierCurveTo(sx, midY, dx, midY, dx, dy);
           ctx.stroke();
-
           ctx.strokeStyle = `rgba(${pal.pulseRgb}, ${st.isDark ? 0.80 : 0.72})`;
           ctx.lineWidth = hoveredBin ? 1.65 : 1.25;
           ctx.stroke();
         } else if (dimByBay || dimByBin) {
           ctx.strokeStyle = `rgba(${pal.baseRgb}, ${st.isDark ? 0.045 : 0.04})`;
           ctx.lineWidth = 0.75;
-          ctx.beginPath();
-          ctx.moveTo(sx, sy);
-          ctx.bezierCurveTo(sx, midY, dx, midY, dx, dy);
           ctx.stroke();
         } else {
-          // Subtle glass optical sheath for depth
-          if (sd.tier !== 3) {
+          if (vs.tier !== 3) {
             ctx.strokeStyle = `rgba(${pal.rgb}, ${st.isDark ? 0.065 : 0.048})`;
             ctx.lineWidth = 3.2;
-            ctx.beginPath();
-            ctx.moveTo(sx, sy);
-            ctx.bezierCurveTo(sx, midY, dx, midY, dx, dy);
             ctx.stroke();
           }
           const coreAlpha =
-            sd.tier === 3
+            vs.tier === 3
               ? st.isDark
                 ? 0.18
                 : 0.15
               : st.isDark
               ? 0.34
               : 0.28;
-          ctx.strokeStyle = `rgba(${sd.tier === 3 ? pal.baseRgb : pal.rgb}, ${coreAlpha})`;
-          ctx.lineWidth = sd.tier === 0 ? 1.0 : 0.85;
-          ctx.beginPath();
-          ctx.moveTo(sx, sy);
-          ctx.bezierCurveTo(sx, midY, dx, midY, dx, dy);
+          ctx.strokeStyle = `rgba(${vs.tier === 3 ? pal.baseRgb : pal.rgb}, ${coreAlpha})`;
+          ctx.lineWidth = vs.tier === 0 ? 1.0 : 0.85;
           ctx.stroke();
+
+          // Continuous silky upward optical current shimmer along the fiber itself (zero stagnation!)
+          if (momentum > 0.32) {
+            ctx.setLineDash([12, 46]);
+            ctx.lineDashOffset = dashFlowOffset + i * 19;
+            ctx.strokeStyle = `rgba(${pal.pulseRgb}, ${((st.isDark ? 0.26 : 0.20) * Math.min(1, momentum)).toFixed(3)})`;
+            ctx.lineWidth = vs.tier === 0 ? 1.45 : 1.15;
+            ctx.stroke();
+            ctx.setLineDash([]);
+          }
         }
         ctx.restore();
       }
 
-      // Dynamic hover highlight fibers for ANY hovered grating bin
       if (hoveredBin) {
         const sx = binCenterX(hoveredBin.idx);
         for (const ti of st.activeTierIds) {
@@ -1432,7 +1641,6 @@ export const ExpertHexMap: React.FC<{
           ctx.strokeStyle = `rgba(${pal.pulseRgb}, 0.94)`;
           ctx.lineWidth = 1.9;
           ctx.stroke();
-
           ctx.fillStyle = "#FFFFFF";
           ctx.beginPath();
           ctx.arc(dx, dy, 2.4, 0, Math.PI * 2);
@@ -1444,17 +1652,20 @@ export const ExpertHexMap: React.FC<{
         }
       }
 
-      // Decay real-time grating crystal impact energies
+      // Decay real-time grating crystal impact energies smoothly
       const impArr = binImpactRef.current;
       const impTierArr = binImpactTierRef.current;
       for (let i = 0; i < impArr.length; i++) {
-        if (impArr[i] > 0) impArr[i] = Math.max(0, impArr[i] - dt * 2.1);
+        if (impArr[i] > 0) impArr[i] = Math.max(0, impArr[i] - dt * 1.95);
       }
 
-      // 4. Live Inference Photonic Packets + Impact Injection (Grating Flash + Bay Port Ripples)
-      const speedMult = st.cacheWarning ? 0.86 : st.isPrefill ? 1.3 : st.isGenerating ? 1.08 : 0;
+      // 4. Persistent Continuous Photonic Packets (ZERO teleporting/resetting on SSE ticks!)
+      const byTierLatest: CascadeStrand[][] = [[], [], [], []];
+      for (const sd of st.cascadeStrands) {
+        if (sd.tier >= 0 && sd.tier <= 3) byTierLatest[sd.tier].push(sd);
+      }
 
-      if (st.isActive && st.isPrefill) {
+      if (st.isPrefill) {
         const spanY = dy - sy;
         const frac = (now * 0.88) % 1;
         const wy = sy + frac * spanY;
@@ -1472,15 +1683,15 @@ export const ExpertHexMap: React.FC<{
         ctx.lineTo(gratingX + gratingW, wy);
         ctx.stroke();
 
-        for (let i = 0; i < st.cascadeStrands.length; i += 2) {
-          const sd = st.cascadeStrands[i];
-          const bay = bayMap.get(sd.tier);
+        for (let i = 0; i < visStrands.length; i += 2) {
+          const vs = visStrands[i];
+          const bay = bayMap.get(vs.tier);
           if (!bay) continue;
-          if (focusTier !== null && focusTier !== sd.tier) continue;
-          const sx = binCenterX(sd.binIdx);
-          const dx = bayAnchorX(bay, sd.anchorFrac);
+          if (focusTier !== null && focusTier !== vs.tier) continue;
+          const sx = binCenterX(vs.curBinPos);
+          const dx = bayAnchorX(bay, vs.curAnchorFrac);
           const pt = bezierPoint({ x: sx, y: sy }, { x: sx, y: midY }, { x: dx, y: midY }, { x: dx, y: dy }, frac);
-          const pal = st.palettes[sd.tier];
+          const pal = st.palettes[vs.tier];
           ctx.beginPath();
           ctx.arc(pt.x, pt.y, 4.4, 0, Math.PI * 2);
           ctx.fillStyle = `rgba(${pal.pulseRgb}, 0.34)`;
@@ -1490,29 +1701,51 @@ export const ExpertHexMap: React.FC<{
           ctx.fillStyle = "#FFFFFF";
           ctx.fill();
         }
-      } else if (st.isActive && st.isGenerating) {
-        const particles = particlesRef.current;
-        for (let i = 0; i < particles.length; i++) {
-          const ptc = particles[i];
+      } else {
+        const speedScale = (st.cacheWarning ? 0.88 : 1.06) * momentum;
+        const energyAlpha = Math.min(1, 0.42 + momentum * 0.58);
+        const kept: CascadeParticle[] = [];
+
+        for (let i = 0; i < particlesRef.current.length; i++) {
+          const ptc = particlesRef.current[i];
           const bay = bayMap.get(ptc.tier);
           if (!bay) continue;
-          const prevT = ptc.t;
-          ptc.t = (ptc.t + ptc.speed * speedMult * dt) % 1;
 
-          const sx = binCenterX(ptc.binIdx);
+          // Smoothly glide endpoints even if topology shifts mid-flight
+          ptc.binPos += (ptc.targetBinIdx - ptc.binPos) * Math.min(1, dt * 4.5);
+          ptc.anchorFrac += (ptc.targetAnchorFrac - ptc.anchorFrac) * Math.min(1, dt * 4.5);
+
+          ptc.t += ptc.speed * speedScale * dt;
+
+          const sx = binCenterX(ptc.binPos);
           const dx = bayAnchorX(bay, ptc.anchorFrac);
 
-          // Trigger real physical impact glow when an upward beam strikes the top grating bar!
-          if (ptc.dir === "up" && prevT > ptc.t) {
-            if (ptc.binIdx < impArr.length) {
-              impArr[ptc.binIdx] = 1.0;
-              impTierArr[ptc.binIdx] = ptc.tier;
+          if (ptc.t >= 1) {
+            if (ptc.dir === "up" && momentum > 0.45) {
+              const hitBin = Math.max(0, Math.min(impArr.length - 1, Math.round(ptc.binPos)));
+              impArr[hitBin] = Math.min(1, impArr[hitBin] + 0.85);
+              impTierArr[hitBin] = ptc.tier;
+              if (portRipplesRef.current.length < 18) {
+                portRipplesRef.current.push({ x: dx, y: dy + 1, tier: ptc.tier, age: 0, dur: 0.55 });
+              }
             }
-            if (portRipplesRef.current.length < 18) {
-              portRipplesRef.current.push({ x: dx, y: dy + 1, tier: ptc.tier, age: 0, dur: 0.55 });
+            if (ptc.retire) continue; // gracefully retire at end of flight!
+            ptc.t -= 1;
+            // Re-bind to the latest real strand ONLY at cycle boundary — zero mid-air teleport!
+            const strands = byTierLatest[ptc.tier];
+            if (strands && strands.length > 0) {
+              const cur = strandCursorRef.current[ptc.tier]++;
+              const sd = strands[cur % strands.length];
+              ptc.binPos = sd.binIdx;
+              ptc.targetBinIdx = sd.binIdx;
+              ptc.anchorFrac = sd.anchorFrac;
+              ptc.targetAnchorFrac = sd.anchorFrac;
             }
           }
+          kept.push(ptc);
 
+          // In calm standby (low momentum), only draw every 3rd particle gently so standby stays serene
+          if (momentum < 0.35 && i % 3 !== 0) continue;
           if (focusTier !== null && focusTier !== ptc.tier) continue;
           if (hoveredBin !== null && hoveredBin.counts[ptc.tier] <= 0) continue;
 
@@ -1528,10 +1761,11 @@ export const ExpertHexMap: React.FC<{
           const hd = bezierPoint(p0, p1, p2, p3, headT);
 
           ctx.save();
+          ctx.globalAlpha = energyAlpha;
+
           if (isUp && ptc.tier === 3) {
-            // Precision Electric Amethyst NVMe Crystal Capsule + ionized wake
             const tailPt = bezierPoint(p0, p1, p2, p3, Math.min(1, headT + 0.11));
-            ctx.strokeStyle = `rgba(${pal.pulseRgb}, 0.42)`;
+            ctx.strokeStyle = `rgba(${pal.pulseRgb}, 0.44)`;
             ctx.lineWidth = 2.0;
             ctx.lineCap = "round";
             ctx.beginPath();
@@ -1539,17 +1773,14 @@ export const ExpertHexMap: React.FC<{
             ctx.lineTo(tailPt.x, tailPt.y);
             ctx.stroke();
 
-            // Outer soft amethyst halo
             roundRectPath(ctx, hd.x - 4.2, hd.y - 6.8, 8.4, 13.0, 3.8);
             ctx.fillStyle = `rgba(${pal.pulseRgb}, ${st.isDark ? 0.28 : 0.20})`;
             ctx.fill();
 
-            // Faceted crystal capsule body
             roundRectPath(ctx, hd.x - 2.4, hd.y - 4.9, 4.8, 9.6, 2.2);
             ctx.fillStyle = st.isDark ? "#A78BFA" : "#7C3AED";
             ctx.fill();
 
-            // Crisp white leading prism edge
             ctx.fillStyle = "#FFFFFF";
             ctx.fillRect(hd.x - 1.5, hd.y - 3.6, 3.0, 1.7);
             ctx.restore();
@@ -1558,7 +1789,6 @@ export const ExpertHexMap: React.FC<{
 
           ctx.lineCap = "round";
           const segs = isUp ? 6 : 2;
-          // Soft outer laser bloom sheath on rising weight beams
           if (isUp) {
             const pTail = bezierPoint(p0, p1, p2, p3, Math.min(1, headT + ptc.tail * 0.65));
             ctx.strokeStyle = `rgba(${pal.pulseRgb}, ${st.isDark ? 0.24 : 0.18})`;
@@ -1575,7 +1805,7 @@ export const ExpertHexMap: React.FC<{
             const pB = bezierPoint(p0, p1, p2, p3, Math.max(0, Math.min(1, headT + sign * ptc.tail * b)));
             ctx.strokeStyle = isUp
               ? `rgba(${pal.pulseRgb}, ${Math.pow(1 - a, 1.25) * 0.98})`
-              : `rgba(${pal.pulseRgb}, ${(1 - a) * 0.46})`;
+              : `rgba(${pal.pulseRgb}, ${(1 - a) * 0.44})`;
             ctx.lineWidth = (isUp ? 2.7 : 1.1) * (1 - a * 0.58);
             ctx.beginPath();
             ctx.moveTo(pA.x, pA.y);
@@ -1594,34 +1824,10 @@ export const ExpertHexMap: React.FC<{
           }
           ctx.restore();
         }
-      } else {
-        // Serene standby photonic heartbeat beads
-        const seenPerTier = new Map<number, number>();
-        for (let i = 0; i < st.cascadeStrands.length; i++) {
-          const sd = st.cascadeStrands[i];
-          const countSoFar = seenPerTier.get(sd.tier) || 0;
-          if (countSoFar >= 2) continue;
-          seenPerTier.set(sd.tier, countSoFar + 1);
-          const bay = bayMap.get(sd.tier);
-          if (!bay) continue;
-          if (focusTier !== null && focusTier !== sd.tier) continue;
-          const pal = st.palettes[sd.tier];
-          const sx = binCenterX(sd.binIdx);
-          const dx = bayAnchorX(bay, sd.anchorFrac);
-          const t = 1 - ((now * 0.20 + sd.tier * 0.27 + countSoFar * 0.48) % 1);
-          const pt = bezierPoint({ x: sx, y: sy }, { x: sx, y: midY }, { x: dx, y: midY }, { x: dx, y: dy }, t);
-          ctx.beginPath();
-          ctx.arc(pt.x, pt.y, 3.4, 0, Math.PI * 2);
-          ctx.fillStyle = `rgba(${pal.pulseRgb}, 0.22)`;
-          ctx.fill();
-          ctx.beginPath();
-          ctx.arc(pt.x, pt.y, 1.6, 0, Math.PI * 2);
-          ctx.fillStyle = `rgba(${pal.pulseRgb}, 0.72)`;
-          ctx.fill();
-        }
+        particlesRef.current = kept;
       }
 
-      // Render bay photonic port launch ripples
+      // Bay photonic port launch ripples
       portRipplesRef.current = portRipplesRef.current.filter((rp) => rp.age < rp.dur);
       for (const rp of portRipplesRef.current) {
         rp.age += dt;
@@ -1638,7 +1844,7 @@ export const ExpertHexMap: React.FC<{
 
       // 5. Top Variable-Relief Optical Spectrometer Grating + Real-Time Impact Flash + Coupler Pins
       const baseTrayY = gratingY + 6;
-      const baseTrayH = gratingH - 6; // 22px recessed prism rail; top 6px is dynamic spectrometer lift zone!
+      const baseTrayH = gratingH - 6;
 
       ctx.save();
       roundRectPath(ctx, gratingX, baseTrayY, gratingW, baseTrayH, 6.5);
@@ -1664,12 +1870,11 @@ export const ExpertHexMap: React.FC<{
         const impact = b < impArr.length ? impArr[b] : 0;
         const impactT = b < impTierArr.length ? impTierArr[b] : bin.dominant;
 
-        // Subtle organic spectrometer lift from real impact energy + routed hot fraction!
         const lift = isHov
           ? 5.5
-          : st.isActive
-          ? Math.min(5.5, impact * 4.8 + bin.hotFrac * 2.4)
-          : bin.hotFrac * 1.6;
+          : momentum > 0.4
+          ? Math.min(5.5, impact * 4.8 + bin.hotFrac * 2.2)
+          : bin.hotFrac * 1.4;
         const barHeight = baseBarH + lift;
         const barTop = barBottom - barHeight;
 
@@ -1678,7 +1883,6 @@ export const ExpertHexMap: React.FC<{
         roundRectPath(ctx, bx, barTop, barW, barHeight, Math.min(2.2, barW * 0.4));
         ctx.clip();
 
-        // Proportional vertical crystal stack (VRAM top -> SSD smoked quartz bottom)
         let curY = barTop;
         for (let ti = 0; ti < 4; ti++) {
           const f = bin.fracs[ti];
@@ -1691,7 +1895,6 @@ export const ExpertHexMap: React.FC<{
           curY += segH;
         }
 
-        // Crisp chamfered crystal glass specular sheen
         const sheen = ctx.createLinearGradient(0, barTop, 0, barBottom);
         sheen.addColorStop(0, "rgba(255, 255, 255, 0.46)");
         sheen.addColorStop(0.38, "rgba(255, 255, 255, 0.06)");
@@ -1699,21 +1902,18 @@ export const ExpertHexMap: React.FC<{
         ctx.fillStyle = sheen;
         ctx.fillRect(bx, barTop, barW, barHeight);
 
-        // Impact flash bloom right inside the struck crystal bar!
         if (impact > 0.08 && !dim) {
           ctx.fillStyle = `rgba(255, 255, 255, ${(impact * 0.62).toFixed(3)})`;
           ctx.fillRect(bx, barTop, barW, Math.max(3, barHeight * 0.42));
         }
         ctx.restore();
 
-        // Crisp photonic impact crown glint above struck crystal bar
         if (impact > 0.18 && !dim) {
           const ipal = st.palettes[impactT] || st.palettes[bin.dominant];
           ctx.fillStyle = `rgba(${ipal.pulseRgb}, ${(impact * 0.88).toFixed(3)})`;
           ctx.fillRect(bx, barTop - 2.2, barW, 1.6);
         }
 
-        // Optical coupler pin on bottom edge of grating tray for strand-attached bins
         if (st.strandBinSet.has(b) && !dim) {
           const pinX = bx + barW / 2;
           const pinPal = st.palettes[impact > 0.2 ? impactT : bin.dominant];
@@ -1732,20 +1932,20 @@ export const ExpertHexMap: React.FC<{
         }
       }
 
-      // Moving refractive laser sweep across grating tray
+      // Smooth continuous refractive laser sweep across grating tray
       ctx.save();
       roundRectPath(ctx, gratingX, baseTrayY, gratingW, baseTrayH, 6.5);
       ctx.clip();
-      const sweepSpeed = st.isActive ? 0.26 : 0.09;
+      const sweepSpeed = 0.09 + momentum * 0.20;
       const laserX = gratingX - 44 + ((now * sweepSpeed) % 1) * (gratingW + 88);
       const lg = ctx.createLinearGradient(laserX - 36, 0, laserX + 36, 0);
       lg.addColorStop(0, "rgba(255, 255, 255, 0)");
       lg.addColorStop(
         0.5,
-        st.isActive
+        stickyActive
           ? st.isDark
-            ? "rgba(255, 255, 255, 0.58)"
-            : "rgba(255, 255, 255, 0.82)"
+            ? "rgba(255, 255, 255, 0.52)"
+            : "rgba(255, 255, 255, 0.78)"
           : st.isDark
           ? "rgba(255, 255, 255, 0.16)"
           : "rgba(255, 255, 255, 0.34)"
@@ -1756,7 +1956,7 @@ export const ExpertHexMap: React.FC<{
       ctx.restore();
       ctx.restore();
 
-      // 6. Tactile Hardware-Differentiated Bottom Bays (Photonic Intake Lens + Micro-Textures + 24-Seg Crystal Gauge)
+      // 6. Tactile Hardware-Differentiated Bottom Bays
       const activePromoTargets = new Set<number>();
       for (const pr of promosRef.current) {
         if (pr.age < pr.dur) activePromoTargets.add(pr.to);
@@ -1775,12 +1975,10 @@ export const ExpertHexMap: React.FC<{
         ctx.save();
         ctx.globalAlpha = dim ? 0.28 : 1;
 
-        // Clip bay glass housing
         ctx.save();
         roundRectPath(ctx, b.x, b.y, b.w, b.h, 11);
         ctx.clip();
 
-        // Hardware-specific glass housing surface (SSD noticeably more smoked quartz; VRAM brighter optical crystal!)
         const bayGrad = ctx.createLinearGradient(0, b.y, 0, b.y + b.h);
         if (st.isDark) {
           if (b.id === 3) {
@@ -1802,10 +2000,8 @@ export const ExpertHexMap: React.FC<{
         ctx.fillStyle = bayGrad;
         ctx.fillRect(b.x, b.y, b.w, b.h);
 
-        // Distinctive Subtle Hardware Micro-Textures (VRAM silicon buses / Peer PCIe chevrons / RAM DIMM pins / SSD NAND grid)
         ctx.save();
         if (b.id === 0) {
-          // HBM / GDDR parallel high-speed micro-bus traces in lower-right corner
           ctx.strokeStyle = `rgba(${pal.rgb}, ${st.isDark ? 0.09 : 0.065})`;
           ctx.lineWidth = 0.85;
           for (let k = 0; k < 4; k++) {
@@ -1816,7 +2012,6 @@ export const ExpertHexMap: React.FC<{
             ctx.stroke();
           }
         } else if (b.id === 1) {
-          // PCIe P2P diagonal differential trace ticks
           ctx.strokeStyle = `rgba(${pal.rgb}, ${st.isDark ? 0.09 : 0.065})`;
           ctx.lineWidth = 0.85;
           for (let k = 0; k < 5; k++) {
@@ -1827,13 +2022,11 @@ export const ExpertHexMap: React.FC<{
             ctx.stroke();
           }
         } else if (b.id === 2) {
-          // DDR DIMM vertical pin-bus ticks
           ctx.fillStyle = `rgba(${pal.rgb}, ${st.isDark ? 0.11 : 0.075})`;
           for (let tx = b.x + b.w * 0.58; tx < b.x + b.w - 14; tx += 5.5) {
             ctx.fillRect(tx, b.y + b.h - 24, 2.2, 8);
           }
         } else if (b.id === 3) {
-          // NVMe recessed NAND flash block micro-matrix
           ctx.fillStyle = `rgba(${pal.baseRgb}, ${st.isDark ? 0.11 : 0.085})`;
           for (let row = 0; row < 2; row++) {
             for (let col = 0; col < 6; col++) {
@@ -1843,36 +2036,30 @@ export const ExpertHexMap: React.FC<{
         }
         ctx.restore();
 
-        // Top Photonic Intake Lens (recessed bezel + glowing collector bar + downward light curtain)
         const effHit = Math.max(0.08, Math.min(1, st.hasLiveHit ? b.hit : b.frac));
         const bezelW = Math.max(36, b.w - 30);
         const lensW = Math.max(24, bezelW * effHit);
 
-        // Recessed lens housing slot
         roundRectPath(ctx, b.cx - bezelW / 2, b.y, bezelW, 3.4, 1.7);
         ctx.fillStyle = st.isDark ? "rgba(0, 0, 0, 0.45)" : "rgba(148, 175, 212, 0.24)";
         ctx.fill();
 
-        // Downward refracted light cone from intake lens
         const lightCone = ctx.createLinearGradient(0, b.y, 0, b.y + 22);
         lightCone.addColorStop(0, `rgba(${pal.pulseRgb}, ${st.isDark ? 0.22 : 0.13})`);
         lightCone.addColorStop(1, `rgba(${pal.pulseRgb}, 0)`);
         ctx.fillStyle = lightCone;
         ctx.fillRect(b.cx - lensW / 2 - 4, b.y, lensW + 8, 22);
 
-        // Glowing crystalline intake lens core
         roundRectPath(ctx, b.cx - lensW / 2, b.y + 0.3, lensW, 2.8, 1.4);
         ctx.fillStyle = pal.solid;
         ctx.fill();
-        // Specular center white hotspot on intake lens
         const hotW = Math.max(8, lensW * 0.32);
         roundRectPath(ctx, b.cx - hotW / 2, b.y + 0.6, hotW, 1.3, 0.7);
         ctx.fillStyle = "rgba(255, 255, 255, 0.65)";
         ctx.fill();
 
-        ctx.restore(); // end bay clip
+        ctx.restore();
 
-        // Machined outer bay hairline border + inner top specular catchlight
         roundRectPath(ctx, b.x, b.y, b.w, b.h, 11);
         ctx.strokeStyle =
           hasPromo || isFocused
@@ -1885,7 +2072,6 @@ export const ExpertHexMap: React.FC<{
         ctx.lineWidth = hasPromo || isFocused ? 1.4 : 0.95;
         ctx.stroke();
 
-        // Precision 24-Segment Crystal LED Residency Gauge along bottom edge
         const pad = 12;
         const trackW = Math.max(24, b.w - pad * 2);
         const segCount = trackW >= 240 ? 28 : 18;
@@ -1915,7 +2101,6 @@ export const ExpertHexMap: React.FC<{
           ctx.fill();
         }
 
-        // Zero-overlap 2-row precision telemetry typography
         const row1Y = b.y + 22;
         const row2Y = b.y + 44;
         const leftX = b.x + pad;
@@ -1923,7 +2108,6 @@ export const ExpertHexMap: React.FC<{
 
         ctx.textBaseline = "middle";
 
-        // Row 1 Right metric (with subtle optical pill badge)
         const r1RightTxt = st.hasLiveHit
           ? st.zh
             ? `命中 ${Math.round(b.hit * 100)}%`
@@ -1946,7 +2130,6 @@ export const ExpertHexMap: React.FC<{
         ctx.fillStyle = pal.text;
         ctx.fillText(r1RightTxt, rightX - 6, row1Y + 0.5);
 
-        // Row 1 Left: glowing jewel indicator + bold title + optional hardware badge
         ctx.beginPath();
         ctx.arc(leftX + 4, row1Y, 6.4, 0, Math.PI * 2);
         ctx.fillStyle = `rgba(${pal.pulseRgb}, 0.18)`;
@@ -1978,7 +2161,6 @@ export const ExpertHexMap: React.FC<{
           }
         }
 
-        // Row 2 Left & Right
         ctx.font = '600 10.5px "SF Mono", ui-monospace, monospace';
         const r2LeftTxt = st.hasLiveHit
           ? st.zh
@@ -2011,7 +2193,7 @@ export const ExpertHexMap: React.FC<{
         ctx.restore();
       }
 
-      // 7. Horizontal-Curved Bay-to-Bay Promotion Arcs (real snapshot diff)
+      // 7. Horizontal-Curved Bay-to-Bay Promotion Arcs
       promosRef.current = promosRef.current.filter((pr) => pr.age < pr.dur);
       for (const pr of promosRef.current) {
         pr.age += dt;
@@ -2051,8 +2233,8 @@ export const ExpertHexMap: React.FC<{
         ctx.fill();
 
         const lbl = st.zh
-          ? `↑ +${pr.count} 升格${TIER_INFO[pr.to].zh}`
-          : `↑ +${pr.count} → ${TIER_INFO[pr.to].code}`;
+          ? `↑ +${pr.count.toLocaleString()} 升格${TIER_INFO[pr.to].zh}`
+          : `↑ +${pr.count.toLocaleString()} → ${TIER_INFO[pr.to].code}`;
         ctx.font = '700 9.5px "SF Mono", ui-monospace, monospace';
         const lw = ctx.measureText(lbl).width + 12;
         roundRectPath(ctx, cx - lw / 2, cyM + 2, lw, 17, 8.5);
@@ -2075,7 +2257,6 @@ export const ExpertHexMap: React.FC<{
     return () => cancelAnimationFrame(rafId);
   }, [view]);
 
-  // Flow mouse interaction
   const handleFlowMove = (e: React.MouseEvent<HTMLCanvasElement>) => {
     const rect = e.currentTarget.getBoundingClientRect();
     const mx = e.clientX - rect.left;
@@ -2123,8 +2304,7 @@ export const ExpertHexMap: React.FC<{
   };
 
   // ============================================================================
-  // Hex Lattice 3.0 — 3D Chamfered Silicon Wafer Die + Live Diagonal Photonic Scan
-  // Proud 3D faceted VRAM/RAM micro-chips vs Recessed Matte Smoked-Quartz SSD Wells
+  // Hex Lattice 3.1 — Persistent RAF Loop, Immaculate Selection Focus, Zero Overlapping Rings
   // ============================================================================
   const hexSortPerm = useMemo(() => {
     const indices = Array.from({ length: n }, (_, i) => i);
@@ -2147,6 +2327,7 @@ export const ExpertHexMap: React.FC<{
   });
   useEffect(() => {
     hexMorphRef.current.target = sortMode === "grouped" ? 1 : 0;
+    hexWakeRef.current();
   }, [sortMode]);
 
   const hexMetaRef = useRef<{
@@ -2158,6 +2339,17 @@ export const ExpertHexMap: React.FC<{
     originX: number;
     originY: number;
   }>({ cols: 42, rows: 14, r: 12, hexW: 20.8, rowStep: 18, originX: 38, originY: 32 });
+
+  const hexSpritesCacheRef = useRef<{
+    key: string;
+    sizeCss: number;
+    halfCss: number;
+    normal: HTMLCanvasElement[];
+    hot: HTMLCanvasElement[];
+    focused: HTMLCanvasElement[];
+  }>({ key: "", sizeCss: 0, halfCss: 0, normal: [], hot: [], focused: [] });
+
+  const hexMouseRef = useRef<{ x: number; y: number; inside: boolean }>({ x: -9999, y: -9999, inside: false });
 
   const hexStateRef = useRef({
     tier,
@@ -2184,12 +2376,19 @@ export const ExpertHexMap: React.FC<{
     isPrefill,
   };
 
+  // Wake idle Hex loop cleanly on any state change WITHOUT tearing down RAF!
+  useEffect(() => {
+    if (view === "wafer") hexWakeRef.current();
+  }, [view, tier, routed, isDark, selectedTier, hoverHexIdx, hexSortPerm, isActive, isPrefill]);
+
   useEffect(() => {
     if (view !== "wafer") return;
     let rafId = 0;
+    let running = false;
     let lastTs = performance.now();
 
     const drawHex = (ts: number) => {
+      running = false;
       const dt = Math.min(0.05, Math.max(0.001, (ts - lastTs) * 0.001));
       lastTs = ts;
       const now = ts * 0.001;
@@ -2197,6 +2396,7 @@ export const ExpertHexMap: React.FC<{
       const wrap = hexWrapRef.current;
       const cv = hexCanvasRef.current;
       if (!wrap || !cv) {
+        running = true;
         rafId = requestAnimationFrame(drawHex);
         return;
       }
@@ -2204,11 +2404,11 @@ export const ExpertHexMap: React.FC<{
       const cssW = Math.floor(wrap.clientWidth);
       const st = hexStateRef.current;
       if (cssW <= 40 || st.n === 0) {
+        running = true;
         rafId = requestAnimationFrame(drawHex);
         return;
       }
 
-      // Advance 480ms morph smoothly
       const morph = hexMorphRef.current;
       if (Math.abs(morph.progress - morph.target) > 0.001) {
         const dir = morph.target > morph.progress ? 1 : -1;
@@ -2228,7 +2428,7 @@ export const ExpertHexMap: React.FC<{
       const availW = Math.max(120, cssW - padL - padR);
       const hexW = availW / (cols + 0.55);
       const r = Math.min(14.2, Math.max(4.6, hexW / Math.sqrt(3)));
-      const drawR = Math.max(3.6, r * 0.89);
+      const drawR = Math.max(3.6, r * 0.855);
       const actualHexW = r * Math.sqrt(3);
       const rowStep = r * 1.5;
       const gridTotalW = (cols + 0.5) * actualHexW;
@@ -2249,15 +2449,12 @@ export const ExpertHexMap: React.FC<{
       }
 
       const ctx = cv.getContext("2d");
-      if (!ctx) {
-        rafId = requestAnimationFrame(drawHex);
-        return;
-      }
+      if (!ctx) return;
 
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx.clearRect(0, 0, cssW, H);
 
-      // 1. Machined Silicon Wafer Carrier Substrate (gives 3D chips deep optical contrast!)
+      // 1. Purified Optical Glass Carrier Tray (single crisp border, zero redundant inner frame)
       ctx.save();
       roundRectPath(ctx, 1, 1, cssW - 2, H - 2, 13);
       ctx.clip();
@@ -2268,57 +2465,48 @@ export const ExpertHexMap: React.FC<{
         trayGrad.addColorStop(0.5, "#0F1727");
         trayGrad.addColorStop(1, "#090E18");
       } else {
-        trayGrad.addColorStop(0, "#E9EFF8");
-        trayGrad.addColorStop(0.5, "#F2F6FC");
-        trayGrad.addColorStop(1, "#E5ECF6");
+        trayGrad.addColorStop(0, "#F4F7FC");
+        trayGrad.addColorStop(0.5, "#FAFCFF");
+        trayGrad.addColorStop(1, "#EFF4FB");
       }
       ctx.fillStyle = trayGrad;
       ctx.fillRect(0, 0, cssW, H);
 
-      // Subtle inner carrier bevel shadow along top/left
       const inSh = ctx.createLinearGradient(0, 0, 0, 14);
-      inSh.addColorStop(0, st.isDark ? "rgba(0, 0, 0, 0.36)" : "rgba(15, 23, 42, 0.06)");
+      inSh.addColorStop(0, st.isDark ? "rgba(0, 0, 0, 0.34)" : "rgba(15, 23, 42, 0.035)");
       inSh.addColorStop(1, "rgba(0, 0, 0, 0)");
       ctx.fillStyle = inSh;
       ctx.fillRect(0, 0, cssW, 14);
 
-      // Faint etched wafer carrier perimeter bus rail
-      roundRectPath(ctx, 9, 9, cssW - 18, H - 18, 9);
-      ctx.strokeStyle = st.isDark ? "rgba(186, 210, 240, 0.065)" : "rgba(100, 116, 139, 0.11)";
-      ctx.lineWidth = 0.75;
-      ctx.stroke();
-
-      // Subtle live diagonal photonic inspection wave coordinates
       const diagSpan = cssW + H * 0.65 + 220;
-      const scanPos = st.isActive ? ((now * 0.27) % 1) * diagSpan - 110 : -9999;
-      const scanBand = 86;
+      const scanPos = st.isActive ? ((now * 0.25) % 1) * diagSpan - 110 : -9999;
+      const scanBand = 88;
 
-      // Soft ambient diagonal optical sheen behind active hexes
       if (st.isActive) {
         ctx.save();
         ctx.translate(scanPos, 0);
         ctx.transform(1, 0, -0.65, 1, 0, 0);
         const beamGrad = ctx.createLinearGradient(-scanBand, 0, scanBand, 0);
-        const beamRgb = st.isPrefill ? "56, 189, 248" : st.isDark ? "45, 212, 191" : "13, 148, 136";
+        const focusPal = st.selectedTier !== null ? st.palettes[st.selectedTier] : st.palettes[0];
+        const beamRgb = st.isPrefill ? "56, 189, 248" : focusPal.pulseRgb;
         beamGrad.addColorStop(0, `rgba(${beamRgb}, 0)`);
-        beamGrad.addColorStop(0.5, `rgba(${beamRgb}, ${st.isDark ? 0.095 : 0.065})`);
+        beamGrad.addColorStop(0.5, `rgba(${beamRgb}, ${st.isDark ? 0.07 : 0.042})`);
         beamGrad.addColorStop(1, `rgba(${beamRgb}, 0)`);
         ctx.fillStyle = beamGrad;
         ctx.fillRect(-scanBand, 0, scanBand * 2, H);
         ctx.restore();
       }
-      ctx.restore(); // end substrate clip
+      ctx.restore();
 
-      // Outer machined bezel
       roundRectPath(ctx, 1, 1, cssW - 2, H - 2, 13);
-      ctx.strokeStyle = st.isDark ? "rgba(186, 210, 240, 0.16)" : "rgba(148, 175, 212, 0.36)";
+      ctx.strokeStyle = st.isDark ? "rgba(186, 210, 240, 0.14)" : "rgba(148, 175, 212, 0.30)";
       ctx.lineWidth = 1;
       ctx.stroke();
 
-      // Precision silicon wafer corner mounting fiducials (L-brackets + micro alignment circles)
+      const cornerPal = st.selectedTier !== null ? st.palettes[st.selectedTier] : st.palettes[0];
       ctx.save();
-      ctx.strokeStyle = st.isDark ? "rgba(45, 212, 191, 0.42)" : "rgba(13, 148, 136, 0.40)";
-      ctx.lineWidth = 1.25;
+      ctx.strokeStyle = `rgba(${cornerPal.pulseRgb}, ${st.isDark ? 0.42 : 0.36})`;
+      ctx.lineWidth = 1.2;
       const cl = 10;
       const m = 6;
       ctx.beginPath();
@@ -2345,17 +2533,14 @@ export const ExpertHexMap: React.FC<{
         return { x, y, row, col };
       };
 
-      // Pre-compute hovered cell row/col for interactive crosshair axes
       let hoverRow = -1;
       let hoverCol = -1;
-      let hoveredCoords: { x: number; y: number; tier: number } | null = null;
       if (st.hoverHexIdx !== null && st.hoverHexIdx < st.n) {
         const slot = ease > 0.5 ? st.hexSortPerm.inv[st.hoverHexIdx] : st.hoverHexIdx;
         hoverRow = Math.floor(slot / cols);
         hoverCol = slot % cols;
       }
 
-      // Coordinate axis labels (C01..Cxx and R01..Rxx) — highlight active hover row/col!
       ctx.save();
       ctx.font = '600 9px "SF Mono", ui-monospace, monospace';
       ctx.textAlign = "center";
@@ -2365,10 +2550,10 @@ export const ExpertHexMap: React.FC<{
         const cx = originX + c * actualHexW;
         ctx.fillStyle =
           c === hoverCol
-            ? st.palettes[0].text
+            ? cornerPal.text
             : st.isDark
-            ? "rgba(148, 163, 184, 0.62)"
-            : "rgba(100, 116, 139, 0.74)";
+            ? "rgba(148, 163, 184, 0.58)"
+            : "rgba(100, 116, 139, 0.70)";
         ctx.fillText(`C${String(c + 1).padStart(2, "0")}`, cx, 14);
       }
       ctx.textAlign = "right";
@@ -2377,17 +2562,152 @@ export const ExpertHexMap: React.FC<{
         const cy = originY + rrIdx * rowStep;
         ctx.fillStyle =
           rrIdx === hoverRow
-            ? st.palettes[0].text
+            ? cornerPal.text
             : st.isDark
-            ? "rgba(148, 163, 184, 0.62)"
-            : "rgba(100, 116, 139, 0.74)";
+            ? "rgba(148, 163, 184, 0.58)"
+            : "rgba(100, 116, 139, 0.70)";
         ctx.fillText(`R${String(rrIdx + 1).padStart(2, "0")}`, padL - 10, cy);
       }
       ctx.restore();
 
-      // 2. Render 3D Chamfered Silicon Dies (ZERO bullseye dots, ZERO gradient allocations per cell!)
-      const capR = drawR * 0.66;
-      const wellR = drawR * 0.93;
+      // 2. Render Uniform Machined Rounded-Vertex Translucent Optical Glass Hexes (3-tier offscreen HiDPI cache)
+      const flashes = cellFlashRef.current;
+      let anyFlashAlive = false;
+      let hoveredCell: { x: number; y: number; tier: number; isHot: boolean; fl: number; glint: number } | null = null;
+      const mouse = hexMouseRef.current;
+
+      const spriteKey = `v33_${drawR.toFixed(2)}_${dpr.toFixed(2)}_${st.isDark ? "d" : "l"}`;
+      if (hexSpritesCacheRef.current.key !== spriteKey) {
+        const padCss = 4;
+        const sizeCss = Math.ceil((drawR + padCss) * 2);
+        const halfCss = sizeCss / 2;
+        const makeSprite = (
+          rad: number,
+          pal: TierPalette,
+          variant: "normal" | "hot" | "focused",
+          isPassiveQuartz: boolean
+        ): HTMLCanvasElement => {
+          const c = document.createElement("canvas");
+          c.width = Math.round(sizeCss * dpr);
+          c.height = Math.round(sizeCss * dpr);
+          const g = c.getContext("2d");
+          if (!g) return c;
+          g.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+          const cx = halfCss;
+          const cy = halfCss;
+          const topCol =
+            variant === "focused" ? pal.glassFocusTop : variant === "hot" ? pal.glassHotTop : pal.glassTop;
+          const midCol =
+            variant === "focused" ? pal.glassFocusMid : variant === "hot" ? pal.glassHotMid : pal.glassMid;
+          const botCol =
+            variant === "focused" ? pal.glassFocusBot : variant === "hot" ? pal.glassHotBot : pal.glassBot;
+          const rimCol =
+            variant === "focused" ? pal.glassFocusRim : variant === "hot" ? pal.glassHotRim : pal.glassRim;
+
+          // 1) Feather-light soft optical drop depth (skip on passive quartz SSD)
+          if (!isPassiveQuartz || variant === "focused") {
+            const shAlpha =
+              variant === "normal"
+                ? st.isDark
+                  ? 0.22
+                  : 0.07
+                : st.isDark
+                ? 0.36
+                : 0.14;
+            traceRoundedPointyHex(g, cx, cy + 1.1, rad * 0.96, 0.22);
+            g.fillStyle = st.isDark ? `rgba(0, 0, 0, ${shAlpha})` : `rgba(${pal.rgb}, ${shAlpha})`;
+            g.fill();
+          }
+
+          // 2) Smooth translucent optical-glass body
+          g.save();
+          traceRoundedPointyHex(g, cx, cy, rad, 0.22);
+          g.clip();
+
+          const bodyGrad = g.createLinearGradient(cx - rad * 0.52, cy - rad, cx + rad * 0.52, cy + rad);
+          bodyGrad.addColorStop(0, topCol);
+          bodyGrad.addColorStop(0.52, midCol);
+          bodyGrad.addColorStop(1, botCol);
+          g.fillStyle = bodyGrad;
+          g.fillRect(0, 0, sizeCss, sizeCss);
+
+          // 3) Subtle lower-right internal optical refraction glow
+          const innerGlow = g.createRadialGradient(
+            cx + rad * 0.22,
+            cy + rad * 0.34,
+            rad * 0.04,
+            cx + rad * 0.16,
+            cy + rad * 0.26,
+            rad * 0.92
+          );
+          const glowStrength =
+            isPassiveQuartz && variant !== "focused"
+              ? st.isDark
+                ? 0.08
+                : 0.10
+              : variant === "normal"
+              ? st.isDark
+                ? 0.11
+                : 0.12
+              : st.isDark
+              ? 0.24
+              : 0.22;
+          innerGlow.addColorStop(0, `rgba(${pal.glassGlowRgb}, ${glowStrength})`);
+          innerGlow.addColorStop(0.62, `rgba(${pal.glassGlowRgb}, ${(glowStrength * 0.2).toFixed(3)})`);
+          innerGlow.addColorStop(1, `rgba(${pal.glassGlowRgb}, 0)`);
+          g.fillStyle = innerGlow;
+          g.fillRect(0, 0, sizeCss, sizeCss);
+
+          // 4) Razor-thin machined top-edge bevel catchlight (ZERO white oval egg, ZERO center white dot!)
+          traceRoundedPointyHex(g, cx, cy, Math.max(2, rad - 0.85), 0.22);
+          const bevelGrad = g.createLinearGradient(cx - rad * 0.55, cy - rad, cx + rad * 0.55, cy + rad);
+          const topWhite =
+            isPassiveQuartz && variant !== "focused"
+              ? st.isDark
+                ? 0.20
+                : 0.34
+              : variant === "normal"
+              ? st.isDark
+                ? 0.28
+                : 0.44
+              : st.isDark
+              ? 0.48
+              : 0.58;
+          bevelGrad.addColorStop(0, `rgba(255, 255, 255, ${topWhite})`);
+          bevelGrad.addColorStop(0.42, "rgba(255, 255, 255, 0.02)");
+          bevelGrad.addColorStop(
+            1,
+            `rgba(${pal.glassGlowRgb}, ${variant === "normal" ? 0.14 : 0.28})`
+          );
+          g.strokeStyle = bevelGrad;
+          g.lineWidth = 0.95;
+          g.stroke();
+
+          g.restore();
+
+          // 5) Crisp machined outer rounded-hex perimeter
+          traceRoundedPointyHex(g, cx, cy, rad, 0.22);
+          g.strokeStyle = rimCol;
+          g.lineWidth = variant === "normal" ? 0.82 : 0.95;
+          g.stroke();
+
+          return c;
+        };
+
+        const normal: HTMLCanvasElement[] = [];
+        const hot: HTMLCanvasElement[] = [];
+        const focused: HTMLCanvasElement[] = [];
+        for (let ti = 0; ti < 4; ti++) {
+          const pal = st.palettes[ti];
+          normal.push(makeSprite(drawR, pal, "normal", ti === 3));
+          hot.push(makeSprite(drawR, pal, "hot", ti === 3));
+          focused.push(makeSprite(drawR, pal, "focused", false));
+        }
+        hexSpritesCacheRef.current = { key: spriteKey, sizeCss, halfCss, normal, hot, focused };
+      }
+
+      const spCache = hexSpritesCacheRef.current;
 
       for (let i = 0; i < st.n; i++) {
         const tv = st.tier[i] >= 0 && st.tier[i] <= 3 ? st.tier[i] : 3;
@@ -2397,12 +2717,18 @@ export const ExpertHexMap: React.FC<{
         const cx = pPhys.x + (pGrp.x - pPhys.x) * ease;
         const cy = pPhys.y + (pGrp.y - pPhys.y) * ease;
 
+        let fl = i < flashes.length ? flashes[i] : 0;
+        if (fl > 0) {
+          fl = Math.max(0, fl - dt * 1.65);
+          flashes[i] = fl;
+          if (fl > 0) anyFlashAlive = true;
+        }
+
         const dim = st.selectedTier !== null && st.selectedTier !== tv;
+        const isFocusedTier = st.selectedTier === tv;
         const isHot = Boolean(st.routed[i]);
         const isHov = st.hoverHexIdx === i;
-        if (isHov) hoveredCoords = { x: cx, y: cy, tier: tv };
 
-        // Diagonal photonic inspection glint calculation (O(1) scalar distance)
         let glint = 0;
         if (st.isActive && !dim) {
           const dist = Math.abs(cx + cy * 0.65 - scanPos);
@@ -2412,191 +2738,145 @@ export const ExpertHexMap: React.FC<{
           }
         }
 
-        ctx.save();
-        if (dim) ctx.globalAlpha = 0.14;
-
-        if (tv === 3) {
-          // ---- RECESSED MATTE SMOKED-QUARTZ WELL (SSD) ----
-          tracePointyHex(ctx, cx, cy, wellR);
-          ctx.fillStyle = pal.hexBody;
-          ctx.fill();
-
-          // Inner recessed well floor (subtle depth step)
-          if (wellR >= 5.2) {
-            tracePointyHex(ctx, cx + 0.4, cy + 0.5, wellR * 0.72);
-            ctx.fillStyle = pal.hexTopCap;
-            ctx.fill();
-          }
-
-          // Top-left recessed interior shadow rim (makes well sink INTO the substrate!)
-          ctx.beginPath();
-          ctx.moveTo(cx + wellR * HEX_UNIT_COS[4], cy + wellR * HEX_UNIT_SIN[4]);
-          ctx.lineTo(cx + wellR * HEX_UNIT_COS[5], cy + wellR * HEX_UNIT_SIN[5]);
-          ctx.lineTo(cx + wellR * HEX_UNIT_COS[0], cy + wellR * HEX_UNIT_SIN[0]);
-          ctx.lineTo(cx + wellR * HEX_UNIT_COS[1], cy + wellR * HEX_UNIT_SIN[1]);
-          ctx.strokeStyle = pal.hexDarkBevel;
-          ctx.lineWidth = 1.05;
-          ctx.stroke();
-
-          // Bottom-right subtle catchlight rim
-          ctx.beginPath();
-          ctx.moveTo(cx + wellR * HEX_UNIT_COS[1], cy + wellR * HEX_UNIT_SIN[1]);
-          ctx.lineTo(cx + wellR * HEX_UNIT_COS[2], cy + wellR * HEX_UNIT_SIN[2]);
-          ctx.lineTo(cx + wellR * HEX_UNIT_COS[3], cy + wellR * HEX_UNIT_SIN[3]);
-          ctx.lineTo(cx + wellR * HEX_UNIT_COS[4], cy + wellR * HEX_UNIT_SIN[4]);
-          ctx.strokeStyle = pal.hexLightBevel;
-          ctx.lineWidth = 0.75;
-          ctx.stroke();
-
-          // Hot routed SSD expert: sharp Electric Amethyst energized outer rim + scan glint
-          if (isHot) {
-            tracePointyHex(ctx, cx, cy, wellR + 0.2);
-            ctx.strokeStyle = `rgba(${pal.pulseRgb}, ${0.88 + glint * 0.12})`;
-            ctx.lineWidth = 1.45;
-            ctx.stroke();
-            if (glint > 0.12) {
-              ctx.fillStyle = `rgba(${pal.pulseRgb}, ${(glint * 0.26).toFixed(3)})`;
-              ctx.fill();
-            }
-          }
-        } else {
-          // ---- PROUD 3D CHAMFERED SILICON CRYSTAL CHIP (VRAM / PEER / RAM) ----
-          // 1) Physical elevation cast shadow beneath chip (rises proud above wafer!)
-          tracePointyHex(ctx, cx + 0.85, cy + 1.55, drawR);
-          ctx.fillStyle = st.isDark ? "rgba(0, 0, 0, 0.48)" : "rgba(15, 23, 42, 0.16)";
-          ctx.fill();
-
-          // 2) Outer chamfered crystal body
-          tracePointyHex(ctx, cx, cy, drawR);
-          ctx.fillStyle = pal.hexBody;
-          ctx.fill();
-
-          // 3) Upper-left sunlit chamfer facet (vertices 4 -> 5 -> 0 -> 1 -> center)
-          ctx.beginPath();
-          ctx.moveTo(cx, cy);
-          ctx.lineTo(cx + drawR * HEX_UNIT_COS[4], cy + drawR * HEX_UNIT_SIN[4]);
-          ctx.lineTo(cx + drawR * HEX_UNIT_COS[5], cy + drawR * HEX_UNIT_SIN[5]);
-          ctx.lineTo(cx + drawR * HEX_UNIT_COS[0], cy + drawR * HEX_UNIT_SIN[0]);
-          ctx.lineTo(cx + drawR * HEX_UNIT_COS[1], cy + drawR * HEX_UNIT_SIN[1]);
-          ctx.closePath();
-          ctx.fillStyle = pal.hexLightBevel;
-          ctx.fill();
-
-          // 4) Lower-right deep machined shadow bevel (vertices 1 -> 2 -> 3 -> 4 -> center)
-          ctx.beginPath();
-          ctx.moveTo(cx, cy);
-          ctx.lineTo(cx + drawR * HEX_UNIT_COS[1], cy + drawR * HEX_UNIT_SIN[1]);
-          ctx.lineTo(cx + drawR * HEX_UNIT_COS[2], cy + drawR * HEX_UNIT_SIN[2]);
-          ctx.lineTo(cx + drawR * HEX_UNIT_COS[3], cy + drawR * HEX_UNIT_SIN[3]);
-          ctx.lineTo(cx + drawR * HEX_UNIT_COS[4], cy + drawR * HEX_UNIT_SIN[4]);
-          ctx.closePath();
-          ctx.fillStyle = pal.hexDarkBevel;
-          ctx.fill();
-
-          // 5) Flat polished micro-die top plateau (clean silicon cap — ZERO trypophobic dots!)
-          if (drawR >= 5.2) {
-            tracePointyHex(ctx, cx, cy - 0.25, capR);
-            ctx.fillStyle = pal.hexTopCap;
-            ctx.fill();
-            // Subtle specular glaze across top cap during live photonic inspection sweep!
-            if (glint > 0.05 || isHot) {
-              const boost = Math.min(0.68, glint * 0.44 + (isHot ? 0.16 : 0));
-              ctx.fillStyle = `rgba(255, 255, 255, ${boost.toFixed(3)})`;
-              ctx.fill();
-            }
-          }
-
-          // 6) Razor-sharp specular highlight ridge on top-left crown edges
-          ctx.beginPath();
-          ctx.moveTo(cx + drawR * 0.96 * HEX_UNIT_COS[5], cy + drawR * 0.96 * HEX_UNIT_SIN[5]);
-          ctx.lineTo(cx + drawR * 0.96 * HEX_UNIT_COS[0], cy + drawR * 0.96 * HEX_UNIT_SIN[0]);
-          ctx.lineTo(cx + drawR * 0.96 * HEX_UNIT_COS[1], cy + drawR * 0.96 * HEX_UNIT_SIN[1]);
-          ctx.strokeStyle = `rgba(255, 255, 255, ${(0.44 + glint * 0.48).toFixed(3)})`;
-          ctx.lineWidth = isHot ? 1.15 : 0.85;
-          ctx.stroke();
-
-          // 7) Outer micro-chip die border
-          tracePointyHex(ctx, cx, cy, drawR);
-          ctx.strokeStyle = isHot ? `rgba(${pal.pulseRgb}, 0.96)` : pal.hexStroke;
-          ctx.lineWidth = isHot ? 1.3 : 0.7;
-          ctx.stroke();
+        if (isHov) {
+          hoveredCell = { x: cx, y: cy, tier: tv, isHot, fl, glint };
         }
-        ctx.restore();
+
+        // Dimmed non-selected cells: whisper-quiet frosted silhouettes (ZERO color bleed!)
+        if (dim) {
+          traceRoundedPointyHex(ctx, cx, cy, drawR * 0.94, 0.22);
+          ctx.fillStyle = st.isDark ? "rgba(148, 163, 184, 0.04)" : "rgba(100, 116, 139, 0.055)";
+          ctx.fill();
+          ctx.strokeStyle = st.isDark ? "rgba(186, 210, 240, 0.05)" : "rgba(100, 116, 139, 0.085)";
+          ctx.lineWidth = 0.6;
+          ctx.stroke();
+          continue;
+        }
+
+        // Stamp uniform HiDPI rounded-hex translucent optical glass sprite
+        const baseSprite = isFocusedTier
+          ? spCache.focused[tv]
+          : isHot
+          ? spCache.hot[tv]
+          : spCache.normal[tv];
+        if (baseSprite) {
+          if (isFocusedTier && !isHot) ctx.globalAlpha = 0.78;
+          ctx.drawImage(
+            baseSprite,
+            cx - spCache.halfCss,
+            cy - spCache.halfCss,
+            spCache.sizeCss,
+            spCache.sizeCss
+          );
+          if (isFocusedTier && !isHot) ctx.globalAlpha = 1;
+        }
+
+        // Non-bleaching scanline gleam & in-cell migration flash: intensify crystal hue via sprite crossfade + crisp rim
+        const boost = Math.min(0.75, glint * 0.55 + fl * 0.75);
+        if (boost > 0.08) {
+          const glowSprite = tv === 3 || isFocusedTier ? spCache.focused[tv] : spCache.hot[tv];
+          if (glowSprite) {
+            ctx.globalAlpha = boost;
+            ctx.drawImage(
+              glowSprite,
+              cx - spCache.halfCss,
+              cy - spCache.halfCss,
+              spCache.sizeCss,
+              spCache.sizeCss
+            );
+            ctx.globalAlpha = 1;
+          }
+          if (glint > 0.28 || fl > 0.2) {
+            traceRoundedPointyHex(ctx, cx, cy, drawR, 0.22);
+            ctx.strokeStyle = st.isDark
+              ? `rgba(${pal.glassGlowRgb}, ${Math.min(0.88, glint * 0.72 + fl * 0.68).toFixed(3)})`
+              : `rgba(${pal.rgb}, ${Math.min(0.72, glint * 0.52 + fl * 0.62).toFixed(3)})`;
+            ctx.lineWidth = 1.15;
+            ctx.stroke();
+          }
+        }
+
+        // Subtle VisionOS cursor proximity rim catchlight
+        if (mouse.inside) {
+          const md = Math.hypot(cx - mouse.x, cy - mouse.y);
+          if (md < 92) {
+            const prox = (1 - md / 92) * (1 - md / 92);
+            if (prox > 0.04) {
+              traceRoundedPointyHex(ctx, cx, cy, drawR, 0.22);
+              const rimRgb = st.isDark ? pal.glassGlowRgb : pal.rgb;
+              ctx.strokeStyle = `rgba(${rimRgb}, ${(prox * (st.isDark ? 0.50 : 0.36)).toFixed(3)})`;
+              ctx.lineWidth = 1.05;
+              ctx.stroke();
+            }
+          }
+        }
       }
 
-      // 3. Real snapshot-diff hex promotion/eviction rings
-      hexFlashesRef.current = hexFlashesRef.current.filter((fl) => fl.age < fl.dur);
-      for (const fl of hexFlashesRef.current) {
-        fl.age += dt;
-        if (fl.idx >= st.n) continue;
-        const prog = Math.min(1, fl.age / fl.dur);
-        const pPhys = slotXY(fl.idx);
-        const pGrp = slotXY(st.hexSortPerm.inv[fl.idx]);
-        const cx = pPhys.x + (pGrp.x - pPhys.x) * ease;
-        const cy = pPhys.y + (pGrp.y - pPhys.y) * ease;
-        const pal = st.palettes[fl.tier];
+      // 3. Precision Optical Hover Crosshairs + Elevated 1.14x Rounded-Glass Focus Lens
+      if (hoveredCell) {
+        const pal = st.palettes[hoveredCell.tier];
         ctx.save();
-        tracePointyHex(ctx, cx, cy, drawR * (1 + prog * 0.72));
-        ctx.strokeStyle = `rgba(${pal.pulseRgb}, ${(1 - prog) * 0.92})`;
+        ctx.strokeStyle = `rgba(${pal.pulseRgb}, ${st.isDark ? 0.40 : 0.34})`;
+        ctx.lineWidth = 0.85;
+        ctx.setLineDash([3, 3]);
+        ctx.beginPath();
+        ctx.moveTo(padL - 4, hoveredCell.y);
+        ctx.lineTo(hoveredCell.x - drawR * 1.18, hoveredCell.y);
+        ctx.moveTo(hoveredCell.x, 20);
+        ctx.lineTo(hoveredCell.x, hoveredCell.y - drawR * 1.18);
+        ctx.stroke();
+        ctx.setLineDash([]);
+
+        const hSprite = spCache.focused[hoveredCell.tier];
+        if (hSprite) {
+          const sc = 1.14;
+          const sz = spCache.sizeCss * sc;
+          ctx.drawImage(hSprite, hoveredCell.x - sz / 2, hoveredCell.y - 0.6 - sz / 2, sz, sz);
+        }
+
+        traceRoundedPointyHex(ctx, hoveredCell.x, hoveredCell.y - 0.6, drawR * 1.14 + 0.8, 0.22);
+        ctx.strokeStyle = st.isDark ? "#FFFFFF" : "#0F172A";
         ctx.lineWidth = 1.65;
         ctx.stroke();
         ctx.restore();
       }
 
-      // 4. Hovered Hex Optical Crosshair Guides + Elevated Focus Reticle
-      if (hoveredCoords) {
-        const pal = st.palettes[hoveredCoords.tier];
-        ctx.save();
-        // Gossamer crosshair lines to axis margins
-        ctx.strokeStyle = `rgba(${pal.pulseRgb}, ${st.isDark ? 0.34 : 0.28})`;
-        ctx.lineWidth = 0.8;
-        ctx.setLineDash([3, 3]);
-        ctx.beginPath();
-        ctx.moveTo(padL - 4, hoveredCoords.y);
-        ctx.lineTo(hoveredCoords.x - drawR - 3, hoveredCoords.y);
-        ctx.moveTo(hoveredCoords.x, 20);
-        ctx.lineTo(hoveredCoords.x, hoveredCoords.y - drawR - 3);
-        ctx.stroke();
-        ctx.setLineDash([]);
-
-        // Sharp dual-ring focus reticle around hovered hex
-        tracePointyHex(ctx, hoveredCoords.x, hoveredCoords.y, drawR + 1.3);
-        ctx.strokeStyle = st.isDark ? "#FFFFFF" : "#0F172A";
-        ctx.lineWidth = 1.85;
-        ctx.stroke();
-        tracePointyHex(ctx, hoveredCoords.x, hoveredCoords.y, drawR + 3.0);
-        ctx.strokeStyle = `rgba(${pal.pulseRgb}, 0.65)`;
-        ctx.lineWidth = 1.1;
-        ctx.stroke();
-        ctx.restore();
-      }
-
-      // Keep running smoothly during active inference (photonic scan), morphing, or promotion flashes; idle cleanly when standby!
-      if (st.isActive || Math.abs(morph.progress - morph.target) > 0.001 || hexFlashesRef.current.length > 0) {
+      if (st.isActive || Math.abs(morph.progress - morph.target) > 0.001 || anyFlashAlive) {
+        running = true;
         rafId = requestAnimationFrame(drawHex);
       }
     };
 
-    rafId = requestAnimationFrame(drawHex);
-    return () => cancelAnimationFrame(rafId);
-  }, [view, tier, routed, isDark, selectedTier, hoverHexIdx, sortMode, hexSortPerm, hexResizeTick, isActive, isPrefill]);
+    const wake = () => {
+      if (!running) {
+        running = true;
+        lastTs = performance.now();
+        rafId = requestAnimationFrame(drawHex);
+      }
+    };
+    hexWakeRef.current = wake;
+    wake();
 
-  // Reliable full-width redraw on window/card resize
-  useEffect(() => {
-    if (view !== "wafer") return;
     const el = hexWrapRef.current;
-    if (!el || typeof ResizeObserver === "undefined") return;
-    const ro = new ResizeObserver(() => {
-      setHexResizeTick((k) => k + 1);
-    });
-    ro.observe(el);
-    return () => ro.disconnect();
+    let ro: ResizeObserver | null = null;
+    if (el && typeof ResizeObserver !== "undefined") {
+      ro = new ResizeObserver(() => wake());
+      ro.observe(el);
+    }
+
+    return () => {
+      running = false;
+      cancelAnimationFrame(rafId);
+      hexWakeRef.current = () => {};
+      if (ro) ro.disconnect();
+    };
   }, [view]);
 
   const handleHexMove = (e: React.MouseEvent<HTMLCanvasElement>) => {
     const rect = e.currentTarget.getBoundingClientRect();
     const mx = e.clientX - rect.left;
     const my = e.clientY - rect.top;
+    hexMouseRef.current = { x: mx, y: my, inside: true };
     const m = hexMetaRef.current;
     const rowApprox = Math.round((my - m.originY) / Math.max(1, m.rowStep));
     let bestIdx: number | null = null;
@@ -2622,10 +2902,23 @@ export const ExpertHexMap: React.FC<{
       }
     }
     if (bestIdx !== hoverHexIdx) setHoverHexIdx(bestIdx);
+    hexWakeRef.current();
   };
 
-  // Top-right dynamic status / hover pill
+  // Top-right dynamic status + persistent clear-focus pill
   const renderRightReadout = () => {
+    const focusChip =
+      selectedTier !== null ? (
+        <button
+          type="button"
+          className="moe-inspect-pill moe-inspect-clear"
+          onClick={() => setSelectedTier(null)}
+        >
+          <span className="moe-inspect-dot" style={{ background: palettes[selectedTier].solid }} />
+          {zh ? `已聚焦：${TIER_INFO[selectedTier].zh}` : `Focus: ${TIER_INFO[selectedTier].en}`} · ×
+        </button>
+      ) : null;
+
     if (view === "wafer" && hoverHexIdx !== null && hoverHexIdx < n) {
       const tv = tier[hoverHexIdx] >= 0 && tier[hoverHexIdx] <= 3 ? tier[hoverHexIdx] : 3;
       const pal = palettes[tv];
@@ -2636,33 +2929,24 @@ export const ExpertHexMap: React.FC<{
       const cNo = (slot % cols) + 1;
       const isHot = Boolean(routed[hoverHexIdx]);
       return (
-        <span className="moe-inspect-pill mono">
-          <span className="moe-inspect-dot" style={{ background: pal.solid }} />
-          #{String(hoverHexIdx + 1).padStart(3, "0")} · R{String(rNo).padStart(2, "0")}C{String(cNo).padStart(2, "0")} ·{" "}
-          {zh ? `${info.zh} (${info.code})` : info.code}
-          {isHot && <span className="moe-hot-text"> · {zh ? "热路径" : "Hot"}</span>}
-        </span>
+        <div className="row-gap" style={{ gap: 6 }}>
+          {focusChip}
+          <span className="moe-inspect-pill mono">
+            <span className="moe-inspect-dot" style={{ background: pal.solid }} />
+            #{String(hoverHexIdx + 1).padStart(3, "0")} · R{String(rNo).padStart(2, "0")}C{String(cNo).padStart(2, "0")} ·{" "}
+            {zh ? `${info.zh} (${info.code})` : info.code}
+            {isHot && <span className="moe-hot-text"> · {zh ? "热路径" : "Hot"}</span>}
+          </span>
+        </div>
       );
     }
 
-    if (selectedTier !== null) {
-      const info = TIER_INFO[selectedTier];
-      const pal = palettes[selectedTier];
-      return (
-        <button
-          type="button"
-          className="moe-inspect-pill moe-inspect-clear"
-          onClick={() => setSelectedTier(null)}
-        >
-          <span className="moe-inspect-dot" style={{ background: pal.solid }} />
-          {zh ? `已聚焦：${info.zh}` : `Focus: ${info.en}`} · ×
-        </button>
-      );
-    }
+    if (focusChip) return focusChip;
 
     if (isGenerating && hasLiveHit) {
       const vramPct = Math.round(hitRates[0] * 100);
-      const lps = telemetry?.lookupsS ? ` · ${Math.round(telemetry.lookupsS)}/s` : "";
+      const lpsStr = fmtLookupsRate(telemetry?.lookupsS);
+      const lps = lpsStr ? ` · ${lpsStr}` : "";
       return (
         <span
           className="moe-status-pill mono"
@@ -2857,7 +3141,11 @@ export const ExpertHexMap: React.FC<{
               ref={hexCanvasRef}
               className="moe-die-canvas"
               onMouseMove={handleHexMove}
-              onMouseLeave={() => setHoverHexIdx(null)}
+              onMouseLeave={() => {
+                hexMouseRef.current.inside = false;
+                setHoverHexIdx(null);
+                hexWakeRef.current();
+              }}
             />
           </div>
         )}

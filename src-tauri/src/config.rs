@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-pub const APP_VERSION: &str = "2.1.4";
+pub const APP_VERSION: &str = "2.1.5";
 pub const LAUNCHER_REPO: &str = "YJLLLLLL/basalt-launcher";
 pub const ENGINE_REPO: &str = "jesdga95/basalt";
 pub const SLOTS_MIN: u32 = 1;

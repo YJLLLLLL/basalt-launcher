@@ -89,7 +89,7 @@ const MOCK_TIER_576 = Array.from({ length: 576 }, (_, i) => {
 const MOCK_ROUTED_576 = Array.from({ length: 576 }, (_, i) => i % 23 === 0 || i % 41 === 3);
 
 const MOCK_BOOTSTRAP: BootstrapPayload = {
-  version: "2.1.4",
+  version: "2.1.5",
   data_dir: "D:\\Basalt\\basalt-launcher-data",
   local_mode: true,
   lan_ip: "192.168.1.24",
@@ -431,11 +431,11 @@ export async function invokeCmd<T>(cmd: string, args?: Record<string, unknown>):
     } as unknown as T;
   }
   if (cmd === "check_launcher_only") {
-    return { state: "latest", local: "2.1.4", latest: "v2.1.4", release: null } as unknown as T;
+    return { state: "latest", local: "2.1.5", latest: "v2.1.5", release: null } as unknown as T;
   }
   if (cmd === "check_updates") {
     return {
-      launcher: { state: "latest", local: "2.1.4", latest: "v2.1.4", release: null },
+      launcher: { state: "latest", local: "2.1.5", latest: "v2.1.5", release: null },
       engine: {
         state: "outdated",
         local: "0.8.0",

@@ -246,7 +246,7 @@ const AppStore = createContext<AppStoreValue | null>(null);
 
 export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [ready, setReady] = useState(false);
-  const [version, setVersion] = useState("2.1.4");
+  const [version, setVersion] = useState("2.1.5");
   const [dataDir, setDataDir] = useState("");
   const [localMode, setLocalMode] = useState(true);
   const [lanIp, setLanIp] = useState("127.0.0.1");
@@ -486,7 +486,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       try {
         const boot = await invokeCmd<BootstrapPayload>("get_bootstrap");
         if (!alive) return;
-        setVersion(boot.version || "2.1.4");
+        setVersion(boot.version || "2.1.5");
         setDataDir(boot.data_dir || "");
         setLocalMode(boot.local_mode);
         setLanIp(boot.lan_ip || "127.0.0.1");
