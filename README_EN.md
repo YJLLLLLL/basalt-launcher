@@ -79,18 +79,17 @@ Track real-time expert residency and migrations across **VRAM (Emerald) · Peer 
 - **`Liquid Flow` (default, see hero above)**: Automatically detects active hardware tiers and reflows widths with zero dead bays; couples a variable-relief optical layer grating to a 60fps persistent photon packet stream and curved promotion arcs during live tier migrations.
 - **`Hex Lattice`**: Offscreen-cached rounded optical-glass hexagons pairing calm low-saturation standby tiles with luminous routed hotspots; features flush rectangular row alignment, smooth `Group by Tier` morphing, `92px` cursor proximity rim lighting, a `1.14×` hover lens with `Rxx/Cxx` crosshairs, and zero-bleed single-tier focus isolation. Click the Topbar capsule anytime to open the frosted **Quick Model Switcher** popover.
 
-<table>
-  <tr>
-    <td width="50%" align="center">
-      <img src="docs/screenshots/hex-lattice-dark.png" alt="Dark Mode Hex Lattice: flush 48x12 rounded optical-glass hexagons and diagonal laser sweep" />
-      <br/><sub><b>Dark Mode Hex Lattice</b> · Flush 48×12 rounded optical glass & true-hue laser sweep</sub>
-    </td>
-    <td width="50%" align="center">
-      <img src="docs/screenshots/quick-switcher.png" alt="Light Mode Hex Lattice and frosted Topbar Quick Model Switcher" />
-      <br/><sub><b>Light Mode Hex Lattice & Quick Switcher</b> · Frosted popover from the Topbar capsule</sub>
-    </td>
-  </tr>
-</table>
+<p align="center">
+  <img src="docs/screenshots/hex-lattice-dark.png" width="100%" alt="Dark Mode Hex Lattice: flush 48x12 rounded optical-glass hexagons and diagonal laser sweep" />
+  <br/><sub><b>Dark Mode Hex Lattice</b> · Flush 48×12 rounded optical glass & true-hue laser sweep</sub>
+</p>
+
+<br/>
+
+<p align="center">
+  <img src="docs/screenshots/quick-switcher.png" width="100%" alt="Light Mode Hex Lattice and frosted Topbar Quick Model Switcher" />
+  <br/><sub><b>Light Mode Hex Lattice & Quick Switcher</b> · Frosted popover from the Topbar capsule</sub>
+</p>
 
 <br/>
 
@@ -99,7 +98,7 @@ Track real-time expert residency and migrations across **VRAM (Emerald) · Peer 
 Search and filter Basalt-ready repositories across **ModelScope, HF Mirror, and Hugging Face** through a unified route menu with instant latency probing. Preview hardware fit estimates before downloading, manage transfers in a collapsible queue with instant pause/resume, **per-task route switching**, partial file cleanup, and automatic registration into `basalt_config.json`.
 
 <p align="center">
-  <img src="docs/screenshots/model-hub.png" width="94%" alt="Model Hub multi-source search, latency probe, and resumable download queue" />
+  <img src="docs/screenshots/model-hub.png" width="100%" alt="Model Hub multi-source search, latency probe, and resumable download queue" />
 </p>
 
 <br/>
@@ -109,18 +108,17 @@ Search and filter Basalt-ready repositories across **ModelScope, HF Mirror, and 
 - **Service & Savings**: Track cumulative local inference savings against an editable per-model pricing table (Visual Form + Advanced JSON toggle, distinguishing cached vs. uncached tokens), switching freely across **`Today / 7 Days / All Time`**. Hover over any bar in the 7-day chart for exact daily savings, request counts, and token totals.
 - **Engine Management**: Manage side-by-side engine versions, edit `basalt_config.json` with automatic `.bak` backups, run full-width two-column **environment diagnostics (`basalt doctor`)**, receive **proactive engine update prompts with release previews**, and auto-repair `.venv` and CUDA 13 `cuBLAS`.
 
-<table>
-  <tr>
-    <td width="50%" align="center">
-      <img src="docs/screenshots/service-savings.png" alt="Service & Savings: Today / 7 Days / All Time permanent ledger and API endpoints" />
-      <br/><sub><b>Permanent Savings Ledger & Endpoints</b> · Three ranges + visual price editor</sub>
-    </td>
-    <td width="50%" align="center">
-      <img src="docs/screenshots/engine-manage.png" alt="Engine Management: multi-version switcher, config editor, and full-width diagnostics" />
-      <br/><sub><b>Engine Management & Diagnostics</b> · Instant cached view + two-column checks</sub>
-    </td>
-  </tr>
-</table>
+<p align="center">
+  <img src="docs/screenshots/service-savings.png" width="100%" alt="Service & Savings: Today / 7 Days / All Time permanent ledger and API endpoints" />
+  <br/><sub><b>Permanent Savings Ledger & Endpoints</b> · Three ranges + visual price editor</sub>
+</p>
+
+<br/>
+
+<p align="center">
+  <img src="docs/screenshots/engine-manage.png" width="100%" alt="Engine Management: multi-version switcher, config editor, and full-width diagnostics" />
+  <br/><sub><b>Engine Management & Diagnostics</b> · Instant cached view + two-column checks</sub>
+</p>
 
 ---
 

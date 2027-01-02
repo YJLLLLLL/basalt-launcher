@@ -79,18 +79,17 @@
 - **`液态流光`（默认，见顶部首图）**：自动探测活跃硬件层级并自适应宽度（无双卡/未溢出层不占空位），顶部光学层序光栅实时响应 60fps 持久化光子粒子流，专家从固态盘/内存升格至显存时以平滑飞弧直观呈现。
 - **`专家晶格`**：采用高分屏离屏预渲染的圆角微倒角光学玻璃六边形，常驻待命格低饱和通透、路由热点晶莹亮起；支持智能齐边排布、`按层聚类`平滑形变、鼠标周围 `92px` 边缘微光感应、`1.14×` 悬浮透镜与 `Rxx/Cxx` 坐标准星，以及纯净零串色的单层聚焦透视。点击顶栏状态胶囊即可随时呼出毛玻璃 **「快速切换模型」** 菜单一键热切或卸载模型。
 
-<table>
-  <tr>
-    <td width="50%" align="center">
-      <img src="docs/screenshots/hex-lattice-dark.png" alt="暗色模式专家晶格：48x12 齐边圆角光学玻璃与 45 度激光扫光" />
-      <br/><sub><b>暗色「专家晶格」</b> · 48×12 齐边圆角光学玻璃与本色激光扫光</sub>
-    </td>
-    <td width="50%" align="center">
-      <img src="docs/screenshots/quick-switcher.png" alt="浅色模式专家晶格与顶栏毛玻璃快速切换模型菜单" />
-      <br/><sub><b>浅色「专家晶格」& 快速切换模型</b> · 顶栏胶囊一键呼出毛玻璃菜单</sub>
-    </td>
-  </tr>
-</table>
+<p align="center">
+  <img src="docs/screenshots/hex-lattice-dark.png" width="100%" alt="暗色模式专家晶格：48x12 齐边圆角光学玻璃与 45 度激光扫光" />
+  <br/><sub><b>暗色「专家晶格」</b> · 48×12 齐边圆角光学玻璃与本色激光扫光</sub>
+</p>
+
+<br/>
+
+<p align="center">
+  <img src="docs/screenshots/quick-switcher.png" width="100%" alt="浅色模式专家晶格与顶栏毛玻璃快速切换模型菜单" />
+  <br/><sub><b>浅色「专家晶格」& 快速切换模型</b> · 顶栏胶囊一键呼出毛玻璃菜单</sub>
+</p>
 
 <br/>
 
@@ -99,7 +98,7 @@
 内置聚合搜索与筛选工作台，整合 **魔搭 ModelScope、HF 国内镜像与 Hugging Face 官方源**，通过统一线路菜单一键测速并自动优选最快节点；下载前根据本机显存与内存动态估算部署适配度；底部可折叠下载队列支持即时暂停、继续、**单任务独立换源**、清理断点文件，并在下载完成后自动校验并登记至 `basalt_config.json`。
 
 <p align="center">
-  <img src="docs/screenshots/model-hub.png" width="94%" alt="在线模型库（Model Hub）聚合搜索、线路测速与断点续传下载队列" />
+  <img src="docs/screenshots/model-hub.png" width="100%" alt="在线模型库（Model Hub）聚合搜索、线路测速与断点续传下载队列" />
 </p>
 
 <br/>
@@ -109,18 +108,17 @@
 - **服务与省钱统计**：按可定制单价表（可视化表单 + 高级 JSON 双向切换，区分缓存命中与未命中）持续追踪本地推理节省成本，随时在 **`今日 / 近 7 日 / 全部累计`** 间切换；7 日柱状图支持悬停查看当日节省金额、请求数与输入/输出 Token。
 - **引擎管理**：集中管理多版本引擎目录、可视化编辑 `basalt_config.json` 与全宽两栏 **运行环境体检（`basalt doctor`）**，支持**新版本主动弹窗提醒（含更新日志预览）**以及 `.venv` / CUDA 13 `cuBLAS` 一键自动修复。
 
-<table>
-  <tr>
-    <td width="50%" align="center">
-      <img src="docs/screenshots/service-savings.png" alt="服务与省钱统计：今日 / 近 7 日 / 全部累计永久账本与 API 接入" />
-      <br/><sub><b>永久省钱账本 & 多协议接入</b> · 支持三档切换与可视化单价表</sub>
-    </td>
-    <td width="50%" align="center">
-      <img src="docs/screenshots/engine-manage.png" alt="引擎管理：多版本切换、config 编辑器与全宽两栏运行环境体检" />
-      <br/><sub><b>引擎管理 & 环境体检</b> · 全局缓存零闪屏 + 全宽两栏自检</sub>
-    </td>
-  </tr>
-</table>
+<p align="center">
+  <img src="docs/screenshots/service-savings.png" width="100%" alt="服务与省钱统计：今日 / 近 7 日 / 全部累计永久账本与 API 接入" />
+  <br/><sub><b>永久省钱账本 & 多协议接入</b> · 支持三档切换与可视化单价表</sub>
+</p>
+
+<br/>
+
+<p align="center">
+  <img src="docs/screenshots/engine-manage.png" width="100%" alt="引擎管理：多版本切换、config 编辑器与全宽两栏运行环境体检" />
+  <br/><sub><b>引擎管理 & 环境体检</b> · 全局缓存零闪屏 + 全宽两栏自检</sub>
+</p>
 
 ---
 
