@@ -8,7 +8,7 @@
 <h3>
   Lightweight Native Desktop Console for the Basalt Local LLM Inference Engine
   <br/>
-  <sub>Rust + Tauri v2 · Apple HIG Dual Themes · Liquid Glass MoE Expert Matrix</sub>
+  <sub>Rust + Tauri v2 · Apple HIG Dual Themes · Liquid Flow & Optical Hex MoE Console</sub>
 </h3>
 
 <p>
@@ -39,7 +39,7 @@
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/overview-dark.png" />
   <source media="(prefers-color-scheme: light)" srcset="docs/screenshots/overview-light.png" />
-  <img src="docs/screenshots/overview-light.png" width="100%" alt="Basalt Launcher Overview & Liquid Glass MoE Expert Matrix" />
+  <img src="docs/screenshots/overview-light.png" width="100%" alt="Basalt Launcher One-Screen Bento Overview & Liquid Flow MoE Map" />
 </picture>
 
 <sub><i>Preview automatically adapts to your GitHub Light / Dark color scheme</i></sub>
@@ -54,7 +54,7 @@
 
 Powered by **Rust + Tauri v2 + Edge WebView2** (~3 MB portable archive), the single binary automatically adapts to two operating modes:
 
-- **Local Server Mode**: When `upstream` targets localhost or engine directories are configured, enables full **Engine** management (process lifecycle, port detection, multi-version switching, release previews, automated environment repair, `basalt_config.json` editor, and diagnostics).
+- **Local Server Mode**: When `upstream` targets localhost or engine directories are configured, enables full **Engine** management (process lifecycle, port detection, multi-version switching, proactive update prompts with release previews, automated environment repair, `basalt_config.json` editor, and diagnostics).
 - **Remote Client Mode**: When `upstream` points to a LAN or remote host, hides local process controls and operates as a clean remote monitoring, model-switching, and chat client.
 
 ---
@@ -64,21 +64,33 @@ Powered by **Rust + Tauri v2 + Edge WebView2** (~3 MB portable archive), the sin
 | Highlight | Details |
 | :--- | :--- |
 | **Native Performance & State Persistence** | Async Tokio SSE streaming and non-blocking hardware telemetry with zero-flicker cached navigation; chat streams, local models, and Model Hub searches persist seamlessly across tab switches; native **90%–125%** WebView2 zoom, system tray integration, and close confirmation modal |
-| **Liquid Glass Aesthetics & Live Motion** | Apple HIG porcelain Light & obsidian Dark themes; high-DPI pure-vector `Path2D` MoE expert matrix; Topbar radar pulses & inference shimmer, live sparkline beacons, shimmering progress bars, and unified glass confirmation modals (strictly GPU-composited and paused when hidden) |
-| **Smart Engine & Model Hub Management** | Auto-discovers engine folders (nested subdirectories, running processes, and `PATH`); multi-version management with formatted release previews; one-click `.venv` & CUDA 13 `cuBLAS` repair; multi-source latency probing and resumable Model Hub downloads |
-| **Permanent Savings Ledger & Multi-Protocol API** | **`Today / 7 Days / All Time`** views with permanent rolling archival beyond 60 days; visual per-model pricing editor, interactive 7-day bar chart tooltips, and one-click OpenAI / Anthropic / Responses / LAN endpoints |
+| **One-Screen Bento & 6-State Topbar Aurora** | Four KPI cards integrate 60s sparklines and 7-day savings bars so the entire overview fits on a single screen; the **6-state liquid-aurora Topbar capsule** leads with active state labels (`Generating` / `Reading`), renders a seamless L→R aurora wave & bottom energy rail, and opens the frosted Quick Model Switcher |
+| **Dual-View MoE Expert Map** | Switch seamlessly between **`Liquid Flow`** (hardware auto-detected active tiers with 60fps persistent photon stream, optical layer grating & promotion arcs) and **`Hex Lattice`** (high-DPI offscreen-cached rounded optical-glass hexagons with dual-luminance hierarchy, flush grid alignment, smooth cluster morphing & zero-bleed tier isolation) |
+| **Smart Engine & Permanent Savings Ledger** | Auto-discovers engine folders (nested subdirectories, running processes, and `PATH`) with **proactive engine update dialogs** and release previews; multi-source Model Hub with resumable downloads; **`Today / 7 Days / All Time`** permanent savings ledger & one-click API endpoints |
 
 ---
 
 ## Interface Showcase
 
-### 1. Liquid Glass MoE Expert Matrix & Quick Model Switcher
+### 1. Dual-View MoE Expert Map & Quick Model Switcher
 
-Inspect real-time expert residency across **VRAM (Emerald) · Peer (Sapphire) · RAM (Amber) · SSD (Amethyst Purple)** using a high-DPI pure-vector optical matrix with **hover crosshairs and coordinate readouts**, **click-to-isolate tier spotlighting**, and pulsing active route indicators. Click the Topbar status capsule to open the frosted **Quick Model Switcher** popover to hot-swap or unload models from any screen.
+Track real-time expert residency and migrations across **VRAM (Emerald) · Peer (Sapphire) · RAM (Amber) · SSD (Amethyst Purple)** with two high-DPI vector/canvas views:
 
-<p align="center">
-  <img src="docs/screenshots/quick-switcher.png" width="94%" alt="Liquid Glass MoE Expert Matrix and frosted Topbar Quick Model Switcher" />
-</p>
+- **`Liquid Flow` (default, see hero above)**: Automatically detects active hardware tiers and reflows widths with zero dead bays; couples a variable-relief optical layer grating to a 60fps persistent photon packet stream and curved promotion arcs during live tier migrations.
+- **`Hex Lattice`**: Offscreen-cached rounded optical-glass hexagons pairing calm low-saturation standby tiles with luminous routed hotspots; features flush rectangular row alignment, smooth `Group by Tier` morphing, `92px` cursor proximity rim lighting, a `1.14×` hover lens with `Rxx/Cxx` crosshairs, and zero-bleed single-tier focus isolation. Click the Topbar capsule anytime to open the frosted **Quick Model Switcher** popover.
+
+<table>
+  <tr>
+    <td width="50%" align="center">
+      <img src="docs/screenshots/hex-lattice-dark.png" alt="Dark Mode Hex Lattice: flush 48x12 rounded optical-glass hexagons and diagonal laser sweep" />
+      <br/><sub><b>Dark Mode Hex Lattice</b> · Flush 48×12 rounded optical glass & true-hue laser sweep</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="docs/screenshots/quick-switcher.png" alt="Light Mode Hex Lattice and frosted Topbar Quick Model Switcher" />
+      <br/><sub><b>Light Mode Hex Lattice & Quick Switcher</b> · Frosted popover from the Topbar capsule</sub>
+    </td>
+  </tr>
+</table>
 
 <br/>
 
@@ -95,7 +107,7 @@ Search and filter Basalt-ready repositories across **ModelScope, HF Mirror, and 
 ### 3. Permanent API Savings Ledger & Automated Engine Management
 
 - **Service & Savings**: Track cumulative local inference savings against an editable per-model pricing table (Visual Form + Advanced JSON toggle, distinguishing cached vs. uncached tokens), switching freely across **`Today / 7 Days / All Time`**. Hover over any bar in the 7-day chart for exact daily savings, request counts, and token totals.
-- **Engine Management**: Manage side-by-side engine versions, edit `basalt_config.json` with automatic `.bak` backups, run full-width two-column **environment diagnostics (`basalt doctor`)**, preview upstream releases, and auto-repair `.venv` and CUDA 13 `cuBLAS`.
+- **Engine Management**: Manage side-by-side engine versions, edit `basalt_config.json` with automatic `.bak` backups, run full-width two-column **environment diagnostics (`basalt doctor`)**, receive **proactive engine update prompts with release previews**, and auto-repair `.venv` and CUDA 13 `cuBLAS`.
 
 <table>
   <tr>
@@ -118,7 +130,7 @@ Search and filter Basalt-ready repositories across **ModelScope, HF Mirror, and 
 
 | Module | Capabilities |
 | :--- | :--- |
-| **Overview** | Live decode/prefill throughput & session peaks, elastic KV ceiling, daily & all-time cumulative savings KPI card, Liquid Glass MoE expert matrix, live-beacon 60s sparklines, and session totals |
+| **Overview** | One-screen Bento layout (4 KPI cards with embedded 60s curves & 7-day savings bars); 6-state seamless L→R aurora Topbar capsule; dual-view MoE Expert Map: **`Liquid Flow`** (persistent 60fps photon stream, optical layer grating & promotion arcs) and **`Hex Lattice`** (rounded optical-glass hexagons, flush alignment, cluster morphing & zero-bleed focus) |
 | **Slots** | Responsive 2-column grid showing per-slot context usage, expert tier hit breakdown (VRAM / Peer / CPU), speculative draft acceptance, TTFT, and decode speed; active slots feature breathing borders, animated typing dots, and shimmering progress bars |
 | **Hardware** | Independent background telemetry via `nvidia-smi` and system sensors (works offline) with 4 SVG ring gauges (VRAM / Utilization / Temp / Power), PCIe link info, CPU / RAM / disk usage, and 60s sparklines |
 
